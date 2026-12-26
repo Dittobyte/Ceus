@@ -1,7 +1,5 @@
 # Credits
 
-[fabioschmidt01](https://github.com/fabioschmidt01) transferred the PokeL-ARecomp repository to [featureJosh](https://github.com/featureJosh). Dittobyte now maintains the same project under the name Ceus.
-
 - **[Peiikai](https://github.com/peiikai)**: Creator of [LAS Recomp](https://github.com/peiikai/LASRecomp), who invented the static recompilation architecture, ARM64-to-C ahead-of-time code translation pipeline, fast-memory execution model, and Maxwell-to-SPIR-V shader translation.
 - **[Hexveil404](https://github.com/Hexveil404)**: Creator of [PokeZ-ARecomp](https://github.com/Hexveil404/PokeZ-ARecomp), who extended LAS Recomp to modern Pokémon engine architectures, developed custom Switch OS HLE services, and proved that full Switch Pokémon titles can run natively on PC.
 - **fabioschmidt01 & Antigravity**: Architecture, Intel Xeon multi-threading, Intel Arc B580 tuning, Intel XeSS integration, HUD decoupling, and the Pokémon Legends: Arceus & Violet ports.

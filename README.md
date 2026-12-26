@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > **No game files are included.** You need your own dump of the game (title ID 01001F5010DFA000, version **1.1.1**) and `prod.keys` from your console. This project provides no game files, keys or dumping tools. See [LEGAL.md](LEGAL.md).
 
-Download the latest release, run `PokeL-ARecomp.exe` on Windows or `plarecomp.AppImage` on Linux, pick your game folder and press **Set up the game**, then **Play**. Features, setup on each platform, controls and help with problems are in the **[guide](docs/guide.md)**.
+Download the latest release, launch Ceus, pick your game folder and press **Set up the game**, then **Play**. Features, setup on each platform, controls and help with problems are in the **[guide](docs/guide.md)**.
 
-Formerly PokeL-ARecomp, now maintained by [Dittobyte](https://github.com/Dittobyte). [Credits](CREDITS.md) · [Contributing](CONTRIBUTING.md) ·
+[Credits](CREDITS.md) · [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [MIT](LICENSE)
