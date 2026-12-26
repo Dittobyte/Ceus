@@ -23,5 +23,5 @@
 
 Download the latest release, run `PokeL-ARecomp.exe` on Windows or `plarecomp.AppImage` on Linux, pick your game folder and press **Set up the game**, then **Play**. Features, setup on each platform, controls and help with problems are in the **[guide](docs/guide.md)**.
 
-Based on [PokeL-ARecomp](https://github.com/Dittobyte/Ceus/tree/v0.27.3) by [fabioschmidt01](https://github.com/fabioschmidt01). [Credits](CREDITS.md) · [Contributing](CONTRIBUTING.md) ·
+Formerly PokeL-ARecomp, now maintained by [Dittobyte](https://github.com/Dittobyte). [Credits](CREDITS.md) · [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) · [Privacy](PRIVACY.md) · [MIT](LICENSE)
