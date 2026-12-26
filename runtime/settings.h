@@ -1,4 +1,4 @@
-// User settings (larecomp.ini next to the executable's working directory), edited from the in-game menu.
+// User settings (ceus.ini next to the executable's working directory), edited from the in-game menu.
 #pragma once
 #include "cosmetic_colour.h"
 #include <stdbool.h>
@@ -6,7 +6,7 @@
 
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13, RES_720 = 14 };
-// (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
+// (11 was 67% of the display: ceus.ini "67%" now loads as RES_Q75)
 enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */, UPSCALE_XESS = 3 /* Intel XeSS */ };
 #ifdef __APPLE__
 #define UPSCALE_SHARP UPSCALE_METALFX  // each OS's non-bilinear upscaler (the default)
@@ -21,13 +21,13 @@ enum { MOUSE_CAM_OFF = 0, MOUSE_CAM_HOLD = 1 /* right button held */, MOUSE_CAM_
 // Which face button confirms in our own menus (runtime/ui/pad_nav.mm); the game's input is never affected
 enum { MENU_CONFIRM_GAME = 0, MENU_CONFIRM_CONTROLLER = 1 };
 // F1 > Rendering > Compatibility (Vulkan): GPU features some drivers fail with, each Auto / On / Off from the next start;
-// the LARECOMP_* variable named in each still wins
-enum { GPU_DYN_VERTEX = 0 /* LARECOMP_VK_DYN_VERTEX */, GPU_OVERLAP /* LARECOMP_GPU_OVERLAP */,
-       GPU_STRAIGHT /* LARECOMP_SHADER_FLAT */, GPU_XFB_MIRROR /* LARECOMP_VK_XFB_MIRROR */,
-       GPU_ROBUST2 /* LARECOMP_VK_ROBUST2 */, GPU_TEX_PREFETCH /* LARECOMP_TEX_PREFETCH */,
-       GPU_SHADER_PREP /* LARECOMP_SHADER_PREP */, GPU_PAGES_OUTSIDE /* LARECOMP_VK_PAGES_OUTSIDE */, GPU_COMPAT_N };
+// the CEUS_* variable named in each still wins
+enum { GPU_DYN_VERTEX = 0 /* CEUS_VK_DYN_VERTEX */, GPU_OVERLAP /* CEUS_GPU_OVERLAP */,
+       GPU_STRAIGHT /* CEUS_SHADER_FLAT */, GPU_XFB_MIRROR /* CEUS_VK_XFB_MIRROR */,
+       GPU_ROBUST2 /* CEUS_VK_ROBUST2 */, GPU_TEX_PREFETCH /* CEUS_TEX_PREFETCH */,
+       GPU_SHADER_PREP /* CEUS_SHADER_PREP */, GPU_PAGES_OUTSIDE /* CEUS_VK_PAGES_OUTSIDE */, GPU_COMPAT_N };
 // the GPU's PCI vendor (Vulkan: device.c, before any feature is decided; 0: not known) and a feature's state: its
-// LARECOMP_* variable, else F1 > Compatibility, else on (robust access 2: off on AMD GPUs, #39)
+// CEUS_* variable, else F1 > Compatibility, else on (robust access 2: off on AMD GPUs, #39)
 extern unsigned g_gpu_vendor;
 bool gpu_feature_on(int feature, const char *env);
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
@@ -56,7 +56,7 @@ typedef struct {
     bool reverb;         // room reverb effect
     bool movie_audio;
     bool show_fps;
-    bool discord;  // Discord Rich Presence: "Playing PokeL-ARecomp" on the player's profile (runtime/discord_presence.c)
+    bool discord;  // Discord Rich Presence: "Playing Ceus" on the player's profile (runtime/discord_presence.c)
     bool fps60;  // Pokémon Z-A: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
     bool framegen;  // Frame generation: interpolate intermediate frames (90-120 fps) via optical flow & temporal pacing
     bool hud_decoupling; // HUD Decoupling: isolate 3D scene from 2D interface via hdr_snapshot for clean interpolation
@@ -147,7 +147,7 @@ typedef struct {
 
 enum { DRAW_DISTANCE_STANDARD = 0, DRAW_DISTANCE_HIGH = 1, DRAW_DISTANCE_ULTRA = 2, N_DRAW_DISTANCES = 3 };
 extern const char *const g_draw_distances[N_DRAW_DISTANCES];
-void pla_draw_distance_apply_live(void);
+void ceus_draw_distance_apply_live(void);
 enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 6 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
@@ -166,13 +166,13 @@ void settings_save(void);
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match
-// display. A player's own choice is kept. Anti-aliasing is off by default everywhere. LARECOMP_INTEGRATED=0/1 (test):
+// display. A player's own choice is kept. Anti-aliasing is off by default everywhere. CEUS_INTEGRATED=0/1 (test):
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
 // from the GPU (type, video memory, model), the CPU's threads and the RAM, setting the internal resolution, 60 fps and
-// texture filtering. larecomp.ini "video_recommended": auto (the release's file: applied at the first start), done
+// texture filtering. ceus.ini "video_recommended": auto (the release's file: applied at the first start), done
 // (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };

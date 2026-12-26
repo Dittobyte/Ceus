@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.0 (unreleased)
+
+- Install Ceus, choose game files, manage settings, mods and saves, and check for updates in Dittobyte Launcher.
+- Use `--play` to start a prepared game directly.
+- Keep saves and settings in a persistent data folder across game updates.
+
 ## [v0.27.3](https://github.com/Dittobyte/Ceus/releases/tag/v0.27.3)
 
 - Fixed rendering of area names and battle style text during transitions.

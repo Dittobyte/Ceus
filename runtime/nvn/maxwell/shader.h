@@ -110,7 +110,7 @@ typedef struct {
 extern __thread uint64_t maxwell_gmem_base, maxwell_gmem_size;  // (per thread: the preparation translates on several)
 // (GLSL / Vulkan) The heap reaches shaders in chunks of 1 << maxwell_gmem_chunk_shift bytes in two cases:
 // - windows of one import where a storage buffer can't span the heap (issue #8) and lazy chunks aren't possible (or
-//   LARECOMP_VK_GMEM_LAZY=0): one binding per window (GMEM_CHUNK_BINDING + k in set GMEM_CHUNK_SET) and plain
+//   CEUS_VK_GMEM_LAZY=0): one binding per window (GMEM_CHUNK_BINDING + k in set GMEM_CHUNK_SET) and plain
 //   branches, each word picking its own window (a wide access over a window's end reads both);
 // - chunks imported as the game binds them (AMD APUs, Intel: vulkan/exec.c gmem_lazy; maxwell_gmem_lazy): the shader takes
 //   the chunk's device address and size from a table (GChunks, binding 0) and goes through a buffer reference after
@@ -121,16 +121,16 @@ extern __thread uint64_t maxwell_gmem_base, maxwell_gmem_size;  // (per thread: 
 // 0: one buffer.
 extern __thread uint32_t maxwell_gmem_chunk_shift;
 extern bool maxwell_gmem_lazy;
-// Graphics draws: read the guest heap through a device-local copy (exec.c gfast_prepare_gfx; LARECOMP_VK_GMEM_FAST_GFX=0
+// Graphics draws: read the guest heap through a device-local copy (exec.c gfast_prepare_gfx; CEUS_VK_GMEM_FAST_GFX=0
 // off). The heap is host memory across PCIe on a discrete GPU: a vertex or fragment shader reading it per invocation
 // costs 10-100x what the same read from VRAM costs, and the passes whose shaders do it were 81% of a PLA frame.
 extern bool maxwell_gmem_fast_gfx;
-// The straight-line form of forward-only branches (glsl_flatten) unless LARECOMP_SHADER_FLAT says otherwise: the
+// The straight-line form of forward-only branches (glsl_flatten) unless CEUS_SHADER_FLAT says otherwise: the
 // runtime sets it before the first translation (Vulkan: off on AMD GPUs, exec.c vk_exec_init).
 extern bool maxwell_flat_default;
 // Lazy mode, fragment: a shader without discard / depth output / stores declares early fragment tests (its GMiss
 // atomics would turn them off); one with discard / depth output (no stores) counts no misses - the
-// runtime imports the bound storage buffers' chunks before the draw. true (LARECOMP_VK_GMEM_FS_MISS=1): every shader
+// runtime imports the bound storage buffers' chunks before the draw. true (CEUS_VK_GMEM_FS_MISS=1): every shader
 // counts, none declares early tests.
 extern bool maxwell_gmem_fs_miss;
 // Lazy mode, vertex / fragment: the chunks under the draw's storage buffers (where the heap reads are) come as push

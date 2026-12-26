@@ -106,8 +106,8 @@ static void args_free(Args *a) {
 
 // ------------------------------------------------------------------ the tools
 typedef struct {
-    char gen[1100], gen_script[1100];  // generator: lasgen, or (source checkout) the venv's python + tools/gen.py
-    char cc[1100];                     // compiler: zig (as `zig cc`), or LARECOMP_CC / clang
+    char gen[1100], gen_script[1100];  // generator: ceusgen, or (source checkout) the venv's python + tools/gen.py
+    char cc[1100];                     // compiler: zig (as `zig cc`), or CEUS_CC / clang
     bool zig;
     char inc[1100], entry[1100], hle[1100];  // headers the game code includes, tools/gamelib_entry.c, HLE names
 #ifdef _WIN32
@@ -123,13 +123,13 @@ static bool file_exists(const char *p) {
 
 static bool find_tools(Tools *t) {
     memset(t, 0, sizeof *t);
-    const char *e = getenv("LARECOMP_GEN");
+    const char *e = getenv("CEUS_GEN");
     if (e && *e) snprintf(t->gen, sizeof t->gen, "%s", e);
-    else if (!rt_resource("lasgen" SEP "lasgen" PLAT_EXE_SUFFIX, NULL, t->gen, sizeof t->gen) &&
+    else if (!rt_resource("ceusgen" SEP "ceusgen" PLAT_EXE_SUFFIX, NULL, t->gen, sizeof t->gen) &&
              !(rt_resource(NULL, "tools/" PLAT_VENV_PYTHON, t->gen, sizeof t->gen) &&
                rt_resource(NULL, "tools/gen.py", t->gen_script, sizeof t->gen_script)))
         return false;
-    e = getenv("LARECOMP_CC");
+    e = getenv("CEUS_CC");
     if (e && *e) snprintf(t->cc, sizeof t->cc, "%s", e);
     else if (rt_resource("zig" SEP "zig" PLAT_EXE_SUFFIX, NULL, t->cc, sizeof t->cc)) t->zig = true;
 #ifndef _WIN32
@@ -144,8 +144,7 @@ static bool find_tools(Tools *t) {
     if (b > s) s = b;
     if (s) *s = 0;
 #ifdef _WIN32
-    if (!rt_resource("PokeL-ARecomp.dll.a", "build/PokeL-ARecomp.dll.a", t->implib, sizeof t->implib) &&
-        !rt_resource("lasrecomp.dll.a", "build/lasrecomp.dll.a", t->implib, sizeof t->implib)) return false;
+    if (!rt_resource("Ceus.dll.a", "build/Ceus.dll.a", t->implib, sizeof t->implib)) return false;
     t->zig_rt[0] = 0;
     // (zig/rt-v2: the same runtime built for x86-64-v2, for gamelib_old_cpu)
     const char *rsp = gamelib_old_cpu() ? "zig" SEP "rt-v2" SEP "link.rsp" : "zig" SEP "rt" SEP "link.rsp";
@@ -292,8 +291,8 @@ static void log_tail(const char *path, char *out, size_t n) {  // the last line 
     snprintf(out, n, "%s", nl ? nl + 1 : buf);
 }
 
-// the end of a failed step's log into PokeL-ARecomp.log: a frozen generator's last line is only PyInstaller's "unhandled
-// exception" - the Python traceback above it is what tells (players send PokeL-ARecomp.log, not .gamebuild/gen_*.log)
+// the end of a failed step's log into Ceus.log: a frozen generator's last line is only PyInstaller's "unhandled
+// exception" - the Python traceback above it is what tells (players send Ceus.log, not .gamebuild/gen_*.log)
 static void log_dump_tail(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return;
@@ -345,12 +344,12 @@ static void helper_failed(const char *what, int r, const char *log, char *why, s
             snprintf(how, sizeof how, "exit code 0x%08lX%s%s", code, meaning[0] ? ": " : "", meaning);
         }
         // The generator (a PyInstaller program) ending at once with nothing written: it never got to run - most
-        // often an antivirus blocking lasgen\lasgen.exe or its _internal files (issue #45: 3 s, exit 255, empty log).
+        // often an antivirus blocking ceusgen\ceusgen.exe or its _internal files (issue #45: 3 s, exit 255, empty log).
         // Said to the player (gamebuild_killed: the start screen shows why).
         if (!strncmp(what, "generator", 9) && (r == 255 || r == -1)) {
-            snprintf(why, why_size, "The game code generator (lasgen\\lasgen.exe) stopped as soon as it started, which is "
-                     "usually an antivirus blocking it. Allow the PokeL-ARecomp folder in your antivirus (or restore "
-                     "lasgen from its quarantine) and try again.");
+            snprintf(why, why_size, "The game code generator (ceusgen\\ceusgen.exe) stopped as soon as it started, which is "
+                     "usually an antivirus blocking it. Allow the Ceus folder in your antivirus (or restore "
+                     "ceusgen from its quarantine) and try again.");
             g_killed = true;
         }
 #endif
@@ -392,7 +391,7 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
 // 10 minutes alone - 0.7 s at -O0). 166 such files were half the compile time and held the end of the build (the
 // bar standing at ~96%). Those are compiled at -O0: they run once in a while (setup, loading tables), and the game
 // doesn't notice. The few that do run every frame are listed (HOT_GIANTS, found with the sampling profiler over a
-// recorded play: ~3x slower at -O0) and stay at -O1. LARECOMP_GAMEBUILD_GIANT=<instructions> (0: none) for tests.
+// recorded play: ~3x slower at -O0) and stay at -O1. CEUS_GAMEBUILD_GIANT=<instructions> (0: none) for tests.
 #define GIANT_INSNS 1000
 static const char *const HOT_GIANTS[] = {
     // Pokémon Z-A 2.0.0 (a recorded 7-minute play: city, Pokémon Center, menus); other builds: all at -O0, slower
@@ -410,7 +409,7 @@ static const char *const HOT_GIANTS[] = {
 // 0: an ordinary file, 1: a giant compiled at -O0, 2: a hot giant (HOT_GIANTS) kept at -O1
 static int giant_kind(const char *src) {
     static long limit = -2;
-    if (limit == -2) limit = getenv("LARECOMP_GAMEBUILD_GIANT") ? atol(getenv("LARECOMP_GAMEBUILD_GIANT")) : GIANT_INSNS;
+    if (limit == -2) limit = getenv("CEUS_GAMEBUILD_GIANT") ? atol(getenv("CEUS_GAMEBUILD_GIANT")) : GIANT_INSNS;
     if (limit <= 0) return 0;
     FILE *f = fopen(src, "rb");
     if (!f) return 0;
@@ -508,7 +507,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     }
     Tools t;
     if (!find_tools(&t)) {
-        snprintf(why, why_size, "the game code builder is missing from this copy of PokeL-ARecomp");
+        snprintf(why, why_size, "the game code builder is missing from this copy of Ceus");
         return false;
     }
     char work[1100], tmp[1100];
@@ -516,9 +515,9 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, GAMELIB_NAME);
     char input_paths[8][1100], spec[4096];
     snprintf(input_paths[0], sizeof input_paths[0], "%s" SEP "exefs" SEP "main", game_dir);
-    {   // the code cheats (runtime/pla_cheats.c) built in: the generator lifts a copy of exefs/main with their writes
-        extern bool pla_cheats_code_active(void);
-        extern bool pla_cheats_patch_nso(const char *src, const char *dst);
+    {   // the code cheats (runtime/ceus_cheats.c) built in: the generator lifts a copy of exefs/main with their writes
+        extern bool ceus_cheats_code_active(void);
+        extern bool ceus_cheats_patch_nso(const char *src, const char *dst);
         // (next to .gamebuild, not in it: build_cache_open empties .gamebuild on a first build and whenever the inputs'
         // identity changes - which turning a code cheat on does - so the patched copy written there was deleted
         // before the build read it: "cannot make canonical path ... main_cheats", the game never built, issue #36).
@@ -528,8 +527,8 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         char dir[1100], patched[1100];
         snprintf(dir, sizeof dir, "%s" SEP ".cheats", game_dir);
         snprintf(patched, sizeof patched, "%s" SEP "main", dir);
-        if (pla_cheats_code_active()) mkdir(dir, 0755);
-        if (pla_cheats_code_active() && pla_cheats_patch_nso(input_paths[0], patched))
+        if (ceus_cheats_code_active()) mkdir(dir, 0755);
+        if (ceus_cheats_code_active() && ceus_cheats_patch_nso(input_paths[0], patched))
             snprintf(input_paths[0], sizeof input_paths[0], "%s", patched);
     }
     snprintf(input_paths[1], sizeof input_paths[1], "%s" SEP "exefs" SEP "sdk", game_dir);

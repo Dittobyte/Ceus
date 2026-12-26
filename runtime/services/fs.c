@@ -128,7 +128,7 @@ static void base_open(void) {
     } else {
         snprintf(path, sizeof path, "%s.bin", g_romfs_dir);  // (an older version's image)
         g_base_fd = open(path, O_RDONLY);
-        if (g_base_fd < 0) FATAL("cannot read the game data in %s %s(set up the game files on the start screen)\n",
+        if (g_base_fd < 0) FATAL("cannot read the game data in %s %s(set up the game files in Dittobyte Launcher)\n",
                                  g_romfs_dir, why);
     }
     g_base_open = true;
@@ -652,7 +652,7 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
 }
 
 // Button prompts (runtime/hle/pl.c pl_prompt_set): textures/prompts/<style>/romfs.patch, made by
-// tools/za/prompt_textures.py - Pokémon Z-A's icon fonts relabelled, in their pack rebuilt to the same size. "ZAROMFS2",
+// tools/ceus/prompt_textures.py - Pokémon Z-A's icon fonts relabelled, in their pack rebuilt to the same size. "ZAROMFS2",
 // a u32 count, then records (u8 kind = 0, u16 path length, path, u64 offset, u64 length, u64 FNV-1a 64 of the bytes
 // replaced, data): the bytes replace those at that offset in that RomFS file - only when the file has the bytes the
 // record was made for (one patch file covers several game versions; another version's records are left out).
@@ -827,7 +827,7 @@ static void *mem_find(const void *buf, size_t blen, const void *pat, size_t plen
 }
 
 static bool g_field_cfg_skip_log;
-static void pla_patch_field_cfg_range(uint8_t *dst, uint64_t size, uint64_t off, uint64_t f_start, uint64_t f_size) {
+static void ceus_patch_field_cfg_range(uint8_t *dst, uint64_t size, uint64_t off, uint64_t f_start, uint64_t f_size) {
     if (!f_start || !f_size) return;
     if (off + size <= f_start || off >= f_start + f_size) return;
 
@@ -886,12 +886,12 @@ static void pla_patch_field_cfg_range(uint8_t *dst, uint64_t size, uint64_t off,
     }
 }
 
-static void pla_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off) {
+static void ceus_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off) {
     if (!dst || size < 4) return;
     if (g_settings.draw_distance < 0 || g_settings.draw_distance >= N_DRAW_DISTANCES) return;
 
-    if (g_field_cfg_off) pla_patch_field_cfg_range(dst, size, off, g_field_cfg_off, g_field_cfg_size);
-    if (g_field_cfg_ov_off) pla_patch_field_cfg_range(dst, size, off, g_field_cfg_ov_off, g_field_cfg_ov_size);
+    if (g_field_cfg_off) ceus_patch_field_cfg_range(dst, size, off, g_field_cfg_off, g_field_cfg_size);
+    if (g_field_cfg_ov_off) ceus_patch_field_cfg_range(dst, size, off, g_field_cfg_ov_off, g_field_cfg_ov_size);
 
     if (size >= 180 + 24) {
         const char *sig1 = "kArea00NpcPokeLoadRadius";
@@ -936,7 +936,7 @@ static void pla_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off) 
     }
 }
 
-void pla_draw_distance_apply_live(void) {
+void ceus_draw_distance_apply_live(void) {
     if (g_settings.draw_distance < 0 || g_settings.draw_distance >= N_DRAW_DISTANCES) return;
 
     const char *poke_rad = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "150" :
@@ -1017,7 +1017,7 @@ void pla_draw_distance_apply_live(void) {
 static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off) {
     if (!ov_n && !npatches) {
         ssize_t ret = base_pread(dst, size, off);
-        if (ret > 0) pla_draw_distance_filter(dst, (uint64_t)ret, off);
+        if (ret > 0) ceus_draw_distance_filter(dst, (uint64_t)ret, off);
         return ret;
     }
     uint64_t done = 0;
@@ -1067,7 +1067,7 @@ static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off) {
         }
         done += n;
     }
-    if (done > 0) pla_draw_distance_filter(dst, done, off);
+    if (done > 0) ceus_draw_distance_filter(dst, done, off);
     return (ssize_t)done;
 }
 
@@ -1102,12 +1102,12 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t n = romfs_read((uint8_t *)(uintptr_t)b->addr, size, off);
         uint64_t t1 = plat_now_ns();
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
-        {   // (debug) LARECOMP_LOG_READS=<file>: every read as "<RomFS path> <offset in the file> <size> <ms since the
+        {   // (debug) CEUS_LOG_READS=<file>: every read as "<RomFS path> <offset in the file> <size> <ms since the
             // first read> <us it took>"
             static FILE *rf;
             static int on = -1;
             static uint64_t start;
-            if (on < 0) { const char *e = getenv("LARECOMP_LOG_READS"); on = e && (rf = fopen(e, "w")) != NULL; }
+            if (on < 0) { const char *e = getenv("CEUS_LOG_READS"); on = e && (rf = fopen(e, "w")) != NULL; }
             if (on) {
                 uint64_t base = 0;
                 const char *path = romfs_file_base(off, &base);
@@ -1122,7 +1122,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             static const char *last;
             if (path && path != last) {
                 last = path;
-                if (getenv("LARECOMP_LOG_FILES")) LOG("[fs] read %s\n", path);
+                if (getenv("CEUS_LOG_FILES")) LOG("[fs] read %s\n", path);
                 romfs_file_read_hook(path);
             }
         }
@@ -1281,7 +1281,7 @@ static int scratch_copy(const char *from) {
 #else
     char name[1100];
     const char *dir = getenv("TMPDIR");
-    snprintf(name, sizeof name, "%s/lasrecomp-save-XXXXXX", dir && *dir ? dir : "/tmp");
+    snprintf(name, sizeof name, "%s/ceus-save-XXXXXX", dir && *dir ? dir : "/tmp");
     int fd = mkstemp(name);
     if (fd >= 0) unlink(name);
 #endif
@@ -1721,7 +1721,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
 
 static Service *open_host_fs(const char *sub) {
     HostFs *fs = calloc(1, sizeof *fs);
-    if (getenv("LARECOMP_SAVE_DIR")) g_save_dir = getenv("LARECOMP_SAVE_DIR");  // test runs use a scratch copy
+    if (getenv("CEUS_SAVE_DIR")) g_save_dir = getenv("CEUS_SAVE_DIR");  // test runs use a scratch copy
     else if (rando_seed_dir()) {  // each randomizer seed has its own save slots
         static char seed_save[600];
         snprintf(seed_save, sizeof seed_save, "%s/save", rando_seed_dir());

@@ -1,6 +1,6 @@
 // nn::pl shared system fonts. The Switch's system fonts are not part of the game, so every SharedFontType the game
 // asks for is filled from, in order of preference:
-//  1. LARECOMP_FONT=<file> (.ttf / .otf / .ttc face 0 / .bfttf)
+//  1. CEUS_FONT=<file> (.ttf / .otf / .ttc face 0 / .bfttf)
 //  2. a dump from the user's own console in fonts/, under the console's own names (plain .ttf versions work too):
 //     nintendo_udsg-r_std_003 (Standard, Morisawa UD Shin Go), nintendo_udsg-r_org_zh-cn_003 (Chinese Simplified),
 //     nintendo_udsg-r_ext_zh-cn_003 (its Ext), nintendo_udjxh-db_zh-tw_003 (Chinese Traditional),
@@ -225,7 +225,7 @@ const char *pl_prompt_set(void);  // (below: the button prompt set)
 static void load_fonts(void) {
     if (g_fonts_loaded) return;
     g_fonts_loaded = 1;
-    const char *env = getenv("LARECOMP_FONT");
+    const char *env = getenv("CEUS_FONT");
     // per type: the console's own file(s), then a substitute of that same language
     static const char *const std[] = {"fonts/nintendo_udsg-r_std_003.bfttf", "fonts/nintendo_udsg-r_std_003.ttf",
                                      "fonts/nintendo_udsgr_std_003.ttf", "fonts/nintendo_udsgr_std_003.bfttf",
@@ -262,7 +262,7 @@ static void load_fonts(void) {
     bool cyrillic = !strcmp(settings_language(), "ru");
     char bundled[1100];
     // Xbox / PlayStation / keyboard prompts (setting prompts, or auto by the controller): the button glyphs relabelled
-    // (tools/za/xbox_font.py, keyboard_font.py) - Nintendo Ext from that set's file when there is one
+    // (tools/ceus/xbox_font.py, keyboard_font.py) - Nintendo Ext from that set's file when there is one
     const char *set = pl_prompt_set();
     LOG("[pl] button prompts: %s\n", set ? set : "Nintendo");
     if (set) {
@@ -289,15 +289,15 @@ static void load_fonts(void) {
         load_one_checked(bundled, &fonts[F_STD], true);
     if (!fonts[F_STD].addr)  // (only a broken install: the app ships DejaVu Sans)
         FATAL("no font for the game's text: import the Switch fonts in Settings (Game font), or reinstall %s\n",
-              "PokeL-ARecomp");
+              "Ceus");
 }
 
 // The prompts' style, chosen once at boot: "keyboard", "xbox", "playstation", "nintendo" (a controller SDL names no
 // family for) or NULL (the game's own: no controller, prompts = nintendo). Each set names, for every input, the key
 // or button it is bound to now - in that pad's own words (A B X Y LB RB LT RT Menu View; cross circle square triangle
-// L1 R1 L2 R2 Options Share), made by tools/za/prompt_textures.py for the current bindings. Names both the button glyph
-// font (fonts/nintendo_ext_003_<set>.ttf: tools/za/keyboard_font.py, xbox_font.py) and the game's own UI icons
-// relabelled (textures/prompts/<set>: tools/za/prompt_textures.py, runtime/nvn/vulkan/textures.c).
+// L1 R1 L2 R2 Options Share), made by tools/ceus/prompt_textures.py for the current bindings. Names both the button glyph
+// font (fonts/nintendo_ext_003_<set>.ttf: tools/ceus/keyboard_font.py, xbox_font.py) and the game's own UI icons
+// relabelled (textures/prompts/<set>: tools/ceus/prompt_textures.py, runtime/nvn/vulkan/textures.c).
 const char *pl_prompt_set(void) {
     // (bind_label_family, not input_pad_family: runtime/services/fs.c asks this before runtime/hle/input.c has opened
     // the controller - it asked SDL, which knows the pad's type already; "auto" used to come out as Nintendo's)

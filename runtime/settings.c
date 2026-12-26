@@ -11,14 +11,14 @@
 
 #define SETTINGS_FILE settings_file()
 
-// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's larecomp.ini)
+// CEUS_SETTINGS=<path>: another settings file (test runs never touch the player's ceus.ini)
 static const char *settings_file(void) {
-    const char *e = getenv("LARECOMP_SETTINGS");
-    return e && *e ? e : "larecomp.ini";
+    const char *e = getenv("CEUS_SETTINGS");
+    return e && *e ? e : "ceus.ini";
 }
 
 const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES] = {"Off", "Random per seed", "Random every load"};
-static const char *const k_enemy_colour_keys[N_ENEMY_COLOUR_MODES] = {"off", "seed", "load"};  // (larecomp.ini)
+static const char *const k_enemy_colour_keys[N_ENEMY_COLOUR_MODES] = {"off", "seed", "load"};  // (ceus.ini)
 const char *const g_draw_distances[N_DRAW_DISTANCES] = {"Standard (1x)", "High (2.5x)", "Ultra (4x)"};
 static const char *const k_draw_distance_keys[N_DRAW_DISTANCES] = {"standard", "high", "ultra"};
 const char *const g_screen_filters[N_SCREEN_FILTERS] = {"Off", "Game Boy", "Game Boy Color", "Grayscale", "Hisui Vibrant", "Hisui Cinematic"};
@@ -40,7 +40,7 @@ bool gpu_feature_on(int feature, const char *env) {
     // Robust access 2 stays off only with AMD's own Windows driver (that RX 9070 XT). On Linux the driver is Mesa's RADV,
     // which needs it: without it a draw with an empty buffer or descriptor makes RADV read address 0 - an RX 6900 XT on
     // Mesa 26.3 crashed in vkCmdDraw on the first frames (issue #37; the invisible game of #39 on a Steam Machine is
-    // likely the same). F1 > Compatibility or LARECOMP_VK_ROBUST2=0/1 still decides.
+    // likely the same). F1 > Compatibility or CEUS_VK_ROBUST2=0/1 still decides.
 #ifdef _WIN32
     if (g_gpu_vendor == 0x1002 && feature == GPU_ROBUST2) return false;
 #endif
@@ -164,7 +164,7 @@ static const char *res_name(int m) {
 const char *settings_res_name(int m) { return res_name(m); }  // ("1.5x", "75%", "match"...: the ini's words)
 
 void settings_resolve_defaults(bool integrated) {
-    const char *e = getenv("LARECOMP_INTEGRATED");
+    const char *e = getenv("CEUS_INTEGRATED");
     if (e && *e) integrated = atoi(e) != 0;
     g_gpu_integrated = integrated;
     g_default_upscaler = integrated ? UPSCALE_BILINEAR : UPSCALE_SHARP;
@@ -184,7 +184,7 @@ void settings_resolve_defaults(bool integrated) {
 // 30 fps, plain texture filtering; Medium: 1x (the Switch's 1080p), 30 fps; High: 1x, 60 fps; Ultra: 1.5x, 60 fps.
 // 60 fps is recommended as "60 fps (always)": the experimental mode that falls back to 30 by itself stays the player's
 // own choice (F1), not a recommendation.
-// LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile (tests).
+// CEUS_VIDEO_PROFILE=light/medium/high/ultra: that profile (tests).
 VideoRec g_video_rec;
 
 const char *video_profile_name(int profile, bool pt) {
@@ -235,7 +235,7 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     if (threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 fps needs the game code's speed)
     if (threads < 6 || ram_gb < 12) p = VPROF_LIGHT;
     else if (ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
-    const char *e = getenv("LARECOMP_VIDEO_PROFILE");
+    const char *e = getenv("CEUS_VIDEO_PROFILE");
     if (e && *e)
         for (int i = 0; i < VPROF_N; i++)
             if (!strcasecmp(e, video_profile_name(i, false))) p = i;
@@ -253,7 +253,7 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, %s fps%s\n",
         video_profile_name(p, false), r->gpu, (unsigned long long)((vram + (512ull << 20)) >> 30), threads, ram_gb,
         res_name(r->res_mode), r->fps60 ? "60" : "30", g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
-        g_settings.video_rec == VREC_ASK ? " - offered on the start screen" : "");
+        g_settings.video_rec == VREC_ASK ? " - available in Dittobyte Launcher" : "");
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
         settings_video_apply_recommended();
         g_settings.video_rec = VREC_DONE;
@@ -455,7 +455,7 @@ void settings_load(void) {
 void settings_save(void) {
     FILE *f = fopen(SETTINGS_FILE, "w");
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
-    fprintf(f, "# PokeL-ARecomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
+    fprintf(f, "# Ceus settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "volume = %.2f\n", g_settings.volume);

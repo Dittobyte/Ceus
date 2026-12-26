@@ -9,7 +9,7 @@
 // windowed-sinc low-pass (fir_make) that carries its history across packets. Plain averaging (the first version)
 // let everything above the new Nyquist fold back in: an audible hiss on the menus' 12 / 24 kHz streams (user test,
 // 2026-11-16).
-// LARECOMP_LOG_OPUS=1: every decode call.
+// CEUS_LOG_OPUS=1: every decode call.
 #include <stdbool.h>
 #include <stdio.h>
 #include <errno.h>
@@ -39,7 +39,7 @@ typedef struct {
     float *x;            // scratch: history + this packet, one channel
     uint32_t xcap;
     int id;              // (logs: the n-th decoder opened)
-    FILE *wav;           // LARECOMP_OPUS_WAV=<folder>: what this decoder hands the game, as a WAV
+    FILE *wav;           // CEUS_OPUS_WAV=<folder>: what this decoder hands the game, as a WAV
     uint32_t wav_bytes;
 } OpusDec;
 
@@ -109,7 +109,7 @@ static OpusDec *dec_open(uint32_t rate, uint32_t channels, uint32_t streams, uin
     }
     d->pkt = av_packet_alloc();
     d->frame = av_frame_alloc();
-    const char *wd = getenv("LARECOMP_OPUS_WAV");
+    const char *wd = getenv("CEUS_OPUS_WAV");
     if (wd && *wd) {
         static int seq;
         char path[1024];
@@ -242,7 +242,7 @@ static void opus_decoder(Service *s, IpcReq *req, IpcResp *resp) {
     uint32_t consumed, samples;
     IpcBuf *ib = in_buf(req, 0), *ob = out_buf(req, 0);
     resp->result = dec_packet(d, ib, ob, reset, &consumed, &samples);
-    // (LARECOMP_LOG_OPUS=1: each decoder's first 16 calls and every 500th - what the game asks and what it gets)
+    // (CEUS_LOG_OPUS=1: each decoder's first 16 calls and every 500th - what the game asks and what it gets)
     if (log_opus && (d->decoded <= 16 || d->decoded % 500 == 0))
         LOG("[opus] dec %d cmd %u%s in %llu out %llu -> result %#x consumed %u samples %u\n", d->id, cmd, reset ? " reset" : "",
             ib ? (unsigned long long)ib->size : 0ull, ob ? (unsigned long long)ob->size : 0ull, resp->result, consumed, samples);
@@ -290,7 +290,7 @@ static bool multi_params(IpcReq *req, bool ex, MultiParams *m) {
 
 SERVICE("hwopus", hwopus) {
     (void)s;
-    if (log_opus < 0) log_opus = getenv("LARECOMP_LOG_OPUS") != NULL;
+    if (log_opus < 0) log_opus = getenv("CEUS_LOG_OPUS") != NULL;
     switch (req->cmd) {
     case 0: case 4: {  // OpenHardwareOpusDecoder(Ex): params (rate, channels[, large frames + padding]), work size
         uint32_t rate = IN(uint32_t, 0), ch = IN(uint32_t, 4);

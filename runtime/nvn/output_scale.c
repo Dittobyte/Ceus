@@ -11,8 +11,8 @@
 //                  The render targets stay allocated at the Match display size (ax, ay) and the frame is drawn into
 //                  their top-left part at (sx, sy): no reallocation at a step, so no hitch (each step reallocated
 //                  every screen-sized texture before: ~325 ms on an M3 Max, seconds at 4K on Vulkan, issue #100).
-// Test overrides: LARECOMP_SCALE=<f> (render height = 1080 x f), LARECOMP_WIDE_TEST=<f> (forced shape),
-// LARECOMP_DYN_TEST=<f> (Dynamic pinned at factor f of the allocation: shots at a fixed part), LARECOMP_DYN_START=<f>
+// Test overrides: CEUS_SCALE=<f> (render height = 1080 x f), CEUS_WIDE_TEST=<f> (forced shape),
+// CEUS_DYN_TEST=<f> (Dynamic pinned at factor f of the allocation: shots at a fixed part), CEUS_DYN_START=<f>
 // (Dynamic starts at factor f).
 #include <math.h>
 #include <stdlib.h>
@@ -28,10 +28,10 @@ extern bool am_handheld(void);  // (services/am.c) the mode the game was told
 #define MAX_TEX 16384.0
 
 // The game's own dynamic resolution (tools/patches.py GAME_DYNRES_SITE) is off: the resolution is the one chosen here,
-// and only our Dynamic changes it. LARECOMP_GAME_DYNRES=1 (test): the game lowers its main pass under GPU load again.
+// and only our Dynamic changes it. CEUS_GAME_DYNRES=1 (test): the game lowers its main pass under GPU load again.
 int rt_game_dynres(void) {
     static int on = -1;
-    if (on < 0) on = getenv("LARECOMP_GAME_DYNRES") && atoi(getenv("LARECOMP_GAME_DYNRES"));
+    if (on < 0) on = getenv("CEUS_GAME_DYNRES") && atoi(getenv("CEUS_GAME_DYNRES"));
     return on;
 }
 // (objects.c: vsyncs per presented frame the game asks for - 2 when Pokémon Z-A runs at 30 fps: its frame budget)
@@ -52,8 +52,8 @@ int g_out_present_interval = 1;
 // the slow raises, keep it low for a minute). With GPU times (Metal's command buffers, Vulkan's timestamps) it goes by
 // those alone. Without, by the frame times with the spikes left out: the mean of the half second's frames up to 3x their
 // median (a frame missing one vsync, 33 ms, still counts: that's how a slow GPU shows at 60 Hz). Either way a spike
-// neither steps it down nor, so, doubles the raise wait. LARECOMP_DYN_NO_GPU=1: ignore the GPU times (tests the
-// frame-time path); LARECOMP_SPIKE_MS (pace.c): CPU-side spikes.
+// neither steps it down nor, so, doubles the raise wait. CEUS_DYN_NO_GPU=1: ignore the GPU times (tests the
+// frame-time path); CEUS_SPIKE_MS (pace.c): CPU-side spikes.
 //
 // The GPU time has two parts: the game's (G, scales with the factor: about its area, factor^2) and the window step's
 // (W: the image drawn into the window - upscale, SMAA - and the menu: depends on the window's size only). The budget
@@ -190,16 +190,16 @@ static int cmp_double(const void *a, const void *b) {
 // game_ms: the game's GPU time of the last frame (< 0: unknown); win_ms: the window step's (< 0: unknown / not counted)
 static void dyn_update(double now, double game_ms, double win_ms, double lines) {
     static int no_gpu = -1;
-    if (no_gpu < 0) no_gpu = getenv("LARECOMP_DYN_NO_GPU") && atoi(getenv("LARECOMP_DYN_NO_GPU"));
+    if (no_gpu < 0) no_gpu = getenv("CEUS_DYN_NO_GPU") && atoi(getenv("CEUS_DYN_NO_GPU"));
     if (no_gpu) game_ms = -1;
     static double prev_lines;
     if (prev_lines > 0 && fabs(lines - prev_lines) > 0.5) dyn_window_changed(now, prev_lines, lines);
     prev_lines = lines;
     dyn_set_floor(lines);
-    static int start = -1;  // LARECOMP_DYN_START=<f>: Dynamic starts at factor f (tests: climbing back from the floor)
+    static int start = -1;  // CEUS_DYN_START=<f>: Dynamic starts at factor f (tests: climbing back from the floor)
     if (start < 0) {
         start = 0;
-        if (getenv("LARECOMP_DYN_START")) g_dyn = dyn_grid(fmin(1.0, atof(getenv("LARECOMP_DYN_START"))));
+        if (getenv("CEUS_DYN_START")) g_dyn = dyn_grid(fmin(1.0, atof(getenv("CEUS_DYN_START"))));
     }
     double dt = g_last_t > 0 ? (now - g_last_t) * 1000.0 : 16.7;
     g_last_t = now;
@@ -224,8 +224,8 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     g_sum_ms = 0, g_sum_n = 0;
     if (now < g_dyn_cool_until) return;
     double prev = g_dyn;
-    static int log = -1;  // LARECOMP_LOG_DYNRES=1: every decision, not only the steps
-    if (log < 0) log = getenv("LARECOMP_LOG_DYNRES") != NULL;
+    static int log = -1;  // CEUS_LOG_DYNRES=1: every decision, not only the steps
+    if (log < 0) log = getenv("CEUS_LOG_DYNRES") != NULL;
     // the budget is the game's frame period: Pokémon Z-A at 30 fps (interval 2) takes 33 ms a frame by design - judged
     // against 60 fps it read as too slow, lowering the resolution to the floor (#18)
     double iv = g_out_present_interval >= 1 && g_out_present_interval <= 4 ? g_out_present_interval : 1;
@@ -442,8 +442,8 @@ void output_scale_log(unsigned long long frame, double dw, double dh, const OutS
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o) {
     double fit = fmin(dw / 1920.0, dh / 1080.0);
     static double forced = -1, wide_test = -1;
-    if (forced < 0) forced = getenv("LARECOMP_SCALE") ? atof(getenv("LARECOMP_SCALE")) : 0;
-    if (wide_test < 0) wide_test = getenv("LARECOMP_WIDE_TEST") ? atof(getenv("LARECOMP_WIDE_TEST")) : 0;
+    if (forced < 0) forced = getenv("CEUS_SCALE") ? atof(getenv("CEUS_SCALE")) : 0;
+    if (wide_test < 0) wide_test = getenv("CEUS_WIDE_TEST") ? atof(getenv("CEUS_WIDE_TEST")) : 0;
     double shape = wide_test > 0 ? wide_test : (dw / dh) / (16.0 / 9.0);
     bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005;
     if (!reshape) shape = 1.0;
@@ -470,7 +470,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         if (hh) h *= 1080.0 / 720.0;
         if (mode == RES_DYNAMIC) {
             static double pinned = -1;
-            if (pinned < 0) pinned = getenv("LARECOMP_DYN_TEST") ? atof(getenv("LARECOMP_DYN_TEST")) : 0;
+            if (pinned < 0) pinned = getenv("CEUS_DYN_TEST") ? atof(getenv("CEUS_DYN_TEST")) : 0;
             if (pinned > 0) dyn = pinned;
             else { dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080)); dyn = g_dyn; }
         }

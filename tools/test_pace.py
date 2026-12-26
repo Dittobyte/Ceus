@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as directory:
     n = int(subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout)
     failed = 0
     for i in range(n):
-        env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CEUS_')}
         r = subprocess.run([str(exe), str(i)], capture_output=True, text=True, env=env)
         print(r.stdout, end='')
         if verbose:

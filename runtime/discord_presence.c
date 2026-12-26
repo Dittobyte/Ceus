@@ -1,4 +1,4 @@
-// Discord Rich Presence ("Playing PokeL-ARecomp" on the player's Discord profile): Discord's local RPC, spoken
+// Discord Rich Presence ("Playing Ceus" on the player's Discord profile): Discord's local RPC, spoken
 // directly - no SDK. The client listens on a named pipe (Windows: \\.\pipe\discord-ipc-0..9) or a Unix socket
 // ($XDG_RUNTIME_DIR / $TMPDIR / /tmp, also the Flatpak and Snap folders: discord-ipc-0..9). Each message is a frame:
 // opcode (u32 LE), length (u32 LE), JSON. Handshake (op 0) with the application's id, then SET_ACTIVITY commands
@@ -7,9 +7,8 @@
 //
 // Its own thread, started at boot (main.c): while Discord isn't running it tries again every RETRY_S seconds without a
 // word (one log line per change), and refreshes the activity every UPDATE_S seconds (the fps setting may change). The
-// activity goes away by itself when the game closes (Discord drops it with the connection). Off: F1 > Video "Discord
-// status" (discord_presence = 0 in larecomp.ini) or LARECOMP_DISCORD=0. LARECOMP_DISCORD_APP_ID=<id> uses another
-// Discord application (testing).
+// activity goes away by itself when the game closes (Discord drops it with the connection). Off: F1 > Game "Discord
+// status" (discord_presence = 0 in ceus.ini) or CEUS_DISCORD=0. CEUS_DISCORD_APP_ID sets the Ceus application ID.
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -30,13 +29,15 @@
 
 // The Discord application (discord.com/developers/applications): its name is what profiles show after "Playing",
 // and its Rich Presence art holds the "logo" image named below. Empty: presence off (logged once).
-#define DISCORD_APP_ID "1576262169253908781"
+#ifndef CEUS_DISCORD_APP_ID
+#define CEUS_DISCORD_APP_ID ""
+#endif
 #define DISCORD_IMAGE "logo"
-#define PROJECT_URL "https://github.com/fabioschmidt01/PokeL-ARecomp"
+#define PROJECT_URL "https://github.com/Dittobyte/Ceus"
 
 enum { RETRY_S = 15, UPDATE_S = 15, OP_HANDSHAKE = 0, OP_FRAME = 1, OP_CLOSE = 2 };
 
-const char *rt_version(void);  // runtime/ui/launcher.mm
+const char *rt_version(void);
 
 #ifdef _WIN32
 typedef HANDLE conn_t;
@@ -149,8 +150,8 @@ static bool activity_send(conn_t c, long long started) {
              "\"details\":\"Pok\\u00e9mon Legends: Arceus\","
              "\"state\":\"%s\","
              "\"timestamps\":{\"start\":%lld},"
-             "\"assets\":{\"large_image\":\"" DISCORD_IMAGE "\",\"large_text\":\"PokeL-ARecomp %s\"},"
-             "\"buttons\":[{\"label\":\"Get PokeL-ARecomp\",\"url\":\"" PROJECT_URL "\"}]}}}",
+             "\"assets\":{\"large_image\":\"" DISCORD_IMAGE "\",\"large_text\":\"Ceus %s\"},"
+             "\"buttons\":[{\"label\":\"Get Ceus\",\"url\":\"" PROJECT_URL "\"}]}}}",
              ++nonce, self_pid(), g_settings.fps60 ? "Playing at 60 fps" : "Playing at 30 fps", started, rt_version());
     return frame_send(c, OP_FRAME, json) && frame_drop(c);
 }
@@ -187,15 +188,24 @@ static void *presence_main(void *arg) {
     return NULL;
 }
 
-// (main.c, at boot) the presence thread, unless it's off; turning the setting on later takes the next start
+// Discord shows the registered application's name. Never fall back to an unrelated app ID.
+static const char *presence_app_id(void) {
+    const char *e = getenv("CEUS_DISCORD");
+    if (e && !atoi(e)) return NULL;
+    const char *id = getenv("CEUS_DISCORD_APP_ID");
+    if (!id || !*id) id = CEUS_DISCORD_APP_ID;
+    if (!*id || strlen(id) > 20 || id[strspn(id, "0123456789")]) return NULL;
+    return id;
+}
+
+bool discord_presence_available(void) {
+    return presence_app_id() != NULL;
+}
+
+// Turning the setting on later takes effect at the next start.
 void discord_presence_start(void) {
-    const char *e = getenv("LARECOMP_DISCORD");
-    if ((e && !atoi(e)) || !g_settings.discord) return;
-    const char *id = getenv("LARECOMP_DISCORD_APP_ID");
-    if (!id || !*id) id = DISCORD_APP_ID;
-    if (!*id) { LOG("[discord] no Discord application id in this build: status off\n"); return; }
-    for (const char *p = id; *p; p++)
-        if (*p < '0' || *p > '9') { LOG("[discord] application id \"%.40s\" isn't a number: status off\n", id); return; }
+    const char *id = presence_app_id();
+    if (!id || !g_settings.discord) return;
     pthread_t t;
     if (!pthread_create(&t, NULL, presence_main, (void *)id)) pthread_detach(t);
 }

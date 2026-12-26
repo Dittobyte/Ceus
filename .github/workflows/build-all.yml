@@ -1,16 +1,44 @@
-name: Build PokeL-ARecomp (Windows & Linux)
+name: Build and release Ceus
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release from main
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          tag="v$(bash tools/ceus/version.sh)"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::The release tag must match CEUS_VERSION ($tag)"
+            exit 1
+          fi
+          if [[ "$PUBLISH" == true && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Manual publication requires main"
+            exit 1
+          fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: version
     name: Windows x64 Build
     runs-on: windows-2022
     steps:
@@ -97,26 +125,22 @@ jobs:
             clang --version
           fi
           export ZIP=1
-          bash tools/za/dist.sh
+          bash tools/ceus/dist.sh
 
-      - name: Verify Output Zip
+      - name: Check Windows launcher protocol
         shell: pwsh
-        run: |
-          if (Test-Path "build/dist-za/ZA-Recomp-windows.zip") {
-            Move-Item -Force "build/dist-za/ZA-Recomp-windows.zip" "build/dist-za/PokeL-ARecomp-windows-x64.zip"
-          }
-          if (!(Test-Path "build/dist-za/PokeL-ARecomp-windows-x64.zip")) {
-            throw "Expected package build/dist-za/PokeL-ARecomp-windows-x64.zip was not found!"
-          }
+        run: python tools/ceus/check_host.py build/dist/Ceus-${{ needs.version.outputs.version }}-win64/Ceus.exe
 
-      - name: Upload Windows Artifact
+      - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
-          name: PokeL-ARecomp-windows-x64
-          path: build/dist-za/PokeL-ARecomp-windows-x64.zip
+          name: ceus-windows
+          path: build/dist/Ceus-${{ needs.version.outputs.version }}-win64.zip
           if-no-files-found: error
+          compression-level: 0
 
   linux:
+    needs: version
     name: Linux x86_64 AppImage
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -127,97 +151,98 @@ jobs:
           fetch-depth: 0
 
       - name: Build Docker Container
-        run: docker build -t za-linux-build -f tools/linux/Containerfile tools/linux
+        run: docker build -t ceus-linux-build -f tools/linux/Containerfile tools/linux
 
       - name: Compile AppImage
         run: |
-          docker run --rm -v "$PWD:/src" -w /src za-linux-build bash -euo pipefail -c '
+          docker run --rm -v "$PWD:/src" -w /src ceus-linux-build bash -euo pipefail -c '
             apt-get update
             apt-get install -y --no-install-recommends dotnet-sdk-8.0 python3-venv python-is-python3 || apt-get install -y --no-install-recommends dotnet-sdk-8.0 python3-venv
             [ -x /usr/bin/python ] || ln -sf /usr/bin/python3 /usr/bin/python
             git config --global --add safe.directory /src
-            PYTHON=python3.12 tools/za/dist-linux.sh'
+            PYTHON=python3.12 bash tools/ceus/dist-linux.sh'
 
-      - name: Rename Output AppImage
-        shell: bash
+      - name: Verify Linux outputs
+        env:
+          BASE: build/dist/Ceus-${{ needs.version.outputs.version }}-linux-x86_64
         run: |
-          mkdir -p build/dist
-          for f in build/dist/*.AppImage; do
-            if [ -f "$f" ]; then
-              echo "Found AppImage: $f"
-              cp -v "$f" "build/dist/PokeL-ARecomp-linux-x86_64.AppImage" || true
-            fi
-          done
+          test -s "$BASE.tar.gz" && test -s "$BASE.AppImage"
+          python3 tools/ceus/check_host.py "$BASE.AppImage"
 
-      - name: Upload Linux Artifact
+      - name: Upload Linux packages
         uses: actions/upload-artifact@v4
         with:
-          name: PokeL-ARecomp-linux-x86_64
+          name: ceus-linux
           path: |
-            build/dist/*.AppImage
-            build/dist/*.tar.gz
+            build/dist/Ceus-${{ needs.version.outputs.version }}-linux-x86_64.AppImage
+            build/dist/Ceus-${{ needs.version.outputs.version }}-linux-x86_64.tar.gz
           if-no-files-found: error
+          compression-level: 0
 
   release:
-    name: Publish GitHub Release
-    needs: [windows, linux]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, windows, linux]
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: ceus-release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      # (only the release notes: .github/RELEASE_NOTES.md holds what changed in this version, rewritten every release)
-      - name: Checkout Release Notes
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          # (and recomplauncher.json: also attached to the release on its own, besides the copies inside the zip and
-          # the AppImage that RecompLauncher reads)
-          sparse-checkout: |
-            .github/RELEASE_NOTES.md
-            recomplauncher.json
-          sparse-checkout-cone-mode: false
-
-      - name: Download Windows Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: PokeL-ARecomp-windows-x64
+          pattern: ceus-*
+          merge-multiple: true
           path: dist-release
 
-      - name: Download Linux Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: PokeL-ARecomp-linux-x86_64
-          path: dist-release
-
-      - name: Build Release Notes
-        shell: bash
+      - name: Prepare checksums and notes
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          set -euo pipefail
+          cd dist-release
+          windows="Ceus-$VERSION-win64.zip"
+          linux="Ceus-$VERSION-linux-x86_64"
+          for file in "$windows" "$linux.tar.gz" "$linux.AppImage"; do
+            test -s "$file"
+          done
+          sha256sum -b "$windows" "$linux.tar.gz" "$linux.AppImage" > SHA256SUMS.txt
           {
-            echo "## PokeL-ARecomp (PLA Recomp) ${TAG}"
+            echo "Install or update Ceus through the [Dittobyte Launcher](https://github.com/Dittobyte/launcher/releases/latest)."
             echo
-            echo "Native PC port of **Pokémon Legends: Arceus** (1.1.1)."
-            echo
-            echo "### Downloads"
-            echo "- **Windows**: \`PokeL-ARecomp-windows-x64.zip\`"
-            echo "- **Linux**: \`PokeL-ARecomp-${TAG}-linux-x86_64.AppImage\` (glibc 2.35+, Steam Deck / Ubuntu / Mint / Fedora / Arch)"
-            echo "- **Linux (folder)**: \`PokeL-ARecomp-${TAG}-linux-x86_64.tar.gz\` (the same files as the AppImage, unpacked; start \`AppRun\`)"
-            echo
-            if [ -s .github/RELEASE_NOTES.md ]; then
-              cat .github/RELEASE_NOTES.md
-            else
-              echo "See the [README](https://github.com/${GITHUB_REPOSITORY}#features) for the current feature list."
-            fi
-          } > release_notes.md
-          cat release_notes.md
+            cat ../.github/RELEASE_NOTES.md
+          } > ../notes.md
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist-release/*.zip
-            dist-release/*.AppImage
-            dist-release/*.tar.gz
-            recomplauncher.json
-          name: "PokeL-ARecomp ${{ github.ref_name }}"
-          draft: false
-          prerelease: false
-          body_path: release_notes.md
+      # Keep the release invisible to updaters until GitHub has every asset.
+      - name: Upload and verify draft before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          existing=$(git ls-remote --tags origin "refs/tags/$tag")
+          if [[ "$GITHUB_REF" == refs/heads/main && -n "$existing" ]]; then
+            echo "::error::Tag $tag already exists. Update CEUS_VERSION before publishing."
+            exit 1
+          fi
+          if gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            [[ "$(gh release view "$tag" --json isDraft -q .isDraft)" == true ]] || { echo "::error::$tag is already public"; exit 1; }
+            gh release edit "$tag" --target "$GITHUB_SHA" --title "Ceus $VERSION" --notes-file notes.md
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Ceus $VERSION" --notes-file notes.md
+          fi
+          gh release upload "$tag" dist-release/* --clobber
+          # The launcher's GitHub product picker requires a sha256: digest on each asset.
+          release_id=$(gh release view "$tag" --json databaseId -q .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+            --jq '.assets[] | [.name, .size, .digest] | @tsv' | sort > uploaded.tsv
+          (
+            cd dist-release
+            { cat SHA256SUMS.txt; sha256sum -b SHA256SUMS.txt; } |
+              while read -r sum file; do
+                name=${file#\*}
+                printf '%s\t%s\tsha256:%s\n' "$name" "$(stat -c %s "$name")" "$sum"
+              done
+          ) | sort > expected.tsv
+          diff -u expected.tsv uploaded.tsv
+          gh release edit "$tag" --draft=false

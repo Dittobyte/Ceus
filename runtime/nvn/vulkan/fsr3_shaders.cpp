@@ -204,7 +204,7 @@ static Blob *blob_get(uint32_t pass, uint32_t options) {
         b->spv.assign((const uint32_t *)shaderc_result_get_bytes(r), (const uint32_t *)shaderc_result_get_bytes(r) + bytes / 4);
         spv_reflect(*b);
         cache.push_back(b);
-        if (getenv("LARECOMP_FSR3_REFLECT"))
+        if (getenv("CEUS_FSR3_REFLECT"))
             for (int k = 0; k < K_N; k++)
                 for (size_t i = 0; i < b->names[k].size(); i++)
                     LOG("[fsr3]   %s %u x%u %s\n", (const char *[]){"cb", "srv", "uav", "srvbuf", "uavbuf"}[k], b->bindings[k][i],

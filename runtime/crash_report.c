@@ -1,5 +1,5 @@
 // "Report on GitHub" (the crash dialog's button, platform/windows.c and linux.c plat_fatal_notice): everything a bug
-// report needs, gathered in one click - the player's settings (larecomp.ini), this session's log and the game's last
+// report needs, gathered in one click - the player's settings (ceus.ini), this session's log and the game's last
 // two play logs, and a system.txt with the PC (version, OS, CPU, RAM, GPU and driver, the video profile: the log's
 // own first lines) - copied into logs/report-<date>/, that folder shown, and a new GitHub issue opened in the browser
 // with the title, the PC, what happened and the crash lines already filled in. GitHub can't take files through a link,
@@ -13,7 +13,7 @@
 
 #include <SDL3/SDL.h>
 
-#define REPORT_REPO "https://github.com/fabioschmidt01/PokeL-ARecomp"
+#define REPORT_REPO "https://github.com/Dittobyte/Ceus"
 
 static bool copy_file(const char *from, const char *to) {
     FILE *in = fopen(from, "rb");
@@ -112,8 +112,8 @@ bool rt_crash_report(const char *head, const char *log_path) {
     SDL_CreateDirectory("logs");
     snprintf(dir, sizeof dir, "logs/report-%s", when);
     if (!SDL_CreateDirectory(dir)) return false;
-    snprintf(path, sizeof path, "%s/larecomp.ini", dir);
-    copy_file("larecomp.ini", path);
+    snprintf(path, sizeof path, "%s/ceus.ini", dir);
+    copy_file("ceus.ini", path);
     if (log_path && *log_path) {
         const char *name = strrchr(log_path, '/'), *bs = strrchr(log_path, '\\');
         if (bs && (!name || bs > name)) name = bs;
@@ -146,7 +146,7 @@ bool rt_crash_report(const char *head, const char *log_path) {
     snprintf(body, sizeof body,
              "**What happened:** %s\n\n"
              "**Where were you / what were you doing?** (area, battle, menu, cutscene...)\n\n\n"
-             "**Files:** please drag the files from this folder into this issue (larecomp.ini, the logs, system.txt):\n`%s`\n\n"
+             "**Files:** please drag the files from this folder into this issue (ceus.ini, the logs, system.txt):\n`%s`\n\n"
              "### PC\n```\n%s```\n### Crash\n```\n%s```\n",
              head && *head ? head : "The game crashed", abs_dir, sys[0] ? sys : "(not in the log)\n",
              crash[0] ? crash : "(no crash lines in the log)\n");
@@ -195,11 +195,11 @@ void rt_crash_dialog(const char *text, const char *log_path) {
         {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, pt ? "Fechar" : "Close"}};
     char msg[2200];
     snprintf(msg, sizeof msg, "%s\n\n%s", text,
-             pt ? "\"Reportar no GitHub\" junta o seu larecomp.ini, os logs e os dados do PC numa pasta e abre uma issue "
+             pt ? "\"Reportar no GitHub\" junta o seu ceus.ini, os logs e os dados do PC numa pasta e abre uma issue "
                   "já preenchida: é só arrastar os arquivos da pasta para ela."
-                : "\"Report on GitHub\" puts your larecomp.ini, the logs and your PC's details in one folder and opens an "
+                : "\"Report on GitHub\" puts your ceus.ini, the logs and your PC's details in one folder and opens an "
                   "issue already filled in: just drag the folder's files into it.");
-    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_ERROR, NULL, "PokeL-ARecomp", msg, 3, b, NULL};
+    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_ERROR, NULL, "Ceus", msg, 3, b, NULL};
     int k = 0;
     if (!SDL_ShowMessageBox(&box, &k)) { fprintf(stderr, "%s\n", text); return; }
     if (k == 1) rt_crash_report(head, log_path);

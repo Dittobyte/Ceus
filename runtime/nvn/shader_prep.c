@@ -178,7 +178,7 @@ bool shader_rec_parse(const char *line, ShaderRec *r) {
     return r->vs && r->fs;
 }
 
-// ------------------------------------------------------------------ recorder (LARECOMP_RECORD_KEYS)
+// ------------------------------------------------------------------ recorder (CEUS_RECORD_KEYS)
 static pthread_mutex_t rec_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t *rec_seen;  // line hashes (open addressing, 0 = empty)
 static size_t rec_cap, rec_n;
@@ -210,7 +210,7 @@ static bool seen_add(uint64_t h) {  // false: already there
 static const char *rec_path(void) {
     static const char *p;
     static int done;
-    if (!done) { p = getenv("LARECOMP_RECORD_KEYS"); if (p && !*p) p = NULL; done = 1; }
+    if (!done) { p = getenv("CEUS_RECORD_KEYS"); if (p && !*p) p = NULL; done = 1; }
     return p;
 }
 
@@ -457,7 +457,7 @@ static void idx_store(const char *path) {
 
 // The RomFS image's own files (runtime/services/fs.c fs_romfs_list): Pokémon Legends: Arceus is served from the player's
 // package with no romfs folder to scan (idx_dir found nothing, and a first start prepared no shader: only the code earlier
-// runs had kept). Its shaders are *.bnsh files, its effects *.ptcl, its UI *.arc. LARECOMP_SHADER_ROMFS=0: not read.
+// runs had kept). Its shaders are *.bnsh files, its effects *.ptcl, its UI *.arc. CEUS_SHADER_ROMFS=0: not read.
 extern int fs_romfs_list(void (*cb)(const char *path, uint64_t off, uint64_t size, void *ud), void *ud);
 extern long long fs_romfs_pread(void *dst, uint64_t size, uint64_t off);
 static int idx_rom_read;
@@ -551,7 +551,7 @@ static void rom_index_save(int first_file) {
     if (!ok || rename(tmp, ROM_INDEX_FILE)) remove(tmp);
 }
 static void idx_romfs(void) {
-    const char *e = getenv("LARECOMP_SHADER_ROMFS");
+    const char *e = getenv("CEUS_SHADER_ROMFS");
     if (e && !atoi(e)) return;
     rom_key = 0;
     int n = fs_romfs_list(rom_key_file, NULL);
@@ -603,10 +603,10 @@ static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
 #ifndef SHADER_TRANSLATOR_ID
 #define SHADER_TRANSLATOR_ID "dev"
 #endif
-const char *larecomp_version(void);  // runtime/ui/launcher.mm
+const char *ceus_version(void);  // runtime/ui/launcher.mm
 
 void shader_cache_tag(char *out, size_t n, const char *gpu) {
-    snprintf(out, n, "%s translator %s cache %d | %s", larecomp_version(), SHADER_TRANSLATOR_ID, SHADER_CACHE_VERSION, gpu);
+    snprintf(out, n, "%s translator %s cache %d | %s", ceus_version(), SHADER_TRANSLATOR_ID, SHADER_CACHE_VERSION, gpu);
 }
 
 bool shader_cache_tag_ok(const char *tag_path, const char *tag) {
@@ -672,8 +672,8 @@ bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), c
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel) {
     double t0 = ms_now();
     char *list = NULL;
-    if (getenv("LARECOMP_SHADER_LIST")) {
-        FILE *f = fopen(getenv("LARECOMP_SHADER_LIST"), "rb");
+    if (getenv("CEUS_SHADER_LIST")) {
+        FILE *f = fopen(getenv("CEUS_SHADER_LIST"), "rb");
         if (f) {
             fseek(f, 0, SEEK_END);
             long n = ftell(f);
@@ -732,7 +732,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         else next = line + strlen(line);
         ShaderRec r;
         if (!shader_rec_parse(line, &r)) continue;
-        if (own && !getenv("LARECOMP_SHADER_LIST") && shader_seen_shipped(line)) continue;  // (prepared already)
+        if (own && !getenv("CEUS_SHADER_LIST") && shader_seen_shipped(line)) continue;  // (prepared already)
         const IdxEnt *ev = idx_find(r.vs), *ef = r.kind == 'G' ? idx_find(r.fs) : NULL;
         ShaderBlob bv = {0}, bf = {0};
         uint8_t *dv = ev ? blob_read(ev, &bv, files) : NULL, *df = ef ? blob_read(ef, &bf, files) : NULL;
@@ -761,10 +761,10 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
 
 // (at the game's GPU device setup) Pokémon Z-A: always - the start screen can't prepare its shaders (vulkan/exec.c
 // renderer_prepare_begin), and here, during its logos, the ones its earlier runs kept (shader_seen_code) take well
-// under a second with warm caches. LARECOMP_SHADER_PREP=0: not; =1: Link's Awakening too (tests).
+// under a second with warm caches. CEUS_SHADER_PREP=0: not; =1: Link's Awakening too (tests).
 // The preparation's progress on screen (a black frame with a notice line: vulkan/device.c backend_notice_frame), once
 // it has taken over 1.5 s - with warm caches it is done in well under a second and nothing shows. After a driver or
-// PokeL-ARecomp update it can take minutes on a slow driver (#291: 338 s on an Intel HD 520) with the window black, and
+// Ceus update it can take minutes on a slow driver (#291: 338 s on an Intel HD 520) with the window black, and
 // players closed it as a hang (#291 #297). Ten frames a second at most.
 static bool boot_shown;
 static void boot_progress(int done, int total) {
@@ -773,8 +773,8 @@ static void boot_progress(int done, int total) {
     static double t0, last;
     double now = ms_now();
     if (!t0) t0 = now;
-    static double after = -1;  // (LARECOMP_PREP_NOTICE_MS: from how long; 0 at once, tests)
-    if (after < 0) after = getenv("LARECOMP_PREP_NOTICE_MS") ? atof(getenv("LARECOMP_PREP_NOTICE_MS")) : 1500;
+    static double after = -1;  // (CEUS_PREP_NOTICE_MS: from how long; 0 at once, tests)
+    if (after < 0) after = getenv("CEUS_PREP_NOTICE_MS") ? atof(getenv("CEUS_PREP_NOTICE_MS")) : 1500;
     if (!backend_notice_frame || now - t0 < after || now - last < 100) return;
     last = now, boot_shown = true;
     char s[200];
@@ -789,8 +789,8 @@ static void boot_progress(int done, int total) {
 void shader_prep_boot(const char *romfs) {
     extern int g_game_is_la;  // (runtime/rt.h)
     // (Pokémon Z-A only; F1 > Compatibility)
-    if (g_game_is_la || !gpu_feature_on(GPU_SHADER_PREP, "LARECOMP_SHADER_PREP")) {
-        const char *e = getenv("LARECOMP_SHADER_PREP");
+    if (g_game_is_la || !gpu_feature_on(GPU_SHADER_PREP, "CEUS_SHADER_PREP")) {
+        const char *e = getenv("CEUS_SHADER_PREP");
         if (!(e && atoi(e))) return;  // (=1 still forces it, Link's Awakening included)
     }
     shader_prep_run(romfs, boot_progress, NULL);
