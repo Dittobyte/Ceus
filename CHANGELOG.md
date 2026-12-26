@@ -2,9 +2,13 @@
 
 ## [v0.28.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.28.0)
 
-- Install Ceus, choose game files, manage settings, mods and saves, and check for updates in Dittobyte Launcher.
-- Use `--play` to start a prepared game directly.
-- Keep saves and settings in a persistent data folder across game updates.
+- Install, set up and update Ceus in Dittobyte Launcher.
+- Manage settings, controller bindings, mods and saves from the Ceus tabs.
+- View setup logs and export diagnostics from About.
+- Game updates keep your saves and settings in a separate data folder.
+- After setup, use `--play` to start Ceus directly.
+
+First-time setup requires a Dittobyte Launcher version with Ceus support. If Ceus is missing from your library, keep your current installation until the launcher update arrives.
 
 ## [v0.27.3](https://github.com/Dittobyte/Ceus/releases/tag/v0.27.3)
 

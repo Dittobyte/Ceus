@@ -35,6 +35,9 @@ jobs:
             echo "::error::Manual publication requires main"
             exit 1
           fi
+          if [[ "$GITHUB_REF" == refs/tags/* || "$PUBLISH" == true ]]; then
+            bash tools/ceus/release-notes.sh "${tag#v}" > /dev/null
+          fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
   windows:
@@ -197,11 +200,7 @@ jobs:
             test -s "$file"
           done
           sha256sum -b "$windows" "$linux.tar.gz" "$linux.AppImage" > SHA256SUMS.txt
-          {
-            echo "Install or update Ceus through the [Dittobyte Launcher](https://github.com/Dittobyte/launcher/releases/latest)."
-            echo
-            cat ../.github/RELEASE_NOTES.md
-          } > ../notes.md
+          bash ../tools/ceus/release-notes.sh "$VERSION" > ../notes.md
 
       # Keep the release invisible to updaters until GitHub has every asset.
       - name: Upload and verify draft before publishing
