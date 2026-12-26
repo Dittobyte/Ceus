@@ -58,7 +58,7 @@ jobs:
           msystem: UCRT64
           update: false
           path-type: inherit
-          install: make nasm diffutils
+          install: make nasm diffutils unzip
 
       - name: Install MSYS2 UCRT64 Packages
         shell: msys2 {0}
@@ -106,6 +106,7 @@ jobs:
           for candidate in \
             "/d/a/_temp/setup-msys2/msys64/ucrt64/bin" \
             "/d/a/_temp/setup-msys2/ucrt64/bin" \
+            "/c/msys64/msys64/ucrt64/bin" \
             "/c/msys64/ucrt64/bin" \
             "/c/hostedtoolcache/windows/msys64/ucrt64/bin"; do
             if [ -x "$candidate/clang.exe" ]; then
