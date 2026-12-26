@@ -108,10 +108,18 @@ jobs:
           done
           export ZIP=1
           bash tools/ceus/dist.sh
+          # The GPU driver supplies Vulkan on a player PC. The hosted VM has no GPU driver.
+          mkdir -p build/host-test-deps
+          cp /ucrt64/bin/vulkan-1.dll build/host-test-deps/
 
       - name: Check Windows launcher protocol
         shell: pwsh
-        run: python tools/ceus/check_host.py build/dist/Ceus-${{ needs.version.outputs.version }}-win64/Ceus.exe
+        run: |
+          $package = "build/dist/Ceus-${{ needs.version.outputs.version }}-win64"
+          Get-ChildItem -Path "$package/*.dll" -Name
+          $python = (Get-Command python.exe).Source
+          $env:PATH = "$(Resolve-Path build/host-test-deps);$env:SystemRoot\System32;$env:SystemRoot"
+          & $python tools/ceus/check_host.py "$package/Ceus.exe"
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
