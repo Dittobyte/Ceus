@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.28.0 (unreleased)
+## [v0.28.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.28.0)
 
 - Install Ceus, choose game files, manage settings, mods and saves, and check for updates in Dittobyte Launcher.
 - Use `--play` to start a prepared game directly.
