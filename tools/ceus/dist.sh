@@ -26,7 +26,7 @@ if [ -z "$UCRT_DIR" ]; then
 fi
 if [ -n "$UCRT_DIR" ]; then
   CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -i "Program Files/LLVM" | grep -v -i "Windows Kits" | tr '\n' ':')
-  export PATH="$UCRT_DIR:$(dirname "$UCRT_DIR")/usr/bin:$CLEAN_PATH"
+  export PATH="$UCRT_DIR:${UCRT_DIR%/ucrt64/bin}/usr/bin:$CLEAN_PATH"
   echo "Using UCRT64 toolchain at: $UCRT_DIR"
   echo "Clang binary: $(which clang)"
 fi

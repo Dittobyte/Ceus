@@ -58,7 +58,7 @@ jobs:
           msystem: UCRT64
           update: false
           path-type: inherit
-          install: make nasm diffutils unzip
+          install: make nasm diffutils unzip tar xz git curl
 
       - name: Install MSYS2 UCRT64 Packages
         shell: msys2 {0}
@@ -99,32 +99,13 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Build Windows Package
-        shell: bash
+        shell: msys2 {0}
         run: |
+          set -euo pipefail
           unset INCLUDE LIB LIBPATH
-          UCRT_DIR=""
-          for candidate in \
-            "/d/a/_temp/setup-msys2/msys64/ucrt64/bin" \
-            "/d/a/_temp/setup-msys2/ucrt64/bin" \
-            "/c/msys64/msys64/ucrt64/bin" \
-            "/c/msys64/ucrt64/bin" \
-            "/c/hostedtoolcache/windows/msys64/ucrt64/bin"; do
-            if [ -x "$candidate/clang.exe" ]; then
-              UCRT_DIR="$candidate"
-              break
-            fi
+          for tool in clang make nasm unzip tar xz git python dotnet; do
+            command -v "$tool"
           done
-          if [ -z "$UCRT_DIR" ]; then
-            UCRT_CLANG=$(find /d/a/_temp /c -maxdepth 5 -name "clang.exe" 2>/dev/null | grep -i "ucrt64/bin/clang.exe" | head -n 1 || true)
-            [ -n "$UCRT_CLANG" ] && UCRT_DIR=$(dirname "$UCRT_CLANG")
-          fi
-          if [ -n "$UCRT_DIR" ]; then
-            CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -v -i "Program Files/LLVM" | grep -v -i "Windows Kits" | tr '\n' ':')
-            export PATH="$UCRT_DIR:$(dirname "$UCRT_DIR")/usr/bin:$CLEAN_PATH"
-            echo "Using UCRT64 toolchain at: $UCRT_DIR"
-            echo "Clang binary: $(which clang)"
-            clang --version
-          fi
           export ZIP=1
           bash tools/ceus/dist.sh
 
