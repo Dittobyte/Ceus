@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## [v0.29.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.29.1)
 
-- Restored missing dialogue text and scenes on Linux and SteamOS systems using AMD graphics.
+- Fixed blank dialogue boxes and missing scene backgrounds on Linux and SteamOS devices with AMD graphics.
+- Ceus now logs font loading and Vulkan memory details to help diagnose missing text and graphics.
 
 ## [v0.29.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.29.0)
 
