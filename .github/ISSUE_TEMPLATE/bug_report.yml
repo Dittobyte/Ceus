@@ -12,7 +12,7 @@ body:
     attributes:
       label: Ceus version
       description: Shown in the Dittobyte Launcher.
-      placeholder: v0.28.0
+      placeholder: v0.29.0
     validations:
       required: true
   - type: dropdown

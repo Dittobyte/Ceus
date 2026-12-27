@@ -1,12 +1,20 @@
 # Changelog
 
-## Unreleased
+## [v0.29.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.29.0)
 
-- Ceus caps gameplay at 30 FPS to keep feeding, menus and dialogue running at the intended speed. Older settings can no longer enable 60 FPS or frame generation.
-- Frame pacing now compensates for small timing slips and resets after longer stalls in every VSync mode.
-- Choose Quick Play to load shaders as you play or Preload all to prepare known shaders before gameplay. Auto uses Quick Play on AMD GPUs and Preload all elsewhere.
-- Set up Ceus directly from a compressed NSZ or XCZ base game and use either an NSP or NSZ update.
-- Both audio outputs smooth volume changes and limit loud peaks. Buffering now accounts for differences between game and device sample rates.
+- Gameplay is capped at 30 FPS to keep feeding, menus and dialogue at their intended speed. Frame generation is disabled.
+- Frame pacing now corrects small delays gradually in every VSync mode. Dynamic resolution targets 30 FPS.
+- Choose Quick Play to load shaders as you play or Preload all to prepare known shaders before gameplay.
+- Set up Ceus directly from an NSZ or XCZ base game and use either an NSP or NSZ update.
+- Volume changes are smoother, loud peaks are limited and buffering accounts for your audio device’s sample rate.
+
+### Shader loading
+
+Choose a mode under **F1 → Advanced Video → Compatibility** and restart Ceus. Auto uses Quick Play on AMD GPUs and Preload all elsewhere. Effects missing from the known shader set may still cause a brief pause on first use.
+
+### Compressed game files
+
+Keep the base game, update **1.1.1** and `prod.keys` together in one folder. Leave extra space on the Ceus data drive for temporary files during import. Existing NSP, XCI and extracted installations need no conversion.
 
 ## [v0.28.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.28.0)
 
