@@ -79,7 +79,7 @@ static void push(const QEvent &e) {
     pthread_mutex_unlock(&q_lock);
 }
 
-// A line at the bottom of the screen for a few seconds, from any thread (runtime/hle/framepace.c: 60 fps turned off)
+// A line at the bottom of the screen for a few seconds, from any thread.
 static char g_notice_text[256];
 static std::atomic<uint64_t> g_notice_until{0};
 extern "C" void menu_notice(const char *text, int seconds) {
@@ -454,62 +454,20 @@ static void tab_display() {
     }
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
                TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
-    {   // Pokémon Z-A's frame mode (runtime/hle/framepace.c rt_za_frame_cfg): applies from the next frame. Two rows: the
-        // rate, and whether 60 falls back to 30 by itself (fps60_lock off) - that fallback is the player's own choice,
-        // the recommended settings (settings.c) set 60 without it.
-        extern bool g_za_frame_hook, g_fps60_fell_back;
-        if (g_za_frame_hook) {
-            int fr = g_settings.fps60 ? 1 : 0;
-            // (Pokémon Legends: Arceus at 60: runtime/hle/framepace.c rt_ceus_is_60fps - the systems that count frames)
-            const char *rates[] = {TR("30 fps (Switch, recommended)", "30 fps (Switch, recomendado)"),
-                                   TR("60 fps (experimental)", "60 fps (experimental)")};
-            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, rates, 2, 0,
-                           TR("30 fps: as on the Switch - everything runs at its intended speed. Recommended.\n"
-                              "60 fps (EXPERIMENTAL): smoother camera and movement, but parts of Pokémon Legends: Arceus "
-                              "count frames instead of time and run twice as fast at 60: thrown food disappears before wild "
-                              "Pokémon can eat it, menus, dialogue and some effects are faster. These are known, long-standing "
-                              "limits of the game at 60 fps (no 60 fps patch for it has fixed them), not new bugs. Switch to "
-                              "30 fps to feed Pokémon. Frame generation (Advanced Video) can show 60 on top of 30 fps.",
-                              "30 fps: como no Switch - tudo roda na velocidade certa. Recomendado.\n"
-                              "60 fps (EXPERIMENTAL): câmera e movimento mais fluidos, mas partes do Pokémon Legends: Arceus "
-                              "contam quadros em vez de tempo e ficam duas vezes mais rápidas a 60: a comida jogada some antes "
-                              "de os Pokémon selvagens comerem, menus, diálogos e alguns efeitos ficam acelerados. São limites "
-                              "conhecidos e antigos do jogo a 60 fps (nenhum patch de 60 fps resolveu), não bugs novos. Volte "
-                              "para 30 fps para alimentar Pokémon. A geração de quadros (Vídeo Avançado) mostra 60 sobre 30 fps.")))
-                g_settings.fps60 = fr == 1;
-            bool fall = !g_settings.fps60_lock;
-            ImGui::BeginDisabled(!g_settings.fps60);
-            if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false,
-                           TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
-                              "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
-                              "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
-                              "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
-                              "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
-                              "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")))
-                g_settings.fps60_lock = !fall;
-            ImGui::EndDisabled();
-            if (g_settings.fps60 && g_fps60_fell_back)
-                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                   TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
-        }
-    }
+    ImGui::TextDisabled("%s", TR("Frame rate: 30 fps", "Taxa de quadros: 30 fps"));
 #ifndef __APPLE__
     {   // Sincronização Vertical (VSync) e Modo de Apresentação
         int vs = g_settings.vsync;
         const char *vs_names[] = {
             TR("Off (Mailbox)", "Desligado (Mailbox)"),
-            TR("On (VSync 60 Hz)", "Ligado (VSync 60 Hz)"),
-            TR("Off (Uncapped)", "Desligado (Ilimitado)")
+            TR("On (FIFO)", "Ligado (FIFO)"),
+            TR("Off (Immediate)", "Desligado (Imediato)")
         };
         if (opt_choice(TR("VSync Mode", "Modo VSync"), &vs, vs_names, 3, 0,
-                       TR("Off (Mailbox): newest frame shown at display refresh - tear-free low latency, optimal for Frame Generation.\n"
-                          "On (VSync 60 Hz): locks presentation to 60 Hz display refresh (FIFO).\n"
-                          "Off (Unlimited): presents without waiting for the display (lowest latency, may tear), still capped at "
-                          "the chosen 30 / 60 fps - above that, the game's frame-counting systems (menus, thrown food) ran too fast.",
-                          "Desligado (Mailbox): exibe o quadro mais recente no ciclo da tela - sem tearing e baixa latência, ideal para Frame Generation.\n"
-                          "Ligado (VSync 60 Hz): sincroniza com a taxa da tela (FIFO).\n"
-                          "Desligado (Ilimitado): apresenta sem esperar a tela (menor latência, pode ter tearing), mas ainda "
-                          "limitado aos 30 / 60 fps escolhidos - acima disso, o que o jogo conta por quadro (menus, comida) ficava acelerado."))) {
+                       TR("Mailbox shows the newest frame at refresh. FIFO displays frames in order. "
+                          "Immediate may tear. All modes are capped at 30 fps.",
+                          "Mailbox mostra o quadro mais recente. FIFO exibe os quadros em ordem. "
+                          "O modo imediato pode causar cortes na imagem. Todos os modos são limitados a 30 fps."))) {
             g_settings.vsync = vs;
             g_settings.present_fifo = (vs == 1);
         }
@@ -715,27 +673,9 @@ static void tab_video_advanced() {
                       "Alta: sempre, mais forte a cada passo."));
     }
 #endif
-    {   // Frame Generation & HUD Decoupling
-        int fg = g_settings.framegen ? 1 : 0;
-        // (runtime/nvn/vulkan/device.c: one blended frame between two game frames, framegen.frag - no motion estimation)
-        const char *fg_rates[] = {TR("Off (1x)", "Desligado (1x)"), TR("On (2x: 30 -> 60 / 60 -> 120)", "Ligado (2x: 30 -> 60 / 60 -> 120)")};
-        if (opt_choice(TR("Frame generation", "Geração de quadros"), &fg, fg_rates, 2, 0,
-                       TR("Shows an extra frame between every two game frames: 60 on screen with the game at 30 fps (its "
-                          "logic stays at the Switch's speed), 120 at 60 fps. The extra frame is a blend of the two around "
-                          "it (no motion estimation): smoother in slow camera pans, with a ghost / trail on fast movement. "
-                          "Uses Mailbox presentation.",
-                          "Mostra um quadro extra entre cada dois quadros do jogo: 60 na tela com o jogo a 30 fps (a lógica "
-                          "continua na velocidade do Switch), 120 a 60 fps. O quadro extra é uma mistura dos dois vizinhos "
-                          "(sem estimativa de movimento): mais suave em giros lentos de câmera, com rastro / fantasma em "
-                          "movimentos rápidos. Usa apresentação Mailbox.")))
-            g_settings.framegen = fg == 1;
-
-        opt_toggle(TR("HUD Decoupling", "Desacoplamento de HUD"), &g_settings.hud_decoupling, true,
-                   TR("Isolates 3D scene from 2D interface (minimap, HP bars, text, crosshairs) via hdr_snapshot. "
-                      "Keeps interface crisp and eliminates ghosting artifacts during frame generation.",
-                      "Isola a cena 3D da interface 2D (minimapa, barras de vida, textos, mira) via hdr_snapshot. "
-                      "Mantém a interface nítida e elimina artefatos de fantasma durante a geração de quadros."));
-    }
+    opt_toggle(TR("HUD Decoupling", "Desacoplamento de HUD"), &g_settings.hud_decoupling, true,
+               TR("Separates the interface from the 3D scene.",
+                  "Separa a interface da cena 3D."));
 
     opt_section(TR("Graphics Quality & Textures", "Qualidade Gráfica e Texturas"));
     {
@@ -858,7 +798,7 @@ static void tab_video_advanced() {
     }
 #endif
 #ifndef __APPLE__
-    {   // F1 > Rendering > Compatibility (settings.h GPU_*): GPU features some drivers fail with; from the next start
+    {   // F1 > Advanced Video > Compatibility (settings.h GPU_*): applies at next start
         opt_section(TR("Compatibility", "Compatibilidade"));
         const char *aoo[] = {"Auto", TR("On", "Ligado"), TR("Off", "Desligado")};
         static const char *const what[GPU_COMPAT_N][2] = {
@@ -868,15 +808,25 @@ static void tab_video_advanced() {
             {"Skinning mirror", "Espelho do skinning"},
             {"Robust GPU access", "Acesso robusto da GPU"},
             {"Early texture uploads", "Envio antecipado de texturas"},
-            {"Prepare shaders at start", "Preparar shaders no início"},
+            {"Shader loading", "Carregamento de shaders"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
-        for (int i = 0; i < GPU_COMPAT_N; i++)
+        for (int i = 0; i < GPU_COMPAT_N; i++) {
+            if (i == GPU_SHADER_PREP) {
+                const char *modes[] = {"Auto", TR("Preload all", "Pré-carregar tudo"), TR("Quick Play", "Jogo rápido")};
+                opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], modes, 3, GPU_AUTO,
+                           TR("Quick Play loads shaders as you play. Preload all prepares known shaders before play. "
+                              "Auto uses Quick Play on AMD and preloads elsewhere. Applies next start.",
+                              "Jogo rápido carrega shaders durante o jogo. Pré-carregar tudo prepara os shaders conhecidos "
+                              "antes de jogar. Auto usa Jogo rápido em GPUs AMD e pré-carrega nas demais. Vale no próximo início."));
+                continue;
+            }
             opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO,
                        TR("For crashes with a graphics driver error (\"Your graphics driver crashed\", a GPU page fault): "
                           "turn these off one at a time. Auto: what works on your GPU (some are off on AMD GPUs). Applies from the next start.",
                           "Para travamentos com erro do driver de vídeo (\"Your graphics driver crashed\", falha de página "
                           "da GPU): desligue um de cada vez. Auto: o que funciona na sua GPU (alguns ficam desligados em GPUs AMD). "
                           "Vale a partir do próximo início."));
+        }
     }
 #endif
 
@@ -1530,10 +1480,8 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
                      s.scaler == 2 ? "AMD FSR 1" :
                      s.scaler == 4 ? TR("downscale", "redução") :
                      s.scaler == 1 ? TR("bilinear", "bilinear") : TR("none (1:1)", "nenhuma (1:1)"));
-            snprintf(v[4], sizeof v[4], "%s",
-                     g_settings.framegen ? (g_settings.fps60 ? "120 FPS (FG 2x)" : "60 FPS (FG 2x)") :
-                     (g_settings.fps60 ? "60 FPS" : "30 FPS"));
-            snprintf(v[5], sizeof v[5], "%s", g_settings.vsync == 1 ? "VSync (FIFO)" : g_settings.vsync == 2 ? TR("Unlimited", "Sem limite") : TR("Low latency", "Baixa latência"));
+            snprintf(v[4], sizeof v[4], "30 FPS");
+            snprintf(v[5], sizeof v[5], "%s", g_settings.vsync == 1 ? "VSync (FIFO)" : g_settings.vsync == 2 ? TR("Immediate", "Imediato") : TR("Low latency", "Baixa latência"));
 
             const char *labels[6] = {
                 TR("Window", "Janela"),

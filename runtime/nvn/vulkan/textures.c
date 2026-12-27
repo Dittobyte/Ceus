@@ -315,18 +315,22 @@ void vk_image_init_layout(VkCommandBuffer cb, VkImage img, VkImageAspectFlags as
 typedef struct { VkImage img; VmaAllocation mem; VkImageView view; VkBuffer buf; VkDeviceMemory bmem; uint64_t seq; } Dead;
 static Dead *dead;
 static int ndead, cap_dead;
-static void views_forget(TexBackend *b);
+uint32_t vk_view_gen;  // bumped whenever a cached view may be destroyed (exec.c's per-frame texture memo)
+#include "view_cache.h"
 
 void vk_collect_dead(void) {
+    // defer() appends in submission order with a fixed margin. During a burst of
+    // texture allocations even the oldest entry may still be awaiting submission.
+    if (!ndead || dead[0].seq >= vk_pending_seq()) return;
     uint64_t done = vk_completed_seq();
-    int k = 0;
-    for (int i = 0; i < ndead; i++) {
-        if (dead[i].seq > done) { dead[k++] = dead[i]; continue; }
+    int i = 0;
+    for (; i < ndead && dead[i].seq <= done; i++) {
         if (dead[i].view) vkDestroyImageView(g_vk.dev, dead[i].view, NULL);
         else if (dead[i].buf) { vkDestroyBuffer(g_vk.dev, dead[i].buf, NULL); vkFreeMemory(g_vk.dev, dead[i].bmem, NULL); }
         else vmaDestroyImage(g_vk.vma, dead[i].img, dead[i].mem);
     }
-    ndead = k;
+    ndead -= i;
+    if (i && ndead) memmove(dead, dead + i, ndead * sizeof *dead);
 }
 
 // The sRGB / UNORM counterpart of a colour format (VK_FORMAT_UNDEFINED: none). (g_vk.lean_usage format lists)
@@ -1357,31 +1361,16 @@ static bool upload_nv12_now(NvnTexture *t, const void *nv12, uint32_t w, uint32_
 }
 
 // ================================================================== views
-#define VIEW_TAB 16384
-typedef struct { TexBackend *b; uint64_t k1, k2; VkImageView view; } ViewEnt;
-static ViewEnt view_tab[VIEW_TAB];
-
 // Views may still be referenced by submitted or pending work: destroyed once that has completed.
 void vk_views_forget(TexBackend *b) { views_forget(b); }
-uint32_t vk_view_gen;  // bumped whenever a cached view may be destroyed (exec.c's per-frame texture memo)
-static void views_forget(TexBackend *b) {
-    vk_view_gen++;
-    for (int i = 0; i < VIEW_TAB; i++)
-        if (view_tab[i].b == b) { defer((Dead){.view = view_tab[i].view}); view_tab[i].b = NULL; view_tab[i].view = VK_NULL_HANDLE; }
-}
 
 VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uint32_t lv0, uint32_t nlv, uint32_t ly0,
                           uint32_t nly, VkComponentMapping sw, VkImageAspectFlags aspect) {
     fmt = vk_view_format(b, fmt);  // (g_vk.lean_usage: only the listed formats)
     uint64_t k1 = (uint64_t)type | (uint64_t)fmt << 8 | (uint64_t)lv0 << 40 | (uint64_t)nlv << 48 | (uint64_t)aspect << 56;
     uint64_t k2 = (uint64_t)ly0 | (uint64_t)nly << 16 | (uint64_t)sw.r << 32 | (uint64_t)sw.g << 40 | (uint64_t)sw.b << 48 | (uint64_t)sw.a << 56;
-    uint64_t h = ((uint64_t)(uintptr_t)b * 0x9E3779B97F4A7C15ull) ^ (k1 * 0xC2B2AE3D27D4EB4Full) ^ (k2 * 0x165667B19E3779F9ull);
-    uint32_t slot = (uint32_t)(h ^ (h >> 32)) & (VIEW_TAB - 1);
-    for (int probe = 0; probe < 16; probe++, slot = (slot + 1) & (VIEW_TAB - 1)) {
-        ViewEnt *e = &view_tab[slot];
-        if (e->b == b && e->k1 == k1 && e->k2 == k2) return e->view;
-        if (!e->b) break;
-    }
+    VkImageView cached = view_find(b, k1, k2);
+    if (cached) return cached;
     extern uint64_t prof_views_created;
     prof_views_created++;
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = b->image, .viewType = type,
@@ -1392,9 +1381,7 @@ VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uin
         if (nfail++ < 20) LOG("[vk] view failed: type %d fmt %d (image fmt %d) levels %u+%u layers %u+%u\n", type, fmt, b->format, lv0, nlv, ly0, nly);
         return VK_NULL_HANDLE;
     }
-    ViewEnt *e = &view_tab[slot];
-    if (e->b) { defer((Dead){.view = e->view}); vk_view_gen++; }  // evict (16 probes taken)
-    *e = (ViewEnt){b, k1, k2, v};
+    view_insert(b, k1, k2, v);
     return v;
 }
 

@@ -7,6 +7,7 @@
 #include "nvn.h"
 #include "rqueue.h"
 #include "../settings.h"
+#include "pace.h"
 
 void renderer_sync(void);
 
@@ -44,7 +45,7 @@ NVN(nvnDeviceInitialize) {
         rq_hang_watch_start();  // (before anything of the renderer can hang: rqueue.c)
         backend_init();
         extern void shader_prep_boot(const char *romfs);
-        shader_prep_boot(g_romfs_dir);  // (CEUS_SHADER_PREP=1, tests: what the start screen's setup does)
+        shader_prep_boot(g_romfs_dir);  // Select Quick Play or Preload all after GPU initialization.
     }
     LOG("[nvn] device initialized\n");
     RET(1);
@@ -916,10 +917,10 @@ NVN(nvnProgramSetShadersExt) { set_shaders(c, 24); } // NVNshaderDataExt {data, 
 // ================================================================== window
 // WindowBuilder: device@0 native@8 num@0x10 textures@0x18 interval@0x20 active@0x24
 NVN(nvnWindowBuilderSetDevice) { G(uint64_t, A(0), 0) = A(1); }
-NVN(nvnWindowBuilderSetDefaults) { memset(AP(0) + 8, 0, 0x20); G(uint32_t, A(0), 0x20) = 1; }
+NVN(nvnWindowBuilderSetDefaults) { memset(AP(0) + 8, 0, 0x20); G(uint32_t, A(0), 0x20) = CEUS_VSYNCS_PER_FRAME; }
 NVN(nvnWindowBuilderSetNativeWindow) { G(uint64_t, A(0), 8) = A(1); }
 NVN(nvnWindowBuilderSetTextures) { G(uint32_t, A(0), 0x10) = (uint32_t)A(1); G(uint64_t, A(0), 0x18) = A(2); }
-NVN(nvnWindowBuilderSetPresentInterval) { G(uint32_t, A(0), 0x20) = (uint32_t)A(1); }
+NVN(nvnWindowBuilderSetPresentInterval) { G(uint32_t, A(0), 0x20) = CEUS_VSYNCS_PER_FRAME; }
 NVN(nvnWindowBuilderSetNumActiveTextures) { G(uint32_t, A(0), 0x24) = (uint32_t)A(1); }
 NVN(nvnWindowBuilderGetDevice) { RET(G(uint64_t, A(0), 0)); }
 NVN(nvnWindowBuilderGetNativeWindow) { RET(G(uint64_t, A(0), 8)); }
@@ -936,7 +937,7 @@ NVN(nvnWindowInitialize) {
     w->num = (int)G(uint32_t, A(1), 0x10);
     if (w->num > 8) w->num = 8;
     memcpy(w->textures, (void *)(uintptr_t)G(uint64_t, A(1), 0x18), w->num * 8);
-    w->interval = (int)G(uint32_t, A(1), 0x20);
+    w->interval = CEUS_VSYNCS_PER_FRAME;
     w->active = G(uint32_t, A(1), 0x24) ? (int)G(uint32_t, A(1), 0x24) : w->num;
     SET_HOST(A(0), w);
     LOG("[nvn] window with %d textures\n", w->num);
@@ -949,19 +950,8 @@ NVN(nvnWindowGetNativeWindow) { RET(0); }
 NVN(nvnWindowGetNumTextures) { RET(WIN->num); }
 NVN(nvnWindowGetNumActiveTextures) { RET(WIN->active); }
 NVN(nvnWindowSetNumActiveTextures) { WIN->active = (int)A(1); }
-extern bool rt_ceus_is_60fps(void);
-NVN(nvnWindowGetPresentInterval) {
-    if (rt_ceus_is_60fps() && WIN->interval > 1) WIN->interval = 1;
-    RET(WIN->interval);
-}
-NVN(nvnWindowSetPresentInterval) {  // (the game's 60 / 30 fps mode: 1 / 2; CEUS_LOG_INTERVAL=1 logs each change)
-    static int log = -1;
-    if (log < 0) log = getenv("CEUS_LOG_INTERVAL") != NULL;
-    int want = (int)A(1);
-    if (rt_ceus_is_60fps() && want > 1) want = 1;
-    if (log && WIN->interval != want) LOG("[nvn] present interval %d -> %d (req %d)\n", WIN->interval, want, (int)A(1));
-    WIN->interval = want;
-}
+NVN(nvnWindowGetPresentInterval) { RET(WIN->interval); }
+NVN(nvnWindowSetPresentInterval) { WIN->interval = CEUS_VSYNCS_PER_FRAME; }
 NVN(nvnWindowSetCrop) { int *cr = WIN->crop; cr[0] = (int)A(1); cr[1] = (int)A(2); cr[2] = (int)A(3); cr[3] = (int)A(4); }
 NVN(nvnWindowGetCrop) { memcpy(AP(1), WIN->crop, 16); }
 NVN(nvnWindowAcquireTexture) {
@@ -981,45 +971,6 @@ NVN(nvnQueueAcquireTexture) {
     w->next = (w->next + 1) % (w->active ? w->active : 1);
     RET(0);
 }
-// The console presents once per `interval` vsyncs of its 60 Hz display (Pokémon Z-A: 2, 30 fps) and the game steps its
-// world a fixed amount per frame, so presenting at the host's pace (mailbox, a 75 / 144 Hz monitor) sped it up.
-// CEUS_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
-static void present_pace(int interval) {
-    static int forced = -2;
-    static uint64_t next;
-    if (forced == -2) forced = ENV("CEUS_PRESENT_INTERVAL") ? atoi(ENV("CEUS_PRESENT_INTERVAL")) : -1;
-    if (forced >= 0) interval = forced;
-    extern bool rt_ceus_is_60fps(void);
-    // (not frame generation: it presents its own in-between frame - with the game paced at 60 on a 30 fps clock the
-    // world ran twice as fast)
-    // (Pokémon Legends: Arceus: the pace follows the frame clock's mode alone - rt_ceus_is_60fps, which CEUS_FPS
-    // overrides; with the setting's fps60 here too, CEUS_FPS=30 over a 60 fps ini paced 60 on a 30 fps clock: 2x)
-    extern int g_game_is_la;
-    if ((g_game_is_la ? g_settings.fps60 || rt_ceus_is_60fps() : rt_ceus_is_60fps()) && interval > 1) interval = 1;
-    static int logged = -12345;
-    if (interval != logged) { logged = interval; LOG("[nvn] present interval %d\n", interval); }
-    extern int g_out_present_interval;  // (output_scale.c: dynamic resolution's frame budget)
-    g_out_present_interval = interval;
-    // Uncapped (VSync: Off (Unlimited)): no sleep pacing - only where the game's clock follows the real frame time (60 fps:
-    // dynamic delta-time, runtime/hle/framepace.c). At 30 fps every frame is a fixed 1/30 s of game time, so presenting
-    // unpaced ran the game as fast as the PC drew it: 1.5x in the field (46 fps), 8x in menus (275 fps) - frame
-    // generation, which forced the 60 fps clock, used to hide it (test of 2026-11-13).
-    extern void pace_report(int interval, bool paced);  // (runtime/hle/framepace.c: the log's [speed] lines)
-    // Pokémon Legends: Arceus: never unpaced, whatever VSync says - its frame-counting systems (thrown food, menus,
-    // dialogue) run as fast as the frames: 60 fps + VSync off (Unlimited) drew menus at 190 fps, ~6x their speed, and
-    // food vanished before Pokémon reached it ([speed] lines of 2026-11-13). "Unlimited" still presents without waiting
-    // for the display, capped at the chosen 30 / 60. CEUS_PRESENT_INTERVAL=0: unpaced, for tests.
-    extern int g_game_is_la;
-    bool paced = !(interval <= 0 || (g_settings.vsync == 2 && g_game_is_la && rt_ceus_is_60fps()));
-    pace_report(interval, paced);
-    if (!paced) return;
-    if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
-    uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();
-    if (next > now && next - now <= period) plat_sleep_until_ns(next);
-    else next = now;  // (first frame, or more than a period late: no catching up)
-    next += period;
-}
-
 NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
@@ -1035,7 +986,7 @@ NVN(nvnQueuePresentTexture) {
             g_present_tex[0] = pt ? (int)pt->width : 0;
             g_present_tex[1] = pt ? (int)pt->height : 0;
         }
-        present_pace(w->interval);
+        pace_present();
         backend_present(HOST(NvnTexture, w->textures[i]));
         if (i < 8) w->present_seq[i] = renderer_fence_seq();  // (the submission just presented)
     }

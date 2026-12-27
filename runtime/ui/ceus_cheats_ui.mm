@@ -87,12 +87,8 @@ extern "C" void ceus_cheats_draw(float scale) {
             if (ceus_cheats_is_incompatible(i)) {  // (runtime/ceus_cheats.c k_gen_patched: it can't be turned on)
                 char inc[160];
                 snprintf(inc, sizeof inc, "%s  (%s)##c%d", ceus_cheats_name(i), UI_TR("incompatible", "incompatível"), i);
-                opt_button(inc, UI_TR("Incompatible with Ceus: it changes code the port already changes itself and "
-                                      "stops the game from compiling. For 60 fps, use F1 > Video > Frame rate instead: "
-                                      "it does the same, built in.",
-                                      "Incompatível com o Ceus: ele muda um código que o próprio porte já muda e "
-                                      "impede o jogo de compilar. Para 60 fps, use F1 > Vídeo > Taxa de quadros: faz o "
-                                      "mesmo, embutido."));
+                opt_button(inc, UI_TR("Disabled because this cheat changes frame pacing or conflicts with Ceus code patches.",
+                                      "Desativado porque altera a taxa de quadros ou conflita com modificações do Ceus."));
                 continue;
             }
             const char *desc = pass == 0

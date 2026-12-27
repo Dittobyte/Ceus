@@ -89,6 +89,9 @@ void shader_rec_format(const ShaderRec *r, char *out, size_t n) {
         for (int k = 0; k < 8; k++) PUT("%02x", r->blend[i][k]);
     }
     PUT(" k=%u t=%u p=%u", r->a2c, r->topo, r->poly_fill);
+    // Omit zero masks so existing records still deduplicate byte for byte.
+    if (r->samplers[0] || r->samplers[1] || r->samplers[2] || r->samplers[3])
+        PUT(" samplers=%x,%x,%x,%x", r->samplers[0], r->samplers[1], r->samplers[2], r->samplers[3]);
 #undef PUT
 }
 
@@ -133,6 +136,7 @@ bool shader_rec_parse(const char *line, ShaderRec *r) {
     if (!(v = field(line, "fs"))) return false;
     r->fs = strtoull(v, NULL, 16);
     if ((v = field(line, "f"))) r->flags = (uint8_t)strtoul(v, NULL, 16);
+    if ((v = field(line, "samplers")) && hex_list(v, r->samplers, 4) != 4) return false;
     int n = (v = field(line, "a")) ? hex_list(v, r->attrib, 16) : 0;
     if (n < 0) return false;
     r->nattrib = (uint8_t)n;
@@ -587,6 +591,7 @@ static void idx_dir(const char *dir, int depth) {
 // The shader's code (+ its constants), read from the game files; NULL: not there
 static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
     uint8_t *d = calloc(1, (size_t)e->size + 0x100);  // (zero padding past the constants)
+    if (!d) return NULL;
     if (idx_files[e->file].mem) memcpy(d, idx_files[e->file].mem + e->off, e->size);
     else if (idx_files[e->file].rom_off >= 0) {
         if (fs_romfs_pread(d, e->size, (uint64_t)idx_files[e->file].rom_off + e->off) != (long long)e->size) { free(d); return NULL; }
@@ -597,6 +602,23 @@ static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
     }
     *b = (ShaderBlob){d, e->size, NULL, e->const_offset, e->const_size};
     return d;
+}
+
+// Adjacent variants frequently share one or both stages. Keep only the last
+// successful read per stage. The index is immutable during this pass.
+typedef struct {
+    const IdxEnt *entry;
+    ShaderBlob blob;
+    uint8_t *bytes;
+} LastStage;
+
+static bool load_stage(LastStage *s, const IdxEnt *entry, FILE **files) {
+    if (!entry) return false;
+    if (s->entry == entry) return true;
+    free(s->bytes);
+    s->bytes = blob_read(entry, &s->blob, files);
+    s->entry = s->bytes ? entry : NULL;
+    return s->bytes != NULL;
 }
 
 // ------------------------------------------------------------------ cache tags
@@ -683,10 +705,21 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
             fclose(f);
         }
     } else list = strdup(shipped_list);
-    if (!list || !*list) { free(list); LOG("[shader] preparation: no variant list\n"); return false; }
-    if (!renderer_prepare_begin()) { free(list); LOG("[shader] preparation: no GPU device yet\n"); return false; }
+    if (!list) { LOG("[shader] preparation: cannot load variant list\n"); return false; }
     uint64_t seen_game;
     char *seen = shader_seen_read(&seen_game);  // (the player's own list: after the shipped one)
+    if (!*list && (!seen || !*seen)) {
+        free(list);
+        free(seen);
+        LOG("[shader] no known variants yet, compiling on demand\n");
+        return false;
+    }
+    if (!renderer_prepare_begin()) {
+        free(list);
+        free(seen);
+        LOG("[shader] preparation: no GPU device yet\n");
+        return false;
+    }
     int total = 0;
     for (char *p = list; *p; p++) total += *p == '\n';
     for (char *p = seen; p && *p; p++) total += *p == '\n';
@@ -705,7 +738,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         char *keep = NULL;
         if (seen && seen_game != game) {
             size_t n = 0;
-            keep = calloc(1, strlen(seen) + 1);
+            keep = calloc(1, strlen(seen) + 2);  // final newline and NUL, even after an interrupted write
             for (char *line = seen, *next; *line; line = next) {
                 next = strchr(line, '\n');
                 size_t l = next ? (size_t)(next - line) : strlen(line);
@@ -724,6 +757,14 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         free(keep);
     }
     FILE **files = calloc((size_t)idx_nfiles + 1, sizeof *files);
+    if (!files) {
+        free(list);
+        free(seen);
+        renderer_prepare_end();
+        LOG("[shader] cannot allocate file table, compiling on demand\n");
+        return false;
+    }
+    LastStage vertex = {0}, fragment = {0};
     int done = 0, prepared = 0, missing = 0, failed = 0, prepared_seen = 0;
     for (int own = 0; own < 2; own++)  // the shipped list, then the player's own
     for (char *line = own ? seen : list, *next; line && *line && !(cancel && *cancel); line = next) {
@@ -733,35 +774,44 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         ShaderRec r;
         if (!shader_rec_parse(line, &r)) continue;
         if (own && !getenv("CEUS_SHADER_LIST") && shader_seen_shipped(line)) continue;  // (prepared already)
-        const IdxEnt *ev = idx_find(r.vs), *ef = r.kind == 'G' ? idx_find(r.fs) : NULL;
-        ShaderBlob bv = {0}, bf = {0};
-        uint8_t *dv = ev ? blob_read(ev, &bv, files) : NULL, *df = ef ? blob_read(ef, &bf, files) : NULL;
-        if (!dv || (r.kind == 'G' && !df)) missing++;
-        else if (renderer_prepare(&r, &bv, &bf)) *(own ? &prepared_seen : &prepared) += 1;
+        if (!load_stage(&vertex, idx_find(r.vs), files) ||
+            (r.kind == 'G' && !load_stage(&fragment, idx_find(r.fs), files))) missing++;
+        else if (renderer_prepare(&r, &vertex.blob, r.kind == 'G' ? &fragment.blob : &(ShaderBlob){0}))
+            *(own ? &prepared_seen : &prepared) += 1;
         else failed++;
-        free(dv);
-        free(df);
-        if (progress && (++done & 7) == 0) progress(done - renderer_prepare_pending(), total + 1);
+        done++;
+        if (progress && (done & 7) == 0) progress(done - renderer_prepare_pending(), total + 1);
+        // Limit queued copies of shader code while the compiler catches up.
+        while (renderer_prepare_pending() >= 256 && !(cancel && *cancel)) {
+            if (progress) progress(done - renderer_prepare_pending(), total + 1);
+            struct timespec ts = {0, 1000000};
+            nanosleep(&ts, NULL);
+        }
     }
-    while (!(cancel && *cancel) && renderer_prepare_pending()) {  // (the last builds)
-        if (progress) progress(done - renderer_prepare_pending(), total + 1);
+    free(vertex.bytes);
+    free(fragment.bytes);
+    // Stop submitting on cancellation, but drain submitted jobs before the
+    // caller can enter gameplay, reboot or tear down the device.
+    while (renderer_prepare_pending()) {
+        if (progress && !(cancel && *cancel)) progress(done - renderer_prepare_pending(), total + 1);
         struct timespec ts = {0, 5000000};
         nanosleep(&ts, NULL);
     }
-    if (!(cancel && *cancel)) renderer_prepare_end();
-    if (progress) progress(total + 1, total + 1);
+    renderer_prepare_end();
+    if (progress && !(cancel && *cancel)) progress(total + 1, total + 1);
     for (int i = 0; i < idx_nfiles; i++) if (files[i]) fclose(files[i]);
     free(files);
     free(list);
     free(seen);
     LOG("[shader] prepared %d + %d seen before, not found %d%s%s (%d failed; index %zu shaders in %.0f ms, total %.0f ms)\n",
         prepared, prepared_seen, missing, cancel && *cancel ? ", " : "", cancel && *cancel ? "skipped" : "", failed, idx_n, t_idx, ms_now() - t0);
+    if (missing || failed || !(prepared || prepared_seen))
+        LOG("[shader] variants unavailable during preload will compile on demand\n");
     return true;
 }
 
-// (at the game's GPU device setup) Pokémon Z-A: always - the start screen can't prepare its shaders (vulkan/exec.c
-// renderer_prepare_begin), and here, during its logos, the ones its earlier runs kept (shader_seen_code) take well
-// under a second with warm caches. CEUS_SHADER_PREP=0: not; =1: Link's Awakening too (tests).
+// Preload runs only after device setup. Quick Play leaves translation to the
+// draw/dispatch queues, which also record newly seen variants for future runs.
 // The preparation's progress on screen (a black frame with a notice line: vulkan/device.c backend_notice_frame), once
 // it has taken over 1.5 s - with warm caches it is done in well under a second and nothing shows. After a driver or
 // Ceus update it can take minutes on a slow driver (#291: 338 s on an Intel HD 520) with the window black, and
@@ -787,15 +837,14 @@ static void boot_progress(int done, int total) {
 }
 
 void shader_prep_boot(const char *romfs) {
-    extern int g_game_is_la;  // (runtime/rt.h)
-    // (Pokémon Z-A only; F1 > Compatibility)
-    if (g_game_is_la || !gpu_feature_on(GPU_SHADER_PREP, "CEUS_SHADER_PREP")) {
-        const char *e = getenv("CEUS_SHADER_PREP");
-        if (!(e && atoi(e))) return;  // (=1 still forces it, Link's Awakening included)
+    if (!gpu_feature_on(GPU_SHADER_PREP, "CEUS_SHADER_PREP")) {
+        LOG("[shader] Quick Play: compiling on demand\n");
+        return;
     }
-    shader_prep_run(romfs, boot_progress, NULL);
-    if (boot_shown) {
+    LOG("[shader] Preload all: preparing shipped and locally recorded variants\n");
+    bool ready = shader_prep_run(romfs, boot_progress, NULL);
+    if (ready && boot_shown) {
         extern void menu_notice(const char *text, int seconds);
-        menu_notice(UI_TR("Shaders ready.", "Shaders prontos."), 2);
+        menu_notice(UI_TR("Shader preparation finished.", "Preparação de shaders concluída."), 2);
     }
 }

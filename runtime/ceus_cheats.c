@@ -101,7 +101,7 @@ static bool is_code_write(const uint32_t *o) {  // opcode 0 into the main module
 // the original instruction is there, so a cheat that rewrote one of them stopped the whole build ("AssertionError:
 // 0x1400000b" in _ceus_60fps: a "60 FPS" cheat's branch - issue #47, after #44). A cheat writing one of them is
 // incompatible (cheat_classify): it can't be turned on, whatever enabled.txt says, and the Cheats tab says why - the
-// built-in patch already does that job (60 fps is F1 > Video's own setting). Keep in step with ceus_patches.
+// built-in patch owns these instructions. Keep in step with ceus_patches.
 static const uint32_t k_gen_patched[] = {0x2aa2780, 0x277bde0, 0x2783050, 0x0cc3658, 0x2a8d734, 0x2a8d750, 0x2a8d754,
                                          0x2994e2c};
 static bool gen_patched(uint64_t addr, int width) {
@@ -122,11 +122,14 @@ static void cheat_classify(Cheat *c) {
         i += n;
     }
     // (60 fps cheats by name too: one for another game version may write elsewhere and still fight the built-in pacing)
-    char low[96];
+    char low[sizeof c->name];
     size_t k = 0;
-    for (; c->name[k] && k + 1 < sizeof low; k++) low[k] = (char)tolower((unsigned char)c->name[k]);
+    for (size_t i = 0; c->name[i] && k + 1 < sizeof low; i++) {
+        unsigned char ch = (unsigned char)c->name[i];
+        if (isalnum(ch)) low[k++] = (char)tolower(ch);
+    }
     low[k] = 0;
-    if (strstr(low, "60fps") || strstr(low, "60 fps") || strstr(low, "60-fps")) c->incompat = true;
+    if (strstr(low, "60fps") || strstr(low, "fps60")) c->incompat = true;
 }
 
 static void parse_file(const char *path) {
@@ -207,7 +210,7 @@ void ceus_cheats_load(void) {
     for (int i = 0; i < g_n; i++)
         if (g_cheats[i].incompat && g_cheats[i].on) {  // (switched on in an older version, or enabled.txt edited by hand)
             g_cheats[i].on = false;
-            LOG("[cheats] \"%s\": incompatible with Ceus's own 60 fps / patches - kept off\n", g_cheats[i].name);
+            LOG("[cheats] \"%s\": incompatible with Ceus pacing or code patches - kept off\n", g_cheats[i].name);
         }
     int code = 0, bad = 0;
     for (int i = 0; i < g_n; i++) code += g_cheats[i].code, bad += g_cheats[i].bad;
@@ -221,7 +224,8 @@ void ceus_cheats_set(int i, bool on) {
     g_cheats[i].on = on;
     bool any = false;
     for (int k = 0; k < g_n; k++) if (!g_cheats[k].master && g_cheats[k].on && g_cheats[k].code) any = true;
-    for (int k = 0; k < g_n; k++) if (g_cheats[k].master) g_cheats[k].on = any || (k == i && on);
+    for (int k = 0; k < g_n; k++)
+        if (g_cheats[k].master) g_cheats[k].on = !g_cheats[k].incompat && (any || (k == i && on));
     enabled_save();
 }
 
@@ -261,7 +265,7 @@ static int apply_code_writes(uint8_t *img, uint64_t size) {
                 uint64_t v = width == 8 ? ((uint64_t)o[2] << 32 | o[3]) : o[2];
                 if (gen_patched(addr, width)) {
                     if (!told) LOG("[cheats] \"%s\": its write at main+0x%llx left out - Ceus already patches that "
-                                   "instruction itself (60 fps: F1 > Video)\n", c->name, (unsigned long long)addr);
+                                   "instruction itself\n", c->name, (unsigned long long)addr);
                 } else if ((width == 1 || width == 2 || width == 4 || width == 8) && addr + (uint64_t)width <= size)
                     memcpy(img + addr, &v, (size_t)width), n++;
             }

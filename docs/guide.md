@@ -27,18 +27,15 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 ## Features
 
 ### Performance & Engine
-- **30 FPS (recommended) or 60 FPS (⚠️ experimental)**: 30 FPS runs everything at the Switch's intended speed. At 60 FPS camera and movement keep their speed through dynamic delta-time pacing, but parts of the game count frames instead of time and run **twice as fast**: thrown food disappears before wild Pokémon can eat it ([#9](https://github.com/Dittobyte/Ceus/issues/9)), and menus, dialogue and some effects are faster. These are **known, long-standing limits of Pokémon Legends: Arceus at 60 FPS** — no 60 FPS patch for this game (emulator cheats, FPSLocker) has fixed them — not new bugs of this port. Switch to 30 FPS to feed Pokémon. The frame rate is unsteady in the open world (around 40–50 fps on the test machine), with brief hitches the first time each shader is compiled.
-- **Frame Generation (2x)**: shows an extra frame between every two game frames — **60 on screen with the game at 30 FPS** (its logic stays at the Switch's speed) or 120 at 60 FPS. The extra frame is a blend of its two neighbours (no motion estimation yet): smoother in slow camera pans, with ghosting on fast movement. Works on any GPU.
-- **HUD Decoupling**: Isolates 2D UI elements (minimap, health gauges, reticles, text) via `hdr_snapshot` to eliminate ghosting artifacts during Frame Generation.
-- **Explicit VSync Modes**: Choose between *Off (Low Latency / Mailbox)*, *On (VSync / 60 Hz - FIFO)*, or *Off (Unlimited / Immediate)* with instant swapchain recreation.
-- **VSync: Off (Unlimited)**: presents without waiting for the display (lowest latency, may tear), but always capped at the chosen 30 or 60 FPS — running faster made the frame-counting systems (menus, thrown food) faster still.
+- **Frame rate**. Ceus caps gameplay at 30 FPS, including when you start with `--play`. At 60 FPS, food can [disappear before wild Pokémon eat it](https://github.com/Dittobyte/Ceus/issues/9), and dialogue and menus can run too fast. Dittobyte Launcher shows **60 FPS** and **Frame generation** as disabled. Ceus ignores older settings that enabled them.
+- **VSync**. Use FIFO to synchronize with the display, Mailbox for lower latency or immediate presentation if you accept possible screen tearing. The 30 FPS gameplay cap applies in every mode.
 - **Internal Resolution Scaling**: From 25% up to 4x native 1080p (4K UHD) with Dynamic Resolution scaling, plus a **720p (Switch handheld)** option, the default of the *Light* profile, for Steam Deck, integrated GPUs and entry-level cards.
 - **CPU / GPU overlap (automatic)**: the CPU builds the next frame while the GPU draws the current one. It is turned off automatically on CPUs with 8 threads or fewer and on AMD GPUs, where it crashed in the past (override in **F1 > Advanced Video > Compatibility**, or with `CEUS_GPU_OVERLAP=1` / `0`).
-- **High Core-Count Scaling (Intel Xeon & Multi-Core CPUs)**: Dynamic worker thread scaling (up to 8 parallel texture deswizzling threads on 16-24+ thread CPUs) eliminating texture streaming stutter.
+- **High Core-Count Scaling (Intel Xeon & Multi-Core CPUs)**: Dynamic worker thread scaling (up to 8 parallel texture deswizzling threads on 16-24+ thread CPUs) to reduce texture streaming stalls.
 - **Dedicated GPU Memory Unlocking (Intel Arc & High-VRAM GPUs)**: Full 3.1 GB physical pool unlocked for GPUs with dedicated VRAM (such as the 12 GB Intel Arc B580 Battlemage), preventing memory thrashing.
 
 ### Graphics & Upscaling
-- **Separated Options Menu**: Dedicated **Video** (display, resolution, fps, vsync) and **Advanced Video** (XeSS, FSR, Frame Gen, shadows, AO, SSR, GI) tabs for clean customization.
+- **Separated Options Menu**: Open **F1 > Video** for display, resolution and VSync options. **Advanced Video** includes upscaling, shadows, lighting and reflections.
 - **Native In-Engine Draw Distance**: Adjustable entity and vegetation rendering radius in C code without external mods (*Standard 1x*, *High 2.5x*, *Ultra 4x*). Wild Pokémon and NPC spawn distance up to 150m, trees visible up to 800m.
 - **Hisui Color Enhancement & Tonemapper**: High-fidelity Vulkan presentation post-processing filters (*Hisui Vibrant* and *Hisui Cinematic*) removing the washed-out gray haze with zero CPU overhead.
 - **Intel XeSS (Xe Super Sampling)**: AI neural upscaling accelerated by hardware XMX engines on Intel Arc GPUs (Ultra Performance to Native AA).
@@ -56,11 +53,15 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 
 ### Cheats — 🧪 Experimental
 - Atmosphere cheat files for version 1.1.1 (`AEE8F150DDA1B5A8.txt`, or a whole `atmosphere` folder) go in the `cheats` folder inside the Ceus data folder. **F1 > Cheats** lists them with a switch each.
+- Ceus keeps recognized 60 FPS cheats and cheats that conflict with its built-in patches disabled, even if previously enabled.
 - **Cheats that change values** (money, items...) work at once. **Code cheats** (catch rate...) change the game's code: restart through Dittobyte after changing one to rebuild the game code.
 - A cheat can break a save or crash the game: keep a backup (`save/backups/`) and turn cheats off before reporting a bug.
 
 ### Stability
-- **Shaders prepared before the game starts**: after PLAY, the game's known shaders are compiled up front (a few seconds the first time, cached afterwards), so there are far fewer hitches the first time each effect appears.
+- **Shader loading**. Choose a mode in Dittobyte under **Ceus → Settings → Video** or in the game under **F1 → Advanced Video → Compatibility**. Changes take effect the next time you start Ceus.
+  - **Auto** (default) uses Quick Play on AMD GPUs and Preload all on other GPUs.
+  - **Quick Play** starts sooner and loads shaders as you play. You may notice brief pauses when effects first appear.
+  - **Preload all** spends more time at startup preparing known shaders from the installed set and your local cache. Effects missing from both can still cause a hitch.
 - **Performance tip:** overlays that hook into the game (RivaTuner / MSI Afterburner, OBS game capture, Discord overlay...) cost a lot here: on the test machine closing them cut the worst camera-turn hitch from 244 ms to 82 ms ([#10](https://github.com/Dittobyte/Ceus/issues/10)).
 - **Command lists are protected from being overwritten**: the game hands its command memory out again much sooner than this port can translate it. Lists are now kept in the port's own memory until they are translated. This fixed the crashes in Jubilife's Floaro Main Street ([#7](https://github.com/Dittobyte/Ceus/issues/7), [#12](https://github.com/Dittobyte/Ceus/issues/12)).
 - **Offline network service**: features that try to go online (for example *Connect to the internet* in the menu) are told the Switch is offline instead of crashing the game.
@@ -115,7 +116,7 @@ Your `save/` folder, `ceus.ini` settings, mods, cheats and logs live there, sepa
 
 ## FAQ
 
-- **The sound is very quiet / there's hiss on the title screen.** Known issue ([#17](https://github.com/Dittobyte/Ceus/issues/17)): the game's mix comes out lower than it should. Turn **F1 > Audio > Volume** above 100% (it goes up to 800%, with a limiter so loud moments don't distort).
+- **The sound is quiet or I hear hiss on the title screen.** Adjust **F1 → Audio → Volume** gradually. The default is 300%. A limiter controls loud peaks, but boosting the volume can also make [background hiss](https://github.com/Dittobyte/Ceus/issues/17) more noticeable.
 - **Grey boxes around *Strong / Agile Style* text.** Known issue ([#26](https://github.com/Dittobyte/Ceus/issues/26)). If the text itself has a **dark rectangle behind it**, that comes from a translation mod's image, not from Ceus: disable the mod and compare.
 - **Turn off Discord status (when available):** **F1 > Game > Discord status**.
 - **Where are the logs?** Open **Ceus → About → Logs** in Dittobyte. The latest session is `Ceus.log`.

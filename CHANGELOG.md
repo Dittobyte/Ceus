@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Ceus caps gameplay at 30 FPS to keep feeding, menus and dialogue running at the intended speed. Older settings can no longer enable 60 FPS or frame generation.
+- Frame pacing now compensates for small timing slips and resets after longer stalls in every VSync mode.
+- Choose Quick Play to load shaders as you play or Preload all to prepare known shaders before gameplay. Auto uses Quick Play on AMD GPUs and Preload all elsewhere.
+- Volume changes are smoother across 100%, and a limiter protects loud peaks on both audio outputs.
+- Audio buffering now accounts for differences between the game and device sample rates.
+
 ## [v0.28.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.28.0)
 
 - Install, set up and update Ceus in Dittobyte Launcher.

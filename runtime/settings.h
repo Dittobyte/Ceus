@@ -57,15 +57,14 @@ typedef struct {
     bool movie_audio;
     bool show_fps;
     bool discord;  // Discord Rich Presence: "Playing Ceus" on the player's profile (runtime/discord_presence.c)
-    bool fps60;  // Pokémon Z-A: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
-    bool framegen;  // Frame generation: interpolate intermediate frames (90-120 fps) via optical flow & temporal pacing
+    bool framegen;  // Reserved for the renderer. Always off while Ceus is capped at 30 fps.
     bool hud_decoupling; // HUD Decoupling: isolate 3D scene from 2D interface via hdr_snapshot for clean interpolation
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
     int hdr_peak;        // HDR: the brightest highlights, nits
     int hdr_paper;       // HDR: white in the HUD and menus, and the scene below its highlights, nits ("paper white")
     bool present_fifo;   // Frame pacing Smooth: FIFO presents, each frame shown on its own refresh (vulkan/device.c present_mode)
-    int vsync;           // 0: Off (Mailbox / Low latency), 1: On (FIFO / 60 Hz), 2: Off (Immediate / Uncapped)
+    int vsync;           // 0: Mailbox, 1: FIFO, 2: Immediate
     int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
@@ -130,7 +129,6 @@ typedef struct {
     char livesplit_host[64];  // host:port of the LiveSplit Server ("localhost:16834")
     char rando_seed[128];  // active randomizer seed (rando/<name>/), empty = vanilla
     char rando_options[48];  // the Randomizer tab's New seed options: a seed ID without its random part (empty = defaults)
-    bool fps60_lock;  // with fps60: stays at 60 even when this PC can't hold it (slow motion below; runtime/hle/framepace.c)
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's
     // mods/ folders (runtime/services/fs.c layers them): '|' between names. order: first wins where two replace the
     // same file (folders not listed come after, by name); off: not loaded. Edited on the start screen's Mods page.
@@ -171,7 +169,7 @@ void settings_save(void);
 void settings_resolve_defaults(bool integrated);
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM, setting the internal resolution, 60 fps and
+// from the GPU (type, video memory, model), CPU threads and RAM, setting the internal resolution and
 // texture filtering. ceus.ini "video_recommended": auto (the release's file: applied at the first start), done
 // (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
@@ -180,7 +178,7 @@ typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
     int res_mode;        // RES_*
-    bool fps60, aniso16;
+    bool aniso16;
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;

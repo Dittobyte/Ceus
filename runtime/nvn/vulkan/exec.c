@@ -2397,7 +2397,9 @@ static uint64_t prog_content_key(uint64_t vh, uint64_t fh, const ShaderKey *vkey
     b = (const uint8_t *)vkey;
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= b[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
-    return h;
+    for (int k = 0; k < 4; k++) { h ^= (fkey->stencil_slots >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
+    for (int k = 0; k < 4; k++) { h ^= (fkey->sint_slots >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
+    return h ? h : 1;
 }
 
 // The caches of programs and pipelines by key (get_program_, draw_): open addressing, doubled at half full. They were
@@ -2431,7 +2433,9 @@ static void kv_set(KvTab *k, KvEnt *e, uint64_t key, void *val) {  // e: kv_find
     e->key = key, e->val = val;
 }
 static void kv_clear(KvTab *k) { if (k->t) memset(k->t, 0, k->cap * sizeof *k->t); k->n = 0; }
-static KvTab prog_kv;
+// The guest may reload identical shaders at new addresses. Reuse finished
+// programs by content, including their pipeline keys, across those moves.
+static KvTab prog_kv, live_content;
 
 static void prog_fp_check(Prog *p, NvnProgram *np) {  // (the lookups below are by code address: shader_prep.h)
     shader_fp_check(&p->fp[0], &np->stages[0], "vs");
@@ -2452,20 +2456,20 @@ static bool key_memo_on(void) {
 
 static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey);
 static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
-    static struct { uint64_t code[2], fp[2]; ShaderKey vkey; uint8_t rt[8]; uint32_t gen; Prog *prog; } m;
+    static struct { uint64_t code[2], fp[2]; ShaderKey vkey, fkey; uint32_t gen; Prog *prog; } m;
     bool on = key_memo_on();
     // (the code fingerprints too: other code at the same address is another program - code_fp)
     uint64_t fp0 = code_fp(&np->stages[0]), fp1 = code_fp(&np->stages[1]);
     if (on && m.prog && m.gen == key_gen && (np->stage_mask & 3) == 3 && m.code[0] == np->stages[0].code_addr &&
         m.code[1] == np->stages[1].code_addr && m.fp[0] == fp0 && m.fp[1] == fp1 && !memcmp(&m.vkey, vkey, sizeof *vkey) &&
-        !memcmp(m.rt, fkey->rt_kind, 8)) {
+        !memcmp(&m.fkey, fkey, sizeof *fkey)) {
         prof_prog_memo++;
         return m.prog;
     }
     Prog *p = get_program_(np, vkey, fkey);
     if (on && p) {
         m.code[0] = np->stages[0].code_addr; m.code[1] = np->stages[1].code_addr; m.fp[0] = fp0; m.fp[1] = fp1;
-        m.vkey = *vkey; memcpy(m.rt, fkey->rt_kind, 8); m.gen = key_gen; m.prog = p;
+        m.vkey = *vkey; m.fkey = *fkey; m.gen = key_gen; m.prog = p;
     }
     return p;
 }
@@ -2490,19 +2494,22 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
         prog_fp_check(slot->val, np);
         return slot->val;
     }
-    {   // prepared before the game (the same code and keys)
-        uint64_t vh = shader_stage_hash(&np->stages[0]), fh = shader_stage_hash(&np->stages[1]);
-        uint64_t ck = prog_content_key(vh, fh, vkey, fkey);
-        Prog *pp = vh && fh && prep_progs_n ? PREP_GET(prep_progs, ck) : NULL;
-        if (pp) {
-            kv_set(&prog_kv, slot, h, pp);
-            prog_fp_check(pp, np);
-            return pp;
-        }
-        shader_first_visit("program", vh, fh, ck);
+    uint64_t vh = shader_stage_hash(&np->stages[0]), fh = shader_stage_hash(&np->stages[1]);
+    uint64_t ck = prog_content_key(vh, fh, vkey, fkey);
+    KvEnt *live = vh && fh ? kv_find(&live_content, ck) : NULL;
+    Prog *pp = live ? live->val : NULL;
+    if (!pp && live && prep_progs_n) pp = PREP_GET(prep_progs, ck);
+    // A live translation may still be reading its original guest address.
+    // Never bind a relocated copy to an unfinished or failed translation.
+    if (pp && atomic_load(&pp->state) == 1) {
+        kv_set(&prog_kv, slot, h, pp);
+        prog_fp_check(pp, np);
+        return pp;
     }
+    shader_first_visit("program", vh, fh, ck);
     Prog *p = calloc(1, sizeof *p);
-    p->hash[0] = shader_stage_hash(&np->stages[0]), p->hash[1] = shader_stage_hash(&np->stages[1]);
+    p->hash[0] = vh, p->hash[1] = fh;
+    if (live) kv_set(&live_content, live, ck, p);
     prog_fp_check(p, np);  // (takes the fingerprint)
     kv_set(&prog_kv, slot, h, p);
     note_code(&np->stages[0], fp[0], "vs");
@@ -5945,6 +5952,7 @@ static int g_cs_n;  // (compute program table below)
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
     kv_clear(&prog_kv);
+    kv_clear(&live_content);
     kv_clear(&pipe_kv);
     key_gen++;  // (the key memo: the tables' answers are gone)
     ds_gen++;   // (set reuse: the heap import below is destroyed at once)
@@ -6420,7 +6428,7 @@ static CsProg *compute_program(NvnProgram *np) {
     }
     uint64_t ch = shader_stage_hash(ss);
     CsProg *cp = ch && prep_cs_n ? PREP_GET(prep_cs, cs_content_key(ch, local)) : NULL;  // prepared before the game
-    if (cp) {
+    if (cp && atomic_load(&cp->p.state) == 1) {
         cs_tab_put(at, ss->code_addr, fp, cp);
         shader_fp_check(&cp->p.fp[0], ss, "cs");
         return cp;
@@ -6440,8 +6448,8 @@ static CsProg *compute_program(NvnProgram *np) {
 }
 
 // ================================================================== shader preparation (shader_prep.h)
-// Each record: translated here (one thread, the translator isn't re-entrant), compiled and built on the worker
-// threads (run_job), kept in the prep_* tables for the game.
+// Compute translates here. Graphics translation and pipeline builds use workers.
+// Rendering begins only after preparation has drained all dependent jobs.
 typedef struct { void (*fn)(void *); void *arg; } PrepJob;
 static void prep_job_run(void *a) {
     PrepJob *j = a;
@@ -6512,7 +6520,7 @@ static void prep_pipeline(void *arg) {
     if (!ph) ph = 1;
     // Another record makes the same pipeline (with dynamic vertex input: every record differing only in its vertex
     // layout): built once. Claimed before the build, so records on other worker threads at the same time see it too
-    // (the game skips a draw whose prepared pipeline is still building or failed, as with one it builds itself).
+    // (only successful results are reused by the game after the queue drains).
     pthread_mutex_lock(&prep_lock);
     bool dup = prep_get(prep_pipes, prep_pipes_cap, ph) != NULL;
     if (!dup) prep_put(&prep_pipes, &prep_pipes_cap, &prep_pipes_n, ph, a->pp);
@@ -6560,6 +6568,8 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     vkey.flip_x = fkey.flip_x = (r->flags & SR_FLIP_X) != 0;
     for (int i = 0; i < r->nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
     for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
+    vkey.stencil_slots = r->samplers[0], vkey.sint_slots = r->samplers[1];
+    fkey.stencil_slots = r->samplers[2], fkey.sint_slots = r->samplers[3];
     uint64_t ck = prog_content_key(r->vs, r->fs, &vkey, &fkey);
     Prog *p = PREP_GET(prep_progs, ck);
     if (!p) {
@@ -6574,9 +6584,14 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         for (int s = 0; s < 2; s++) {
             const ShaderBlob *b = s ? fsb : vsb;
             void *d = b->code ? malloc(b->size + 0x100) : NULL;
-            if (d) p->code[s] = (uintptr_t)memcpy(d, b->code, b->size + 0x100);
+            if (!d) {
+                free((void *)(uintptr_t)p->code[0]);
+                free(p);
+                return false;
+            }
+            p->code[s] = (uintptr_t)memcpy(d, b->code, b->size + 0x100);
         }
-        PREP_PUT(prep_progs, ck, p);  // (failed ones too: the game then skips them as it would its own)
+        PREP_PUT(prep_progs, ck, p);  // Subsequent records share the same translation.
         prep_job(prep_translate, p);
     }
     // (a translation that fails later counts as prepared here: renderer_prepare_end logs those)
@@ -6869,11 +6884,13 @@ static void xfb_note(void) {
 }
 
 // The draw's state as a variant record (shader_prep.h; as renderer.m: both backends record the same lines)
-static void rec_from_state(ShaderRec *r, bool flip_x, uint32_t mode) {
+static void rec_from_state(ShaderRec *r, const Prog *pr, uint32_t mode) {
     memset(r, 0, sizeof *r);
     r->kind = 'G';
-    r->vs = shader_stage_hash(&st.program->stages[0]);
-    r->fs = shader_stage_hash(&st.program->stages[1]);
+    r->vs = pr->hash[0], r->fs = pr->hash[1];
+    r->samplers[0] = pr->vkey.stencil_slots, r->samplers[1] = pr->vkey.sint_slots;
+    r->samplers[2] = pr->fkey.stencil_slots, r->samplers[3] = pr->fkey.sint_slots;
+    bool flip_x = pr->vkey.flip_x;
     r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0);
     r->nattrib = (uint8_t)(st.nattrib < 16 ? st.nattrib : 16);
     memcpy(r->attrib, st.attrib, sizeof r->attrib[0] * r->nattrib);
@@ -7030,16 +7047,23 @@ static void fixed_state(FixedState *f, bool flip_x, bool flip_y, bool native, Vk
 // player's PC as a battle began), and the log says what the shader threads were doing. A full-screen draw runs its
 // own build if it's still queued (run_queued_now): it waits for that build, not for every one queued before it.
 static bool wait_scene(_Atomic int *state) {
-    if (atomic_load(state) == 0) queued_job(state, false, NULL);  // (its build next: skipped for a frame or two, not until
-                                                             // the whole queue is done; 2: failed, nothing queued)
+    if (atomic_load(state) != 0) return atomic_load(state) == 1;
+    // A mesh can submit the same pending program hundreds of times. Prioritize
+    // and wait on it once per frame. Every draw still checks for completion.
+    static _Atomic int *waited[64];
+    static unsigned count;
     static double budget_ms = -1;
     if (budget_ms < 0) budget_ms = ENV("CEUS_VK_SCENE_WAIT_MS") ? atof(ENV("CEUS_VK_SCENE_WAIT_MS")) : 6;
     static uint64_t frame = ~0ull, spent_ns;
     uint64_t f = renderer_present_count();
-    if (f != frame) frame = f, spent_ns = 0;
+    if (f != frame) frame = f, spent_ns = 0, count = 0;
+    for (unsigned i = 0; i < count; i++)
+        if (waited[i] == state) return atomic_load(state) == 1;
+    if (count < 64) waited[count++] = state;
+    queued_job(state, false, NULL);
     uint64_t left = (uint64_t)(budget_ms * 1e6) > spent_ns ? (uint64_t)(budget_ms * 1e6) - spent_ns : 0;
     if (left > 4000000ull) left = 4000000ull;
-    if (!left) return false;
+    if (!left) return atomic_load(state) == 1;
     uint64_t t0 = SDL_GetTicksNS(), now = t0;
     while (atomic_load(state) == 0 && (now = SDL_GetTicksNS()) - t0 < left) SDL_DelayPrecise(100000);
     spent_ns += now - t0;
@@ -7398,19 +7422,19 @@ static void draw_(CmdRec *r, bool indexed) {
         if (!pp) {
             if (shader_rec_recording()) {
                 ShaderRec rec;
-                rec_from_state(&rec, vkey.flip_x, mode);
+                rec_from_state(&rec, pr, mode);
                 shader_rec_note(&rec);
                 shader_seen_code(rec.vs, &st.program->stages[0]);  // (their code for the next start's preparation)
                 shader_seen_code(rec.fs, &st.program->stages[1]);
             }
             pp = prep_pipes_n ? PREP_GET(prep_pipes, ph) : NULL;  // prepared before the game
-            if (pp && memcmp(&pp->k, &k, sizeof k)) pp = NULL;
+            if (pp && (atomic_load(&pp->state) != 1 || memcmp(&pp->k, &k, sizeof k))) pp = NULL;
             if (!pp) {
-                uint64_t vh = shader_stage_hash(&st.program->stages[0]), fh = shader_stage_hash(&st.program->stages[1]);
+                uint64_t vh = pr->hash[0], fh = pr->hash[1];
                 shader_first_visit("pipeline", vh, fh, ph);
                 if (prep_check_on()) {
                     ShaderRec rec;
-                    rec_from_state(&rec, vkey.flip_x, mode);
+                    rec_from_state(&rec, pr, mode);
                     prep_check(&k, vh, fh, &rec);
                 }
                 pp = calloc(1, sizeof *pp);

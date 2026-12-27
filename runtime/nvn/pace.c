@@ -146,7 +146,7 @@ void pace_settings_changed(const char *what) {
     __atomic_store_n(&reset_what, what, __ATOMIC_RELEASE);
 }
 
-bool pace_is_slow(void) { return pace_slow; }
+bool pace_is_slow(void) { return !g_game_is_la || pace_slow; }
 uint64_t pace_frames_over(void) {
     uint64_t n = stat_pace_over;
     stat_pace_over = 0;
@@ -192,11 +192,24 @@ static uint64_t pace_scene(void) {
 
 void pace_frame(void) {
     spike_test();
+    // Ceus already waits on its fixed 30 Hz clock before queueing the frame.
+    // Skip the legacy mode controller and its unrelated guest memory accesses.
+    if (!g_game_is_la) {
+        static uint64_t prev;
+        const uint64_t now = plat_now_ns();
+        slow_frame_present(now, plat_thread_cpu_ns());
+        if (prev && now > prev) {
+            const uint64_t period = now - prev;
+            stat_pace_over += period > CEUS_FRAME_NS + 1000000ull;
+            static int log = -1;
+            if (log < 0) log = getenv("CEUS_LOG_PACE") != NULL;
+            if (log) LOG("[pace] period %.2f ms (target 33.33 ms)\n", period / 1e6);
+        }
+        prev = now;
+        return;
+    }
     static int on = -1;
     if (on < 0) { const char *e = getenv("CEUS_PACE"); on = !e || atoi(e) != 0; }
-    // (Link's Awakening only: the hold writes its game manager - Pokémon Z-A has its own frame mode, rt_za_frame_cfg,
-    // and sizes its dynamic resolution from these counters; slow-looking ones dropped its resolution)
-    if (!g_game_is_la) on = 0;
     static uint64_t last, last_wait;
     static uint8_t over[60];  // (bit 0: over - busy or late; bit 1: over by busy time)
     static float recent[60];  // the last 60 frames' cost (ms at 60 fps)

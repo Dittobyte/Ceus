@@ -59,8 +59,7 @@ Settings g_settings = {
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
     .discord = true,
-    .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
-    .vsync = 0,          // 0: Off (Mailbox / Low latency), 1: On (FIFO / 60 Hz), 2: Off (Immediate / Uncapped)
+    .vsync = 0,          // 0: Mailbox, 1: FIFO, 2: Immediate
     .framegen = false,
     .hud_decoupling = true,
     .tex_hd = true,
@@ -178,12 +177,7 @@ void settings_resolve_defaults(bool integrated) {
 }
 
 // ---- recommended video settings (settings.h VideoRec)
-// Players with a modest PC started at the release's 1.5x and 60 fps and got a slow 30 fps game. The profile comes from
-// the GPU first (integrated or dedicated, video memory, the model number in its name), then the CPU's threads (the game
-// code's speed is what 60 fps needs) and the RAM (the game takes 6-8 GB) can only lower it. Light: 75% of the display,
-// 30 fps, plain texture filtering; Medium: 1x (the Switch's 1080p), 30 fps; High: 1x, 60 fps; Ultra: 1.5x, 60 fps.
-// 60 fps is recommended as "60 fps (always)": the experimental mode that falls back to 30 by itself stays the player's
-// own choice (F1), not a recommendation.
+// Choose resolution and texture filtering from the GPU, then lower the profile for limited CPU or RAM.
 // CEUS_VIDEO_PROFILE=light/medium/high/ultra: that profile (tests).
 VideoRec g_video_rec;
 
@@ -209,7 +203,7 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
         if ((m = model_after(name, "RTX "))) {
             int gen = m / 100, tier = m % 100;  // 2060 -> 20, 60; 3060 -> 30, 60
             if (gen >= 30 && tier >= 70 && gb >= 10) return VPROF_ULTRA;  // (RTX 3080 / 4070 / 5070 and up)
-            if (gen >= 20 && tier >= 60 && gb >= 6) return VPROF_HIGH;   // (RTX 2060, 2070, 3060, 4060: 60 fps at 1x)
+            if (gen >= 20 && tier >= 60 && gb >= 6) return VPROF_HIGH;
             return VPROF_MEDIUM;  // (RTX 3050, xx50, 4 GB cards)
         }
         if (model_after(name, "GTX ")) return VPROF_MEDIUM;  // (GTX 10 / 16)
@@ -232,7 +226,7 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     settings_load();
     int threads = SDL_GetNumLogicalCPUCores(), ram_gb = (SDL_GetSystemRAM() + 512) / 1024;
     int p = gpu_profile(vendor, integrated, vram, gpu_name ? gpu_name : "");
-    if (threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 fps needs the game code's speed)
+    if (threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;
     if (threads < 6 || ram_gb < 12) p = VPROF_LIGHT;
     else if (ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
     const char *e = getenv("CEUS_VIDEO_PROFILE");
@@ -244,15 +238,12 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     // (Light: 720p, the Switch's handheld image - a fixed size, where 75% of the display was 810 lines on a 1080p screen
     // and 1080 on a 1440p one)
     r->res_mode = p == VPROF_LIGHT ? RES_720 : p == VPROF_ULTRA ? RES_X15 : 1;
-    // 30 fps whatever the PC: at 60, Pokémon Legends: Arceus's frame-counting systems run twice as fast (thrown food
-    // vanishes before wild Pokémon eat it, #9; fast menus and dialogue) - 60 stays the player's own, experimental choice
-    r->fps60 = false;
     r->aniso16 = p != VPROF_LIGHT;
     snprintf(r->gpu, sizeof r->gpu, "%s", gpu_name ? gpu_name : "");
     r->known = true;
-    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, %s fps%s\n",
+    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, 30 fps%s\n",
         video_profile_name(p, false), r->gpu, (unsigned long long)((vram + (512ull << 20)) >> 30), threads, ram_gb,
-        res_name(r->res_mode), r->fps60 ? "60" : "30", g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
+        res_name(r->res_mode), g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
         g_settings.video_rec == VREC_ASK ? " - available in Dittobyte Launcher" : "");
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
         settings_video_apply_recommended();
@@ -265,14 +256,12 @@ void settings_video_apply_recommended(void) {
     const VideoRec *r = &g_video_rec;
     if (!r->known) return;
     g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
-    g_settings.fps60 = g_settings.fps60_lock = r->fps60;  // (60 fps: "always", not the experimental fallback)
     g_settings.aniso16 = r->aniso16;
 }
 
 bool settings_video_matches_recommended(void) {
     const VideoRec *r = &g_video_rec;
-    return r->known && g_settings.res_mode == r->res_mode && g_settings.fps60 == r->fps60 &&
-           g_settings.fps60_lock == r->fps60 && g_settings.aniso16 == r->aniso16;
+    return r->known && g_settings.res_mode == r->res_mode && g_settings.aniso16 == r->aniso16;
 }
 
 void settings_load(void) {
@@ -309,9 +298,6 @@ void settings_load(void) {
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
         else if (!strcmp(key, "discord_presence")) g_settings.discord = atoi(val) != 0;
-        else if (!strcmp(key, "fps60")) g_settings.fps60 = atoi(val) != 0;
-        else if (!strcmp(key, "fps60_lock")) g_settings.fps60_lock = atoi(val) != 0;
-        else if (!strcmp(key, "framegen")) g_settings.framegen = atoi(val) != 0;
         else if (!strcmp(key, "hud_decoupling")) g_settings.hud_decoupling = atoi(val) != 0;
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
@@ -329,7 +315,11 @@ void settings_load(void) {
             static const char *const names[GPU_COMPAT_N] = {"gpu_dynamic_vertex", "gpu_overlap", "gpu_straight_shaders", "gpu_xfb_mirror",
             "gpu_robust_access", "gpu_texture_prefetch", "gpu_prepare_shaders", "gpu_pages_outside"};
             for (int i = 0; i < GPU_COMPAT_N; i++)
-                if (!strcmp(key, names[i])) g_settings.gpu_compat[i] = !strcmp(val, "on") ? GPU_ON : !strcmp(val, "off") ? GPU_OFF : GPU_AUTO;
+                if (!strcmp(key, names[i])) {
+                    bool shader = i == GPU_SHADER_PREP;
+                    g_settings.gpu_compat[i] = !strcmp(val, "on") || (shader && !strcmp(val, "1")) ? GPU_ON :
+                                               !strcmp(val, "off") || (shader && !strcmp(val, "0")) ? GPU_OFF : GPU_AUTO;
+                }
         }
         else if (!strcmp(key, "aniso16")) g_settings.aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
@@ -464,9 +454,8 @@ void settings_save(void) {
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
     fprintf(f, "show_fps = %d\n", g_settings.show_fps);
     fprintf(f, "discord_presence = %d\n", g_settings.discord);
-    fprintf(f, "fps60 = %d\n", g_settings.fps60);
-    fprintf(f, "fps60_lock = %d\n", g_settings.fps60_lock);
-    fprintf(f, "framegen = %d\n", g_settings.framegen);
+    // Ignore legacy overrides on load and clear them for older launchers on save.
+    fprintf(f, "fps60 = 0\nfps60_lock = 0\nframegen = 0\n");
     fprintf(f, "hud_decoupling = %d\n", g_settings.hud_decoupling);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "hdr = %d\n", g_settings.hdr);

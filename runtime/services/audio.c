@@ -10,6 +10,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "../ipc.h"
+#include "../audio_output.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater; MIT, Ryujinx Team and Contributors,
@@ -608,38 +609,15 @@ static void render_frame(Renderer *r, float *stereo) {
 }
 
 // Output gain: menu volume times CEUS_AUDIO_GAIN (applied live).
+static float env_gain = 1;
+static void init_env_gain(void) {
+    const char *value = getenv("CEUS_AUDIO_GAIN");
+    if (value) env_gain = (float)atof(value);
+}
 static float total_gain(void) {
-    static double env = -1;
-    if (env < 0) env = getenv("CEUS_AUDIO_GAIN") ? atof(getenv("CEUS_AUDIO_GAIN")) : 1.0;
-    return (float)(env * g_settings.volume);
-}
-static void apply_gain(SDL_AudioStream *st) {
-    float g = total_gain();
-    if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
-}
-
-// audout above 100%: Pokémon Legends: Arceus's whole mix comes out ~20-30 dB below a normal game's (its music decodes
-// peaking at exactly -30 dBFS and the game's Wwise mix doesn't bring it up here - issue #17, still looked into), so the
-// menu's volume goes to 800%. Turned up that far the loud moments would clip: the gain is applied here with a peak
-// limiter instead of by SDL - instant attack, ~150 ms release, ceiling 0.9 - so the quiet parts come up and the peaks
-// are held under full scale. Up to 100% nothing changes (SDL's gain, as before).
-typedef struct { float env; } Limiter;
-static void gain_limit_s16(Limiter *lm, const int16_t *in, int16_t *out, uint64_t frames, uint32_t ch, uint32_t rate, float g) {
-    const float ceiling = 0.9f, rel = expf(-1.0f / (0.15f * (float)(rate ? rate : 48000)));
-    for (uint64_t i = 0; i < frames; i++) {
-        float peak = 0, s[8];
-        for (uint32_t c = 0; c < ch && c < 8; c++) {
-            s[c] = in[i * ch + c] * (g / 32768.0f);
-            float a = fabsf(s[c]);
-            if (a > peak) peak = a;
-        }
-        lm->env = peak > lm->env ? peak : lm->env * rel + peak * (1 - rel);
-        float k = lm->env > ceiling ? ceiling / lm->env : 1.0f;
-        for (uint32_t c = 0; c < ch && c < 8; c++) {
-            float v = s[c] * k * 32767.0f;
-            out[i * ch + c] = (int16_t)(v > 32767.0f ? 32767.0f : v < -32768.0f ? -32768.0f : v);
-        }
-    }
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, init_env_gain);
+    return env_gain * g_settings.volume;
 }
 
 static void wav_header(FILE *f, uint32_t bytes) {
@@ -653,6 +631,7 @@ static void wav_header(FILE *f, uint32_t bytes) {
 static void *renderer_tick(void *arg) {
     Renderer *r = arg;
     float out[2 * 4096];
+    AudioGain gain = {0};
     uint32_t N = r->sample_count > 4096 ? 4096 : r->sample_count;
     int frame_bytes = (int)(N * 2 * sizeof(float));
     uint64_t next = 0;
@@ -689,11 +668,14 @@ static void *renderer_tick(void *arg) {
             memset(out, 0, frame_bytes);
         }
         pthread_mutex_unlock(&r->lock);
-        if (r->stream) { apply_gain(r->stream); SDL_PutAudioStreamData(r->stream, out, frame_bytes); }
         if (r->wav && r->state == 0) {
             fwrite(out, 1, frame_bytes, r->wav);
             r->wav_bytes += frame_bytes;
             if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
+        }
+        if (r->stream) {
+            audio_gain(&gain, out, N, 2, r->sample_rate, total_gain());
+            SDL_PutAudioStreamData(r->stream, out, frame_bytes);
         }
         pthread_mutex_lock(&g_klock);
         kernel_signal(r->event);
@@ -968,7 +950,6 @@ static void renderer_open_output(Renderer *r) {
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, (int)r->sample_rate};
     r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return; }
-    if (getenv("CEUS_AUDIO_GAIN")) SDL_SetAudioStreamGain(r->stream, (float)atof(getenv("CEUS_AUDIO_GAIN")));
     SDL_ResumeAudioStreamDevice(r->stream);
 }
 
@@ -1077,7 +1058,7 @@ typedef struct AudioOut {
     uint64_t released[64];
     uint32_t ev_r, ev_w;
     KEvent *event;
-    uint64_t played, loops;
+    uint64_t played, loops, flush_id;
     pthread_mutex_t lock;
     pthread_t thread;
     volatile bool quit;  // reboot (audio_reset)
@@ -1146,48 +1127,46 @@ static void *audout_thread(void *arg) {
     uint32_t ch = a->channels ? a->channels : 2;
     int target = 0;
     if (a->stream) {
-        SDL_AudioSpec dev;
+        SDL_AudioSpec dev = {0};
         int dev_frames = 0;
-        if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a->stream), &dev, &dev_frames) || dev_frames <= 0)
+        if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a->stream), &dev, &dev_frames)) {
             dev_frames = 1024;
-        target = 2 * dev_frames * 2 * (int)ch;  // bytes of s16 at the source rate (close enough at 48 kHz)
-        // Pokémon Legends: Arceus mixes all of its sound itself (Wwise, on its own thread) and hands audout the result.
-        // Two device periods are ~20 ms on most systems: whenever that thread came late by more than that (a busy CPU,
-        // a shader build, the Steam Deck's four cores) the device read an empty queue and played a gap - clicks and
-        // crackle, the "hiss" of issue #17. A floor in milliseconds gives the mixer slack; the latency it adds is
-        // below what a player notices. CEUS_AUDOUT_QUEUE_MS=<ms> (0: two device periods, as before).
+            dev.freq = 48000;
+        }
+        // Keep two device periods plus enough headroom for late mixer wakes
+        // during shader builds. Set CEUS_AUDOUT_QUEUE_MS=0 for two periods.
         const char *qe = getenv("CEUS_AUDOUT_QUEUE_MS");
-        int floor_ms = qe ? atoi(qe) : 64;
-        int floor_bytes = floor_ms > 0 ? (int)((int64_t)floor_ms * (a->rate ? a->rate : 48000) / 1000) * 2 * (int)ch : 0;
-        if (floor_bytes > target) target = floor_bytes;
-        LOG("[audout] queue: %d ms ahead of the device (period %d frames)\n",
-            target / (2 * (int)ch) * 1000 / (int)(a->rate ? a->rate : 48000), dev_frames);
+        target = audio_queue_bytes(a->rate, ch, dev.freq, dev_frames, qe ? atoi(qe) : 64);
+        LOG("[audout] queue: %d ms ahead of the device (period %d frames at %d Hz)\n",
+            (int)((int64_t)target * 1000 / (sizeof(float) * ch) / a->rate), dev_frames, dev.freq);
     }
     uint64_t starved = 0, starved_total = 0, starve_window = 0;  // (the device found the queue empty: an audible gap)
-    Limiter lim = {0};
-    int16_t *boost = NULL;  // (the buffer with the gain above 100% applied: gain_limit_s16)
-    uint64_t boost_cap = 0;
+    AudioGain gain = {0};
+    float out[1024 * 6];  // bounded scratch for mono, stereo or 5.1
+    uint64_t flush_id = 0;
     while (!a->quit) {
         a->loops++;
         pthread_mutex_lock(&a->lock);
-        uint64_t size = 0, tag = 0, data = 0;
-        if (a->state == 0 && a->queued) { size = a->sizes[0]; tag = a->tags[0]; data = a->datas[0]; }
-        pthread_mutex_unlock(&a->lock);
-        if (!size) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); continue; }
-        uint64_t frames = size / (2 * ch);
+        if (a->state != 0 || !a->queued) {
+            pthread_mutex_unlock(&a->lock);
+            struct timespec ts = {0, 1000000};
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        if (flush_id != a->flush_id) {
+            flush_id = a->flush_id;
+            gain = (AudioGain){0};
+        }
+        const int16_t *data = (const int16_t *)(uintptr_t)a->datas[0];
+        uint64_t frames = a->sizes[0] / (sizeof(int16_t) * ch);
+        // Flush releases guest memory for reuse. Finish copying under the
+        // queue lock, then wait for the device without holding that lock.
+        if (a->wav && data) {
+            size_t size = frames * ch * sizeof(int16_t);
+            fwrite(data, 1, size, a->wav);
+            a->wav_bytes += (uint32_t)size;
+        }
         if (a->stream) {
-            float g = total_gain();
-            if (g > 1.0f) {  // (louder than the game's own level: our limiter, SDL at unity)
-                if (SDL_GetAudioStreamGain(a->stream) != 1.0f) SDL_SetAudioStreamGain(a->stream, 1.0f);
-                if (data && size > boost_cap) { free(boost); boost = malloc(size); boost_cap = boost ? size : 0; }
-                if (data && boost) {
-                    gain_limit_s16(&lim, (const int16_t *)(uintptr_t)data, boost, frames, ch, a->rate, g);
-                    data = (uint64_t)(uintptr_t)boost;
-                }
-            } else {
-                apply_gain(a->stream);
-                lim.env = 0;
-            }
             if (a->played && SDL_GetAudioStreamQueued(a->stream) <= 0) starved++, starved_total++;
             uint64_t t_ns = SDL_GetTicksNS();
             if (!starve_window) starve_window = t_ns;
@@ -1196,7 +1175,18 @@ static void *audout_thread(void *arg) {
                                  (unsigned long long)starved, (unsigned long long)starved_total);
                 starved = 0, starve_window = t_ns;
             }
-            if (data) SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
+            float g = total_gain();
+            for (uint64_t i = 0; i < frames; ) {
+                uint32_t n = frames - i > 1024 ? 1024 : (uint32_t)(frames - i);
+                for (uint32_t k = 0; k < n * ch; ++k)
+                    out[k] = data ? data[i * ch + k] / 32768.0f : 0;
+                audio_gain(&gain, out, n, ch, a->rate, g);
+                SDL_PutAudioStreamData(a->stream, out, (int)(n * ch * sizeof(float)));
+                i += n;
+            }
+        }
+        pthread_mutex_unlock(&a->lock);
+        if (a->stream) {
             // a device that stops pulling (seen with PulseAudio) must not hold the buffer forever: the game's audio
             // thread waits for the release and everything else waits for it. Past a few buffers' time, let go.
             uint64_t limit = SDL_GetTicksNS() + 4 * frames * 1000000000ull / (a->rate ? a->rate : 48000) + 100000000ull;
@@ -1215,9 +1205,8 @@ static void *audout_thread(void *arg) {
             struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
             nanosleep(&ts, NULL);
         }
-        if (a->wav && data) { fwrite((const void *)(uintptr_t)data, 1, size, a->wav); a->wav_bytes += (uint32_t)size; }
         pthread_mutex_lock(&a->lock);
-        if (a->queued && a->tags[0] == tag) {
+        if (a->queued && a->flush_id == flush_id) {
             if (a->released_n < 64) a->released[a->released_n++] = a->tags[0];
             memmove(a->tags, a->tags + 1, (a->queued - 1) * 8);
             memmove(a->sizes, a->sizes + 1, (a->queued - 1) * 8);
@@ -1230,7 +1219,6 @@ static void *audout_thread(void *arg) {
         kernel_signal(a->event);
         pthread_mutex_unlock(&g_klock);
     }
-    free(boost);
     return NULL;
 }
 
@@ -1254,8 +1242,11 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
     }
     switch (req->cmd) {
     case 0: OUT(uint32_t, 0) = a->state; resp_size(resp, 4); break;   // GetAudioOutState
-    case 1: a->state = 0; break;                                      // Start
-    case 2: a->state = 1; break;                                      // Stop
+    case 1: case 2:  // Start / Stop
+        pthread_mutex_lock(&a->lock);
+        a->state = req->cmd == 2;
+        pthread_mutex_unlock(&a->lock);
+        break;
     case 3: case 7: {  // AppendAudioOutBuffer(tag) <- AudioOutBuffer {next, samples, capacity, size, offset}
         IpcBuf *b = in_buf(req, 0);
         uint64_t tag = IN(uint64_t, 0);
@@ -1311,6 +1302,8 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
         int n = a->queued;
         for (int i = 0; i < n; i++) if (a->released_n < 64) a->released[a->released_n++] = a->tags[i];
         a->queued = 0;
+        a->flush_id++;
+        if (a->stream) SDL_ClearAudioStream(a->stream);
         pthread_mutex_unlock(&a->lock);
         if (n) {
             pthread_mutex_lock(&g_klock);
@@ -1351,10 +1344,9 @@ SERVICE("audout:u", audout_u) {
         a->event = kernel_create_event_pair(&a->ev_w, &a->ev_r);
         if (getenv("CEUS_AUDOUT_WAV")) a->wav = fopen(getenv("CEUS_AUDOUT_WAV"), "wb");
         if (!(getenv("CEUS_NO_AUDIO") && strcmp(getenv("CEUS_NO_AUDIO"), "0")) && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-            SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)a->channels, (int)a->rate};
+            SDL_AudioSpec spec = {SDL_AUDIO_F32, (int)a->channels, (int)a->rate};
             a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
             if (a->stream) {
-                if (getenv("CEUS_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("CEUS_AUDIO_GAIN")));
                 SDL_ResumeAudioStreamDevice(a->stream);
             }
         }

@@ -6,7 +6,7 @@
 // the frame rate setting, this program's version and the play time.
 //
 // Its own thread, started at boot (main.c): while Discord isn't running it tries again every RETRY_S seconds without a
-// word (one log line per change), and refreshes the activity every UPDATE_S seconds (the fps setting may change). The
+// word (one log line per change), and refreshes the activity every UPDATE_S seconds. The
 // activity goes away by itself when the game closes (Discord drops it with the connection). Off: F1 > Game "Discord
 // status" (discord_presence = 0 in ceus.ini) or CEUS_DISCORD=0. CEUS_DISCORD_APP_ID sets the Ceus application ID.
 #ifdef _WIN32
@@ -152,7 +152,7 @@ static bool activity_send(conn_t c, long long started) {
              "\"timestamps\":{\"start\":%lld},"
              "\"assets\":{\"large_image\":\"" DISCORD_IMAGE "\",\"large_text\":\"Ceus %s\"},"
              "\"buttons\":[{\"label\":\"Get Ceus\",\"url\":\"" PROJECT_URL "\"}]}}}",
-             ++nonce, self_pid(), g_settings.fps60 ? "Playing at 60 fps" : "Playing at 30 fps", started, rt_version());
+             ++nonce, self_pid(), "Playing at 30 fps", started, rt_version());
     return frame_send(c, OP_FRAME, json) && frame_drop(c);
 }
 
