@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Restored missing dialogue text and scenes on Linux and SteamOS systems using AMD graphics.
+
 ## [v0.29.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.29.0)
 
 - Gameplay is capped at 30 FPS to keep feeding, menus and dialogue at their intended speed. Frame generation is disabled.

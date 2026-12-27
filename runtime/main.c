@@ -204,9 +204,10 @@ static void boot(const char *root) {
     {   // the window and graphics device first (normally made by the start screen or ui_run), so the guest heap can be
         // the driver's memory before any game thread runs (runtime/nvn/vulkan/exec.c backend_guest_heap_prepare)
         extern void ui_window_init(void);
-        extern void backend_guest_heap_prepare(void);
+        extern void backend_guest_heap_prepare(bool uses_heap_window);
         ui_window_init();
-        backend_guest_heap_prepare();
+        // The program ID in g_game_is_la is not set until after kernel_init.
+        backend_guest_heap_prepare(game_files_are_la(root));
     }
 #endif
     char why[512];

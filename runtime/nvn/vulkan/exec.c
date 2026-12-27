@@ -4368,7 +4368,9 @@ static bool gmem_import(uint64_t lo, uint64_t size) {
     gmem_mem = mem;
     gmem_size = size;
     gmem_lo = lo;
-    LOG("[vk] guest heap imported for shader global memory: %llu MB from heap offset %llu MB\n", (unsigned long long)(size >> 20), (unsigned long long)(lo >> 20));
+    LOG("[vk] shader memory bound: %s base %#llx, offset %llu MiB, range %llu MiB\n",
+        gwin()->phys ? "physical" : "heap", (unsigned long long)gwin_base,
+        (unsigned long long)(lo >> 20), (unsigned long long)(size >> 20));
     return true;
 }
 
@@ -4580,10 +4582,17 @@ static const char *heap_tracking_reason(void) {  // (overlap_on: why there is no
 // The whole heap as one userptr import (not chunks) on AMD: each submission has amdgpu check all of its pages
 static bool heap_whole_userptr(void) { return gmem_userptr && !gc_lazy && g_vk.props.vendorID == 0x1002; }
 
-void backend_guest_heap_prepare(void) {
+void backend_guest_heap_prepare(bool uses_heap_window) {
     gmem_userptr = false;
 #ifdef __linux__
-    guest_heap_dmabuf();
+    // Placed mappings and dma-bufs cover HEAP_BASE only. Ceus allocates its
+    // glyph instances and other shader data in a separate physical region.
+    // A prebound HEAP_MAX buffer is larger than that region, so gmem_info's
+    // growth check would otherwise reuse it and read unrelated memory.
+    if (uses_heap_window) guest_heap_dmabuf();
+    else LOG("[vk] shader memory: deferring import until the physical window is known (heap mapping skipped)\n");
+#else
+    (void)uses_heap_window;
 #endif
     if (!g_vk.dev) return;
     gmem_chunk_shift();  // (the chunk / lazy decision, before the first draw binds anything)
@@ -4608,7 +4617,10 @@ static VkDescriptorBufferInfo gmem_info(void) {
     gmem_window_get(&wlo, &wlen);
     if (!gmem_window) wlo = 0;
     static int nlog;
-    if (!nlog++) LOG("[vk] gmem: window %llu MB, import %s\n", (unsigned long long)(want >> 20), off ? "off" : "on");
+    if (!nlog++) LOG("[vk] shader memory: %s pool %llu MiB, requested offset %llu MiB, range %llu MiB, %s\n",
+                     gwin()->phys ? "physical" : "heap", (unsigned long long)(want >> 20),
+                     (unsigned long long)(wlo >> 20), (unsigned long long)(wlen >> 20),
+                     gc_lazy ? "lazy chunks" : off ? "import disabled" : "import enabled");
     if (!off && want > gmem_lo + gmem_size && !gmem_import(wlo, want - wlo)) {
         LOG("[vk] guest heap import failed (%llu MB): shader global memory reads return zero\n", (unsigned long long)(want >> 20));
         off = 1;
@@ -4733,7 +4745,7 @@ static void gmem_chunk_decide(void) {
     if (!g_game_is_la || !game_files_are_la("extracted")) {
         gc_lazy = maxwell_gmem_lazy = maxwell_gmem_fs_miss = false;
         gc_shift = 0, gc_n = 0, gc_shift_decided = 0;
-        LOG("[vk] guest memory: direct linear physical window import (full pool)\n");
+        LOG("[vk] guest memory: direct linear physical window import\n");
         return;
     }
     const char *e = getenv("CEUS_VK_GMEM_CHUNK_MB");
