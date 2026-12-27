@@ -30,6 +30,19 @@ def check(executable):
         if json.loads(run("--party")).get("party") != []:
             raise RuntimeError("Unexpected team in an empty install")
         run("--prepare", "--rebuild", code=2)
+        # No keys or game data. Discovery should reach the key check for each package type.
+        game = root / "game files"
+        nested = game / "base"
+        nested.mkdir(parents=True)
+        (game / "notes.nsz.txt").touch()
+        if b"No .nsp" not in run("--prepare", f"--game={game}", code=2):
+            raise RuntimeError("Unexpected package found")
+        for ext in ("NSZ", "Xcz", "nsp", "xci"):
+            package = nested / f"game.{ext}"
+            package.touch()
+            if b"Include prod.keys" not in run("--prepare", f"--game={game}", code=2):
+                raise RuntimeError(f"Host did not discover {ext}")
+            package.unlink()
         run("--cancel-prepare")
         if not (data / ".ceus-cancel").is_file():
             raise RuntimeError("Host ignored CEUS_DATA")

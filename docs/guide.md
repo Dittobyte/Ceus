@@ -20,7 +20,7 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 **No emulator runs while you play.** The game executes natively on your CPU and GPU.
 
 > [!IMPORTANT]
-> **You need your own copy of the game.** Ceus does not bundle any game code, ROMs, assets, textures or encryption keys. You must dump your legally purchased game (`.nsp` / `.xci` + update 1.1.1) and `prod.keys` from your own console.
+> **You need your own copy of the game with update 1.1.1.** Ceus does not bundle any game code, ROMs, assets, textures or encryption keys. To import game packages, you also need `prod.keys` from your own console.
 
 ---
 
@@ -94,16 +94,23 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 | **Processor** | x86-64 with AVX2 (4 Cores). CPUs with only AVX1 (e.g. Xeon v2 / X79, Sandy / Ivy Bridge) also work: the game code is compiled in a compatibility mode, automatically and a little slower | Intel Xeon E5 / Core i5/i7/i9 or AMD Ryzen (8+ Cores) |
 | **Graphics Card** | GPU with Vulkan 1.2 (1.3 recommended) and an up-to-date driver (4 GB VRAM) | **Intel Arc B580 (12 GB)** / RTX 3060+ / RX 6600+ |
 | **System Memory** | 8 GB RAM | 16 GB+ RAM |
-| **Storage** | ~12 GB free space | SSD / NVMe |
+| **Storage** | ~12 GB free, plus temporary space for compressed packages | SSD / NVMe |
 
 Ceus supports x86-64 Windows and Linux. ARM64 and Android are unsupported.
 
 ## Setup and updates
 
 1. Open Dittobyte Launcher, select **Ceus** and click **Install**.
-2. Put your base game (`.nsp` or `.xci`), **1.1.1** update (`.nsp`) and `prod.keys` together in one folder.
+2. Put these three files together in one folder. Ceus handles compressed packages during setup, so you can mix formats without converting anything.
+   - Base game (`.nsp`, `.xci`, `.nsz` or `.xcz`)
+   - **1.1.1** update (`v262144`, `.nsp` or `.nsz`)
+   - `prod.keys` from your console
+
+   If you already extracted the game with update **1.1.1** applied, use the folder containing both `exefs/` and `romfs/` instead.
 3. Select **Choose game files** in Dittobyte, pick that folder and click **Set up**. Allow 10–25 minutes for the first build, depending on your CPU.
 4. Click **Play**.
+
+For NSZ or XCZ imports, leave enough extra space on the Ceus data drive for the uncompressed contents of the packages during setup.
 
 Dittobyte checks for releases at startup and every 30 minutes. Close the game and click **Update** when a new release is available.
 Some changes to the compiler require another build.

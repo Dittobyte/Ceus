@@ -1,5 +1,5 @@
 // ceusimport [--title-keys <file>] <prod.keys> <out dir> <package>...: the game files Ceus runs from, made from the player's own Switch
-// packages (.xci / .nsp: base game, update, DLC) and keys, as the console mounts them: <out>/exefs/ (the update's when
+// packages (.xci / .nsp / .nsz / .xcz: base game, update, DLC) and keys, as the console mounts them: <out>/exefs/ (the update's when
 // there is one), <out>/romfs.bin (the base RomFS with the update applied: BKTR) and <out>/aoc/<title id>.bin (each
 // DLC's RomFS). Title keys come from the packages' tickets, else --title-keys or title.keys next to prod.keys (also
 // title.keys.txt: a name Windows' hidden extensions make easy to end up with).
@@ -47,7 +47,7 @@ static int Run(string[] args)
 {
     string? titleKeys = null;  // (--title-keys: the launcher found it by its contents, whatever its name)
     if (args.Length >= 2 && args[0] == "--title-keys") (titleKeys, args) = (args[1], args[2..]);
-    if (args.Length < 3) return Fail("usage: ceusimport [--title-keys <title.keys>] <prod.keys> <out dir> <package.xci|nsp>...");
+    if (args.Length < 3) return Fail("usage: ceusimport [--title-keys <title.keys>] <prod.keys> <out dir> <package.xci|nsp|nsz|xcz>...");
     string keyDir = Path.GetDirectoryName(Path.GetFullPath(args[0]))!;
     titleKeys ??= new[] { "title.keys", "title.keys.txt" }.Select(n => Path.Combine(keyDir, n)).FirstOrDefault(File.Exists);
     var ks = ExternalKeyReader.ReadKeyFile(args[0], titleKeys);
@@ -56,23 +56,12 @@ static int Run(string[] args)
                     "your Switch with Lockpick_RCM and use its prod.keys");
 
     // every NCA of every package (the files stay open: their storages read from them)
-    var ncas = new List<(Nca nca, string name)>();
+    using var files = new ImportFiles();
+    var ncas = new List<(Nca nca, string name, string? cartridge)>();
     foreach (var pkg in args.Skip(2))
     {
-        var st = new LocalStorage(pkg, FileAccess.Read);
-        IFileSystem fs;
-        if (IsXci(st))
-        {
-            var xci = new Xci(ks, st);
-            if (!xci.HasPartition(XciPartitionType.Secure)) return Fail($"{Path.GetFileName(pkg)}: no secure partition");
-            fs = xci.OpenPartition(XciPartitionType.Secure);
-        }
-        else
-        {
-            var pfs = new PartitionFileSystem();
-            if (pfs.Initialize(st).IsFailure()) return Fail($"{Path.GetFileName(pkg)}: not an NSP or XCI");
-            fs = pfs;
-        }
+        var st = files.Keep(new LocalStorage(pkg, FileAccess.Read));
+        var fs = files.Keep(GamePackage.Open(ks, st, out bool cartridge));
         foreach (var e in fs.EnumerateEntries("/", "*.tik"))
         {
             using var f = new UniqueRef<IFile>();
@@ -81,11 +70,19 @@ static int Run(string[] args)
             var key = t.GetTitleKey(ks);
             if (key != null) ks.ExternalKeySet.Add(new RightsId(t.RightsId), new AccessKey(key));
         }
-        foreach (var e in fs.EnumerateEntries("/", "*.nca"))
+        foreach (string path in GamePackage.Contents(fs))
         {
-            var f = new UniqueRef<IFile>();
-            fs.OpenFile(ref f.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
-            ncas.Add((new Nca(ks, f.Release().AsStorage()), $"{Path.GetFileName(pkg)}/{e.Name}"));
+            using var f = new UniqueRef<IFile>();
+            fs.OpenFile(ref f.Ref, path.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+            string name = $"{Path.GetFileName(pkg)}{path}";
+            IStorage data;
+            if (path.EndsWith(".ncz", StringComparison.OrdinalIgnoreCase))
+            {
+                using var source = f.Get.AsStream();
+                data = files.Expand(source, args[1], name);
+            }
+            else data = files.Keep(f.Release().AsStorage());
+            ncas.Add((new Nca(ks, data), name, cartridge ? pkg : null));
         }
     }
 
@@ -95,7 +92,7 @@ static int Run(string[] args)
     var Games = new (ulong id, string name)[] { (0x0100F43008C44000, "Pokémon Legends Z-A"),
                                                 (0x01001F5010DFA000, "Pokémon Legends Arceus") };
     ulong ZaBase = Games.Select(g => g.id).FirstOrDefault(id => ncas.Any(n => n.nca.Header.TitleId == id));
-    foreach (var (nca, name) in ncas)
+    foreach (var (nca, name, cartridge) in ncas)
     {
         ulong tid = nca.Header.TitleId;
         if (ZaBase == 0 || (tid & ~0x1FFFUL) != ZaBase) continue;
@@ -103,7 +100,14 @@ static int Run(string[] args)
         if (nca.Header.ContentType == NcaContentType.Program)
         {
             // (the update's program NCA carries the base title id too: its data section is a patch)
-            if (IsPatch(nca)) upd = nca;
+            if (IsPatch(nca))
+            {
+                // A cartridge may contain a base game and its own patch.
+                if (cartridge != null && !ncas.Any(n => n.cartridge == cartridge &&
+                    n.nca.Header.TitleId == ZaBase && n.nca.Header.ContentType == NcaContentType.Program && !IsPatch(n.nca)))
+                    return Fail("Use an NSP or NSZ for a standalone game update.");
+                upd = nca;
+            }
             else if (tid == ZaBase) base_ = nca;
         }
         else if (nca.Header.ContentType == NcaContentType.PublicData)
@@ -175,10 +179,4 @@ static bool IsPatch(Nca nca)
 {
     int i = Nca.GetSectionIndexFromType(NcaSectionType.Data, nca.Header.ContentType);
     return nca.Header.IsSectionEnabled(i) && nca.Header.GetFsHeader(i).IsPatchSection();
-}
-
-static bool IsXci(IStorage st)
-{
-    var magic = new byte[4];
-    return st.Read(0x100, magic).IsSuccess() && magic.AsSpan().SequenceEqual("HEAD"u8);
 }

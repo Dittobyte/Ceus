@@ -80,9 +80,8 @@ static bool is_dir(const std::string &p) {
     return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-// Game packages (.xci / .nsp) in the picked folder or a few levels below it
-// (compressed: .nsz / .xcz seen - NSZ's compressed packages, not readable here)
-static void find_packages(const std::string &dir, int depth, std::vector<std::string> &out, int &compressed) {
+// Pass mixed compressed and uncompressed packages together. ceusimport checks their contents.
+static void find_packages(const std::string &dir, int depth, std::vector<std::string> &out) {
     if (depth > 3) return;
     DIR *d = opendir(dir.c_str());
     if (!d) return;
@@ -93,12 +92,11 @@ static void find_packages(const std::string &dir, int depth, std::vector<std::st
         std::string ext = n.size() > 4 ? n.substr(n.size() - 4) : "";
         for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
         if (is_dir(dir + "/" + n)) sub.push_back(dir + "/" + n);
-        else if (ext == ".xci" || ext == ".nsp") out.push_back(dir + "/" + n);
-        else if (ext == ".nsz" || ext == ".xcz") compressed++;
+        else if (ext == ".xci" || ext == ".nsp" || ext == ".xcz" || ext == ".nsz") out.push_back(dir + "/" + n);
     }
     closedir(d);
     std::sort(sub.begin(), sub.end());
-    for (auto &s : sub) find_packages(s, depth + 1, out, compressed);
+    for (auto &s : sub) find_packages(s, depth + 1, out);
 }
 
 // The player's keys files, told apart by what is in them, whatever they are named (prod.keys, prod.keys.txt - Windows'
@@ -457,10 +455,9 @@ extern "C" int launcher_prepare(const char *root, const char *game, const char *
             }
         } else {
             if (is_dir(src)) {
-                int compressed = 0;
-                find_packages(src, 0, pkgs, compressed);
+                find_packages(src, 0, pkgs);
                 if (pkgs.empty()) {
-                    puts(compressed ? "Decompress your dump to .nsp or .xci first." : "No .nsp or .xci files found.");
+                    puts("No .nsp, .xci, .nsz or .xcz files found.");
                     return 2;
                 }
                 std::sort(pkgs.begin(), pkgs.end());
