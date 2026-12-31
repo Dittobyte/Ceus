@@ -115,6 +115,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash  # the default in a container is sh, which has no pipefail
     steps:
       - name: Install build and test tools
         run: |
@@ -122,7 +125,13 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git make clang lld llvm binutils python3 tar gzip
+            ca-certificates curl git make binutils python3.11 tar gzip
+          # The same clang as the game's Linux build (tools/linux/Containerfile): 22.04's is too old for the runtime's headers.
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" > /etc/apt/sources.list.d/llvm.list
+          apt-get update
+          apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-ranlib llvm-strip; do ln -sf "$tool-21" "/usr/bin/$tool"; done
 
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -131,7 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/ceus/dist-modloader.sh
-          python3 tools/test_modloader_merge.py
+          python3.11 tools/test_modloader_merge.py  # 22.04's python3 is 3.10, without tomllib
           # test_modloader.py compiles runtime/modloader_host.c, which needs SDL3 headers only (no SDL3 link).
           curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
             -o /tmp/SDL3-3.4.16.tar.gz \
@@ -139,7 +148,7 @@ jobs:
           echo "7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68  /tmp/SDL3-3.4.16.tar.gz" | sha256sum -c -
           mkdir -p /tmp/sdl3
           tar -xzf /tmp/SDL3-3.4.16.tar.gz -C /tmp/sdl3 --strip-components=1 SDL3-3.4.16/include
-          CFLAGS="-I/tmp/sdl3/include" python3 tools/test_modloader.py
+          CFLAGS="-I/tmp/sdl3/include" python3.11 tools/test_modloader.py
 
       - name: Upload Linux mod loader package
         uses: actions/upload-artifact@v4
