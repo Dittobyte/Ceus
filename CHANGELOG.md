@@ -10,6 +10,10 @@
 
 ### 60 FPS
 
+![30 FPS and 60 FPS side by side](https://github.com/Dittobyte/Ceus/releases/download/v0.30.0/Ceus-0.30.0-60fps.jpg)
+
+**[Watch the video: 30 and 60 FPS side by side](https://github.com/Dittobyte/Ceus/releases/download/v0.30.0/Ceus-0.30.0-60fps.mp4)**
+
 The picture runs at 60 while the game world keeps its original speed. Camera, characters, objects and effects are drawn smoothly in between. On a PC that cannot hold 60, Ceus changes to an even 30 for a few seconds and then tries again. If something looks wrong, switch back to 30 and [report it](https://github.com/Dittobyte/Ceus/issues). On slower devices, set **Internal resolution** to **Dynamic**.
 
 Known: small icons placed in the world, such as the **Investigate** prompt, still move at 30 while you turn the camera quickly.
