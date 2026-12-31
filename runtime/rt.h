@@ -46,6 +46,7 @@ static inline void __attribute__((format(printf, 1, 2))) rt_log(const char *fmt,
 #define TLS_SIZE     0x0000400000ull
 #define HLE_HEAP     0x7092000000ull   // guest-visible memory owned by host code
 #define HLE_HEAP_SIZE 0x000E000000ull
+#define HLE_HEAP_MODS 0x0001000000ull   // behind it: game memory for mods (runtime/modloader_host.c)
 #ifdef __APPLE__
 #define ALIAS_BASE   0x7100000000ull   // alias region (svcMapMemory targets)
 #define ALIAS_SIZE   0x0100000000ull
@@ -121,4 +122,5 @@ int ui_run(void);  // window loop; returns the reboot kind requested (the window
 void guest_call(Cpu *c, uint64_t addr);   // call guest function at addr (saves/restores x30)
 uint64_t guest_sym(const char *name);     // cached loader_find_symbol, fatal if missing
 void *hle_alloc(uint64_t size);           // zeroed guest-visible memory (never freed)
+uint64_t hle_heap_end(void);              // end of committed HLE heap (runtime/dispatch.c)
 extern const char *g_romfs_dir;

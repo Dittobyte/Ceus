@@ -53,7 +53,7 @@ if [ ! -e "$P/lib/libvulkan.so" ] && ! pkg-config --exists vulkan; then
 fi
 
 # ---- the Ceus runtime (no game code inside: that is built from the player's files)
-make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared GENOPT="$GENOPT" "$B/ceus"
+make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared GENOPT="$GENOPT" "$B/ceus" "$B/modloader/libceus-modloader.so"
 if nm "$B/ceus" | grep ' f_70' >/dev/null; then echo "build-linux: game code linked into the app"; exit 1; fi
 echo "build-linux: $B/ceus"
 

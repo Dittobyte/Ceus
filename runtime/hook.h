@@ -41,6 +41,8 @@ typedef void (*GameHookFn)(Cpu *c);
 // false, with a line in the log and *original NULL, when it can't: no function starts there, its code can't be
 // moved, the game is already running, or not on this system.
 bool game_hook(uint64_t guest_addr, GameHookFn fn, GuestFn *original, const char *name);
+// The same without the line in the log: NULL, or why it can't
+const char *game_hook_try(uint64_t guest_addr, GameHookFn fn, GuestFn *original);
 
 // The caller's registers, for a hook that uses guest_call. guest_call itself only sets pc and restores x30; the
 // callee preserves what an ARM64 callee does (x19..x29, sp, the low halves of v8..v15) and may change all the rest.

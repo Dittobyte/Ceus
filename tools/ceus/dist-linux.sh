@@ -69,7 +69,8 @@ fi
 rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin/gamelib-src" "$APPDIR/usr/lib"
 D=$APPDIR/usr/bin
 cp "$B/ceus" "$D/"
-llvm-strip --strip-debug "$D/ceus"  # (symbols stay: crash backtraces name functions)
+mkdir "$D/modloader" && cp "$B"/modloader/{libceus-modloader.so,VERSION,LICENSE-modtopia.txt} "$D/modloader/"  # (modloader/)
+llvm-strip --strip-debug "$D/ceus" "$D/modloader/libceus-modloader.so"  # (symbols stay: crash backtraces name functions)
 cp -R "$L/helper/ceusgen" "$L/helper/ceusprompts" build/zig "$D/"
 cp third_party/ooz/COPYING "$D/ceusprompts/COPYING-GPLv3.txt"
 cp third_party/ooz/README.ZARecomp.md "$D/ceusprompts/README-ooz.md"

@@ -127,7 +127,8 @@ bool kernel_guest_mapped(uint64_t addr, uint64_t size) {
     bool ok = false;
     pthread_mutex_lock(&g_mlock);
     for (int i = 0; i < nregions; i++)
-        if (addr >= regions[i].addr && addr + size <= regions[i].addr + regions[i].size) { ok = regions[i].type != 0; break; }
+        if (addr >= regions[i].addr && addr - regions[i].addr < regions[i].size &&
+            size <= regions[i].size - (addr - regions[i].addr)) { ok = regions[i].type != 0; break; }
     pthread_mutex_unlock(&g_mlock);
     return ok;
 }

@@ -1,0 +1,7 @@
+# The path of this file is the path of the game's file, with .toml behind it. Only what is written here changes, so it works
+# together with other mods that change the rest of the same file.
+
+# How many extra tries for a shiny Pokémon you get with the Shiny Charm
+TryCount_Item = 5
+# ... and for a Pokémon whose Pokédex page is perfect
+TryCount_ResearchPerfect = 4

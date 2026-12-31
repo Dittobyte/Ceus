@@ -23,6 +23,7 @@
 #include "../ipc.h"
 #include "../romfs_build.h"
 #include "../input_bind.h"
+#include "../modloader_host.h"
 #include "../xbox_attack_layout.h"
 
 #ifndef O_BINARY
@@ -135,7 +136,8 @@ static void base_open(void) {
 }
 
 // ------------------------------------------------------------------ RomFS file index (offset -> path)
-typedef struct { uint64_t start, size; char *path; bool warned; const uint8_t *mem; } Overlay;
+// (lib: the mod loader has it, as its file lib - 1: runtime/modloader_host.h)
+typedef struct { uint64_t start, size; char *path; bool warned; const uint8_t *mem; int lib; } Overlay;
 // in-image patches (copies of RomFS tables with changes): header, dir meta, file hash, file meta
 typedef struct { uint64_t off, size; uint8_t *data; } Patch;
 static Patch patches[16];
@@ -149,11 +151,8 @@ typedef struct { uint64_t off, size; char *path; uint32_t meta; } RomFile;
 static RomFile *rom_files;
 static int rom_nfiles;
 static uint64_t rom_data_off;
-static uint64_t g_field_cfg_off;
-static uint64_t g_field_cfg_size;
-static uint64_t g_field_cfg_ov_off;
-static uint64_t g_field_cfg_ov_size;
-static bool g_field_cfg_patched_log;
+static RomFile *game_files;  // the game's own, before anything of ours (for the mod loader; paths: rom_files')
+static int game_nfiles;
 
 // A seed replaces ~850 files and adds more: each is opened when it's read and kept in a small cache like the base
 // files', never all at once. They used to stay open until reboot, which ran into the open-file limit (256 for a
@@ -207,6 +206,8 @@ static int ov_file_fd(int i) {
 
 // Reboot: the next seed builds its own index / overlay when the game opens the RomFS again.
 static void mounts_reset(void);
+static uint64_t g_dd_start;  // draw distance, below
+static bool g_dd_logged;
 RT_ON_RESET(fs_reset) {
     pthread_mutex_lock(&g_ov_lock);
     ov_fds_close();
@@ -219,9 +220,8 @@ RT_ON_RESET(fs_reset) {
     ov_meta = NULL, ov_meta_off = ov_meta_size = ov_end = 0;
     npatches = 0;
     rom_files = NULL, rom_nfiles = 0, rom_data_off = 0;
-    g_field_cfg_off = 0, g_field_cfg_size = 0;
-    g_field_cfg_ov_off = 0, g_field_cfg_ov_size = 0;
-    g_field_cfg_patched_log = false;
+    free(game_files), game_files = NULL, game_nfiles = 0;
+    g_dd_start = 0, g_dd_logged = false;
     base_close();
     mounts_reset();  // (the old boot's mounts are gone with it)
     g_save_dir = "save";
@@ -252,7 +252,8 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
     for (int i = n - 1; i >= 0; i--) { strlcat(out, parts[i], cap); strlcat(out, "/", cap); }
 }
 
-// ---- layered files: a randomizer seed's romfs/ folder, then each mods/<name>/romfs folder in the start screen's order
+// ---- layered files: with mods, the mod loader makes the list of files (runtime/modloader_host.h), with the layers of our
+// own on top. Without its library: a randomizer seed's romfs/ folder, then each mods/<name>/romfs folder in the start screen's order
 // (settings mods_order; the rest by name; a folder in mods_off, or whose name starts with '_' or '.', is off); the
 // first layer with a file wins. A file the game's RomFS has is replaced (rom_index: its file-meta entry pointed at data
 // past the image's end); a new one is added (add_new_files), with any directories it needs.
@@ -260,7 +261,12 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
 static char layer_root[32][1100];  // seed + prompt overlay + optional Xbox presentation + 15 user mods
+static const char *layer_name[32];  // (our own ones: what the player is told)
 static int nlayers = -1;
+static void own_layer(const char *name, const char *root) {
+    layer_name[nlayers] = name;
+    strlcpy(layer_root[nlayers++], root, sizeof *layer_root);
+}
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
 static XboxAttackResource xbox_resource;
@@ -347,15 +353,21 @@ static void layer_init(void) {
             }
         }
         if (!stat(prompt_dir, &sb) && S_ISDIR(sb.st_mode)) {
-            strlcpy(layer_root[nlayers++], prompt_dir, sizeof *layer_root);
+            own_layer("Ceus's button prompts", prompt_dir);
             LOG("[fs] native controller prompts overlay active: %s\n", prompt_dir);
         }
     }
 
-    if (xbox_layer_prepare()) strlcpy(layer_root[nlayers++], XBOX_ATTACK_ROOT, sizeof *layer_root);
+    if (xbox_layer_prepare()) own_layer("Ceus's Xbox layout", XBOX_ATTACK_ROOT);
     const char *seed = rando_seed_dir();
-    if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
-    DIR *d = opendir("mods");
+    if (seed) {
+        char root[1100];
+        snprintf(root, sizeof root, "%s/romfs", seed);
+        own_layer("the randomizer seed", root);
+    }
+    if (modloader_active()) return;  // (it knows the mods)
+    const char *mods = modloader_mods_dir();
+    DIR *d = opendir(mods);
     if (!d) return;
     char names[15][256];
     int n = 0;
@@ -371,14 +383,14 @@ static void layer_init(void) {
         }
         char p[1100];
         struct stat sb;
-        snprintf(p, sizeof p, "mods/%s/romfs", e->d_name);
+        snprintf(p, sizeof p, "%s/%s/romfs", mods, e->d_name);
         if (!stat(p, &sb) && S_ISDIR(sb.st_mode)) strlcpy(names[n++], e->d_name, sizeof *names);
     }
     closedir(d);
     qsort(names, n, sizeof *names, mod_cmp);
     char on_list[1024] = "";
     for (int i = 0; i < n; i++) {
-        snprintf(layer_root[nlayers++], sizeof *layer_root, "mods/%s/romfs", names[i]);
+        snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/%s/romfs", mods, names[i]);
         LOG("[fs] mod: %s\n", names[i]);
         size_t l = strlen(on_list);
         snprintf(on_list + l, sizeof on_list - l, "%s%s", l ? ", " : "", names[i]);
@@ -406,7 +418,7 @@ static uint32_t romfs_hash(uint32_t parent, const char *name, uint32_t len) {
 
 static int path_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-typedef struct { char rel[1024]; char host[1200]; uint64_t size; uint32_t dir; } NewFile;
+typedef struct { char rel[1024]; char host[1200]; uint64_t size; uint32_t dir; int lib; } NewFile;
 
 // the files under root/rel not in `known` (sorted; NULL: all of them)
 static void walk_new(const char *root, const char *rel, char **known, int nknown, NewFile **out, int *n, int *cap) {
@@ -429,6 +441,7 @@ static void walk_new(const char *root, const char *rel, char **known, int nknown
         strlcpy((*out)[*n].rel, r2, sizeof (*out)[*n].rel);
         strlcpy((*out)[*n].host, h2, sizeof (*out)[*n].host);
         (*out)[*n].size = (uint64_t)sb.st_size;
+        (*out)[*n].lib = 0;
         (*n)++;
     }
     closedir(d);
@@ -472,9 +485,10 @@ static int64_t ensure_dir(uint8_t *dm, uint64_t *dsz, uint8_t *dh, uint32_t dnb,
 // parses the RomFS tables itself, so they're extended: copies of the file-meta table (and with new directories, of
 // the directory table) with the new entries appended, linked into their directory's lists and the name hash buckets,
 // are placed past the end of the image; the header and hash tables are patched to match.
-static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz, uint64_t fsz) {
+static NewFile *layers_new_files(int *count) {
     layer_init();
-    if (!nlayers) return;
+    *count = 0;
+    if (!nlayers) return NULL;
     char **known = malloc(sizeof *known * rom_nfiles);
     for (int i = 0; i < rom_nfiles; i++) known[i] = rom_files[i].path;
     qsort(known, rom_nfiles, sizeof *known, path_cmp);
@@ -494,6 +508,10 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
         }
     }
     free(known);
+    *count = n;
+    return nf;
+}
+static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz, uint64_t fsz, NewFile *nf, int n) {
     if (!n) return;
     rom_files = realloc(rom_files, sizeof(RomFile) * (rom_nfiles + n));
     uint64_t hoff = h[5], hsz = h[6], dhoff = h[1], dhsz = h[2];
@@ -554,7 +572,7 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
         memcpy(hcopy + 4 * bucket, &entry, 4);
         o += 0x20 + ((nl + 3) & ~3u);
         if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
-        ov[ov_n++] = (Overlay){data_at, size, strdup(nf[i].host), false, NULL};
+        ov[ov_n++] = (Overlay){data_at, size, strdup(nf[i].host), false, NULL, nf[i].lib};
         rom_files[rom_nfiles++] = (RomFile){data_at, size, strdup(nf[i].rel), entry};
         data_at = (data_at + size + 0xF) & ~0xFull;
         added++;
@@ -707,6 +725,67 @@ static void prompt_patch(void) {
     LOG("[fs] button prompts: %d patches from %s\n", applied, path);
 }
 
+// The game's file i is served from a host file or by the mod loader: its entry in the file table points at data appended
+// past the end of the image
+static void replace_rom_file(int i, const char *host, uint64_t size, int lib, const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
+    if (!ov_meta) {
+        ov_meta = malloc(fsz);
+        memcpy(ov_meta, fmeta, fsz);
+        ov_meta_off = foff;
+        ov_meta_size = fsz;
+    }
+    if (!ov_end) ov_end = (base_size() + 0xF) & ~0xFull;
+    uint64_t rel = ov_end - rom_data_off;
+    memcpy(ov_meta + rom_files[i].meta + 8, &rel, 8);
+    memcpy(ov_meta + rom_files[i].meta + 0x10, &size, 8);
+    if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
+    ov[ov_n++] = (Overlay){ov_end, size, strdup(host), false, NULL, lib};
+    ov_end = (ov_end + size + 0xF) & ~0xFull;
+}
+
+// The mod loader's list (sorted by path): replacements are made here, files the game doesn't have are returned
+static NewFile *mods_files(const uint8_t *fmeta, uint64_t foff, uint64_t fsz, int *nnew) {
+    game_files = malloc(sizeof *game_files * rom_nfiles);
+    memcpy(game_files, rom_files, sizeof *game_files * rom_nfiles);
+    game_nfiles = rom_nfiles;
+    layer_init();
+    CmLayer layers[32];
+    for (int i = 0; i < nlayers; i++) layers[i] = (CmLayer){layer_name[i], layer_root[i]};
+    int n = modloader_files(layers, nlayers);
+    uint8_t *used = calloc(1, (size_t)n + 1);
+    for (int i = 0; i < rom_nfiles; i++) {
+        int lo = 0, hi = n - 1;
+        while (lo <= hi) {
+            int mid = (lo + hi) / 2, c = strcmp(rom_files[i].path, modloader_file(mid)->path);
+            if (c) { if (c < 0) hi = mid - 1; else lo = mid + 1; continue; }
+            const CmFile *f = modloader_file(mid);
+            replace_rom_file(i, f->host ? f->host : f->path, f->size, f->host ? 0 : mid + 1, fmeta, foff, fsz);
+            used[mid] = 1;
+            break;
+        }
+    }
+    NewFile *nf = malloc(sizeof *nf * ((size_t)n + 1));
+    *nnew = 0;
+    for (int i = 0; i < n; i++) {
+        const CmFile *f = modloader_file(i);
+        if (used[i] || strlen(f->path) >= sizeof nf->rel || (f->host && strlen(f->host) >= sizeof nf->host)) continue;
+        NewFile *k = &nf[(*nnew)++];
+        strlcpy(k->rel, f->path, sizeof k->rel);
+        strlcpy(k->host, f->host ? f->host : f->path, sizeof k->host);
+        k->size = f->size, k->lib = f->host ? 0 : i + 1;
+    }
+    free(used);
+    return nf;
+}
+int fs_game_file_count(void) { return game_nfiles; }
+const char *fs_game_file_path(int i) { return game_files[i].path; }
+uint64_t fs_game_file_size(int i) { return game_files[i].size; }
+bool fs_game_file_read(int i, uint64_t off, void *buf, uint64_t n) {
+    if (i < 0 || i >= game_nfiles || off > game_files[i].size || n > game_files[i].size - off) return false;
+    return base_pread(buf, n, game_files[i].off + off) == (ssize_t)n;
+}
+
+static void dd_index(void);
 static void rom_index(void) {
     uint64_t h[10];
     if (base_pread(h, sizeof h, 0) != (ssize_t)sizeof h) return;
@@ -746,35 +825,23 @@ static void rom_index(void) {
     // Layered files (mods, a randomizer seed): replacements are served from their folders. The file-meta table is patched
     // (in a copy) to point them at data appended past the end of the image; reads there go to host files.
     trpfd_unlist(fmeta, foff, fsz);
-    for (int i = 0; i < rom_nfiles; i++) {
-        char host[1200];
-        if (!layer_file(rom_files[i].path, host, sizeof host)) continue;
-        struct stat sb;
-        if (stat(host, &sb)) continue;
-        if (!ov_meta) {
-            ov_meta = malloc(fsz);
-            memcpy(ov_meta, fmeta, fsz);
-            ov_meta_off = foff;
-            ov_meta_size = fsz;
-            ov_end = (base_size() + 0xF) & ~0xFull;
+    NewFile *nf = NULL;
+    int nnew = 0;
+    if (modloader_active()) nf = mods_files(fmeta, foff, fsz, &nnew);
+    else {
+        for (int i = 0; i < rom_nfiles; i++) {
+            char host[1200];
+            struct stat sb;
+            if (layer_file(rom_files[i].path, host, sizeof host) && !stat(host, &sb)) replace_rom_file(i, host, (uint64_t)sb.st_size, 0, fmeta, foff, fsz);
         }
-        uint64_t rel = ov_end - rom_data_off, size = (uint64_t)sb.st_size;
-        memcpy(ov_meta + rom_files[i].meta + 8, &rel, 8);
-        memcpy(ov_meta + rom_files[i].meta + 0x10, &size, 8);
-        if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
-        ov[ov_n].start = ov_end;
-        ov[ov_n].size = size;
-        ov[ov_n].path = strdup(host);
-        ov[ov_n].warned = false;
-        ov[ov_n].mem = NULL;
-        ov_n++;
-        ov_end = (ov_end + size + 0xF) & ~0xFull;
+        nf = layers_new_files(&nnew);
     }
     if (ov_n) LOG("[fs] %d romfs files replaced (mods / randomizer)\n", ov_n);
     prompt_patch();
     if (ov_meta) { patches[npatches++] = (Patch){ov_meta_off, ov_meta_size, ov_meta}; }
     rt_romfs_files = rom_nfiles;  // (the game's own: before a seed's added files; the crash dialog checks it)
-    add_new_files(h, dmeta, dsz, fsz);
+    add_new_files(h, dmeta, dsz, fsz, nf, nnew);
+    free(nf);
     // The hidden mod is ignored by the normal Mods scan. Only the opt-in layer
     // above exposes it, and the game reads its verified, renamed copy in memory.
     if (xbox_arc) {
@@ -787,29 +854,7 @@ static void rom_index(void) {
         LOG("[xbox-layout] %d battle resource overlay mounted\n", replaced);
     }
     qsort(rom_files, rom_nfiles, sizeof *rom_files, rom_cmp);
-    g_field_cfg_off = 0;
-    g_field_cfg_size = 0;
-    for (int i = 0; i < rom_nfiles; i++) {
-        if (!strcmp(rom_files[i].path, "bin/misc/app_config/field_common_config.bin")) {
-            g_field_cfg_off = rom_files[i].off;
-            g_field_cfg_size = rom_files[i].size;
-            break;
-        }
-    }
-    g_field_cfg_ov_off = 0;
-    g_field_cfg_ov_size = 0;
-    for (int i = 0; i < ov_n; i++) {
-        if (ov[i].path && strstr(ov[i].path, "field_common_config.bin")) {
-            g_field_cfg_ov_off = ov[i].start;
-            g_field_cfg_ov_size = ov[i].size;
-            break;
-        }
-    }
-    if (g_field_cfg_off || g_field_cfg_ov_off) {
-        LOG("[fs] tracked field_common_config.bin (base 0x%llx [%llu B], ov 0x%llx [%llu B])\n",
-            (unsigned long long)g_field_cfg_off, (unsigned long long)g_field_cfg_size,
-            (unsigned long long)g_field_cfg_ov_off, (unsigned long long)g_field_cfg_ov_size);
-    }
+    dd_index();
     free(dmeta);
     free(fmeta);
     LOG("[fs] romfs index: %d files\n", rom_nfiles);
@@ -826,124 +871,111 @@ static void *mem_find(const void *buf, size_t blen, const void *pat, size_t plen
     return NULL;
 }
 
-static bool g_field_cfg_skip_log;
-static void ceus_patch_field_cfg_range(uint8_t *dst, uint64_t size, uint64_t off, uint64_t f_start, uint64_t f_size) {
-    if (!f_start || !f_size) return;
-    if (off + size <= f_start || off >= f_start + f_size) return;
-    const int dd = g_settings.draw_distance;  // (once: it may change on the game thread meanwhile)
+// ---- the draw distance setting: three values of bin/misc/app_config/field_common_config.bin, a FlatBuffer with one list of
+// entries {0 key ... 5 values}, every value a text. They are found by name in the file the game gets (dd_index), so a mod's
+// version with another layout works too. A value a mod has changed itself stays the mod's.
+#define DD_FILE "bin/misc/app_config/field_common_config.bin"
+static struct { const char *key, *text[N_DRAW_DISTANCES]; int value; uint32_t name_at, text_at; } g_dd[] = {
+    // (text_at 0: not ours; the first text is the game's own)
+    {"kArea00NpcPokeLoadRadius", {"40", "100", "150"}, 0, 0, 0},
+    {"kArea00NpcLoadRadius", {"60", "100", "150"}, 0, 0, 0},
+    {"kTreeVisibleDistance", {"200", "500", "800"}, 1, 0, 0},
+};
+#define N_DD ((int)(sizeof g_dd / sizeof *g_dd))
+static uint64_t g_dd_size;
 
-    const char *poke_rad = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "40";
-    const char *npc_rad  = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "60";
-    const char *tree_vis = (dd >= DRAW_DISTANCE_ULTRA) ? "800" :
-                           (dd == DRAW_DISTANCE_HIGH)  ? "500" : "200";
-    uint32_t len_poke = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-    uint32_t len_npc  = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-    uint32_t len_tree = 3;
-
-    // Each value sits right before its key's name in the file (the game's 1.1.1 field_common_config.bin): the name is
-    // checked first, so a mod's own field_common_config.bin with another layout (a "Despawn Radius" mod...) is left as
-    // it is instead of getting these bytes written into the middle of other settings (trees and NPCs vanishing, #48 /
-    // #53 were looked at for this). A name outside this read: that value isn't written either.
-    struct PatchEntry {
-        uint64_t file_offset;
-        const void *data;
-        size_t len;
-        uint64_t name_offset;
-        const char *name;
-    } p[] = {
-        { 152, &len_poke, 4, 180, "kArea00NpcPokeLoadRadius" },
-        { 156, poke_rad, (len_poke == 2) ? 2 : 4, 180, "kArea00NpcPokeLoadRadius" },
-        { 280, &len_npc, 4, 308, "kArea00NpcLoadRadius" },
-        { 284, npc_rad, (len_npc == 2) ? 2 : 4, 308, "kArea00NpcLoadRadius" },
-        { 1624, &len_tree, 4, 1660, "kTreeVisibleDistance" },
-        { 1628, tree_vis, 4, 1660, "kTreeVisibleDistance" }
-    };
-
-    for (size_t i = 0; i < sizeof(p) / sizeof(p[0]); i++) {
-        uint64_t n_start = f_start + p[i].name_offset, n_len = strlen(p[i].name);
-        if (n_start < off || n_start + n_len > off + size || memcmp(dst + (n_start - off), p[i].name, n_len)) {
-            uint64_t v_start = f_start + p[i].file_offset;
-            if (v_start < off + size && v_start + p[i].len > off && !g_field_cfg_skip_log) {  // (it would have written)
-                g_field_cfg_skip_log = true;
-                LOG("[draw-distance] field_common_config.bin isn't laid out as the game's own (a mod's?): %s left as it is\n",
-                    p[i].name);
-            }
-            continue;
-        }
-        uint64_t p_start = f_start + p[i].file_offset;
-        uint64_t p_end = p_start + p[i].len;
-        uint64_t a = (off > p_start) ? off : p_start;
-        uint64_t b = (off + size < p_end) ? off + size : p_end;
-        if (a < b) {
-            memcpy(dst + (a - off), (const uint8_t *)p[i].data + (a - p_start), (size_t)(b - a));
+static void dd_text(int k, int dd, uint8_t out[8]) {  // as in the file: the length, then the text in 4 bytes
+    uint32_t n = (uint32_t)strlen(g_dd[k].text[dd]);
+    memset(out, 0, 8);
+    memcpy(out, &n, 4);
+    memcpy(out + 4, g_dd[k].text[dd], n);
+}
+static uint32_t dd_ref(const uint8_t *d, uint32_t n, uint32_t at) {  // the place a reference points to, 0: damaged
+    uint32_t v;
+    if (!at || at > n - 4) return 0;
+    memcpy(&v, d + at, 4);
+    return v > n - 8 || at + v > n - 8 ? 0 : at + v;
+}
+static uint32_t dd_field(const uint8_t *d, uint32_t n, uint32_t table, int f) {
+    int32_t back;
+    uint16_t size, off;
+    if (!table) return 0;
+    memcpy(&back, d + table, 4);
+    int64_t vt = (int64_t)table - back;
+    if (vt < 0 || vt + 4 > n) return 0;
+    memcpy(&size, d + vt, 2);
+    if (6 + 2 * f > size || vt + size > n) return 0;
+    memcpy(&off, d + vt + 4 + 2 * f, 2);
+    return off && table + off <= n - 4 ? table + off : 0;
+}
+static bool dd_shared(const uint8_t *d, uint32_t n, uint32_t text) {  // (a file made by other tools: one text for several values)
+    int refs = 0;
+    for (uint32_t at = 0, v; at + 4 <= n && at < text; at += 4) memcpy(&v, d + at, 4), refs += v == text - at;
+    return refs > 1;
+}
+static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off);
+static void dd_index(void) {
+    g_dd_start = 0;
+    for (int k = 0; k < N_DD; k++) g_dd[k].name_at = g_dd[k].text_at = 0;
+    uint64_t start = 0, size = 0;
+    for (int i = 0; i < rom_nfiles; i++) if (!strcmp(rom_files[i].path, DD_FILE)) { start = rom_files[i].off, size = rom_files[i].size; break; }
+    for (int i = 0; i < ov_n; i++) {
+        size_t l = ov[i].path ? strlen(ov[i].path) : 0, m = strlen(DD_FILE);
+        if (l >= m && !strcmp(ov[i].path + l - m, DD_FILE)) { start = ov[i].start, size = ov[i].size; break; }
+    }
+    if (size < 64 || size > (16u << 20)) return;
+    uint32_t n = (uint32_t)size, count = 0, root = 0;
+    uint8_t *d = malloc(n);
+    if (!d || romfs_read(d, n, start) != (ssize_t)n) { free(d); return; }
+    memcpy(&root, d, 4);
+    uint32_t list = root <= n - 4 ? dd_ref(d, n, dd_field(d, n, root, 0)) : 0;
+    if (list) memcpy(&count, d + list, 4);
+    int found = 0, own = 0;
+    for (uint32_t i = 0; i < count && list + 4 + 4 * (uint64_t)i <= n - 4; i++) {
+        uint32_t t = dd_ref(d, n, list + 4 + 4 * i), key = dd_ref(d, n, dd_field(d, n, t, 0)), values = dd_ref(d, n, dd_field(d, n, t, 5));
+        uint32_t len, nv;
+        if (!key || !values) continue;
+        memcpy(&len, d + key, 4), memcpy(&nv, d + values, 4);
+        for (int k = 0; k < N_DD; k++) {
+            if (len != strlen(g_dd[k].key) || key + 4 + (uint64_t)len > n || memcmp(d + key + 4, g_dd[k].key, len) || nv <= (uint32_t)g_dd[k].value) continue;
+            uint32_t text = dd_ref(d, n, values + 4 + 4 * (uint32_t)g_dd[k].value);
+            uint8_t was[8];
+            dd_text(k, 0, was);
+            found++;
+            if (!text || memcmp(d + text, was, 8) || dd_shared(d, n, text)) continue;  // (a mod's own value)
+            g_dd[k].name_at = key + 4, g_dd[k].text_at = text;
+            own++;
         }
     }
-    if (!g_field_cfg_patched_log) {
-        g_field_cfg_patched_log = true;
-        LOG("[draw-distance] applied native C %s draw distance preset to field_common_config.bin (NPC/Poke: %s, Tree: %s)\n",
-            g_draw_distances[dd], poke_rad, tree_vis);
-    }
+    free(d);
+    if (own) g_dd_start = start, g_dd_size = size;
+    LOG("[draw-distance] field_common_config.bin: Ceus's setting has %d of %d values, mods %d\n", own, N_DD, found - own);
 }
 
 static void ceus_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off) {
-    if (!dst || size < 4) return;
+    if (!g_dd_start || off + size <= g_dd_start || off >= g_dd_start + g_dd_size) return;
     const int dd = g_settings.draw_distance;  // (once: it may change on the game thread meanwhile)
     if (dd < 0 || dd >= N_DRAW_DISTANCES) return;
-
-    if (g_field_cfg_off) ceus_patch_field_cfg_range(dst, size, off, g_field_cfg_off, g_field_cfg_size);
-    if (g_field_cfg_ov_off) ceus_patch_field_cfg_range(dst, size, off, g_field_cfg_ov_off, g_field_cfg_ov_size);
-
-    if (size >= 180 + 24) {
-        const char *sig1 = "kArea00NpcPokeLoadRadius";
-        uint8_t *p1 = (uint8_t *)mem_find(dst, (size_t)size, sig1, strlen(sig1));
-        if (p1 && (size_t)(p1 - dst) >= 28) {
-            const char *poke_rad = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
-                                   (dd == DRAW_DISTANCE_HIGH)  ? "100" : "40";
-            const char *npc_rad  = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
-                                   (dd == DRAW_DISTANCE_HIGH)  ? "100" : "60";
-            const char *tree_vis = (dd >= DRAW_DISTANCE_ULTRA) ? "800" :
-                                   (dd == DRAW_DISTANCE_HIGH)  ? "500" : "200";
-            uint32_t len_poke = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-            uint32_t len_npc  = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-            uint32_t len_tree = 3;
-
-            memcpy(p1 - 28, &len_poke, 4);
-            memset(p1 - 24, 0, 4);
-            memcpy(p1 - 24, poke_rad, strlen(poke_rad));
-
-            const char *sig2 = "kArea00NpcLoadRadius";
-            uint8_t *p2 = (uint8_t *)mem_find(dst, (size_t)size, sig2, strlen(sig2));
-            if (p2 && (size_t)(p2 - dst) >= 28) {
-                memcpy(p2 - 28, &len_npc, 4);
-                memset(p2 - 24, 0, 4);
-                memcpy(p2 - 24, npc_rad, strlen(npc_rad));
-            }
-
-            const char *sig3 = "kTreeVisibleDistance";
-            uint8_t *p3 = (uint8_t *)mem_find(dst, (size_t)size, sig3, strlen(sig3));
-            if (p3 && (size_t)(p3 - dst) >= 36) {
-                memcpy(p3 - 36, &len_tree, 4);
-                memset(p3 - 32, 0, 4);
-                memcpy(p3 - 32, tree_vis, strlen(tree_vis));
-            }
-
-            if (!g_field_cfg_patched_log) {
-                g_field_cfg_patched_log = true;
-                LOG("[draw-distance] applied native C %s draw distance preset to field_common_config.bin (NPC/Poke: %s, Tree: %s)\n",
-                    g_draw_distances[dd], poke_rad, tree_vis);
-            }
-        }
+    for (int k = 0; k < N_DD; k++) {
+        if (!g_dd[k].text_at) continue;
+        uint8_t text[8];
+        dd_text(k, dd, text);
+        uint64_t at = g_dd_start + g_dd[k].text_at, a = off > at ? off : at, b = off + size < at + 8 ? off + size : at + 8;
+        if (a < b) memcpy(dst + (a - off), text + (a - at), (size_t)(b - a));
+    }
+    if (!g_dd_logged) {
+        int ours = 0;
+        for (int k = 0; k < N_DD; k++) ours += g_dd[k].text_at != 0;
+        g_dd_logged = true;
+        LOG("[draw-distance] %s, for %d of %d values\n", g_draw_distances[dd], ours, N_DD);
     }
 }
 
-// One value in a loaded copy of the file: its length and text, 8 bytes in all, `back` before its name. The game may free
-// or reuse the copy at any time, so both are checked again right here and the 8 bytes go in as one store: the game
+// One value in a loaded copy of the file: its length and text, 8 bytes in all. The game may free or reuse the copy at any
+// time, so they are checked again right here and the 8 bytes go in as one store: the game
 // reads the old value or the new one.
-static bool live_value(uint8_t *name, const char *key, size_t back, const char *text) {
-    uint8_t *at = name - back, old[8], val[8] = {0};
-    if (memcmp(name, key, strlen(key))) return false;
+static bool live_value(uint8_t *at, const char *text) {
+    uint8_t old[8], val[8] = {0};
     memcpy(old, at, sizeof old);
     if (old[0] < 1 || old[0] > 3 || old[1] || old[2] || old[3]) return false;
     for (int i = 0; i < 4; i++) if (i < old[0] ? old[4 + i] < '0' || old[4 + i] > '9' : old[4 + i]) return false;
@@ -960,52 +992,35 @@ static bool live_value(uint8_t *name, const char *key, size_t back, const char *
 // away, which first makes `stop` true and waits (settings_game_runs).
 void ceus_draw_distance_apply_live(bool (*stop)(void)) {
     const int dd = g_settings.draw_distance;  // (once: it may change on the game thread meanwhile)
-    if (dd < 0 || dd >= N_DRAW_DISTANCES) return;
-
-    const char *poke_rad = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "40";
-    const char *npc_rad  = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "60";
-    const char *tree_vis = (dd >= DRAW_DISTANCE_ULTRA) ? "800" :
-                           (dd == DRAW_DISTANCE_HIGH)  ? "500" : "200";
+    if (dd < 0 || dd >= N_DRAW_DISTANCES || !g_dd_start) return;
+    int first = 0;  // the name that is searched for; the others are at their distance from it
+    while (!g_dd[first].text_at) first++;
+    const char *key = g_dd[first].key;
+    const size_t n1 = strlen(key), step = 1 << 20;  // (`stop` is asked every megabyte)
 
     extern int kernel_data_regions(uint64_t *addr, uint64_t *size, int max);
     uint64_t ra[64], rs[64];
     int nr = kernel_data_regions(ra, rs, 64);
     int patched = 0;
-
-    static const char sig1[] = "kArea00NpcPokeLoadRadius", sig2[] = "kArea00NpcLoadRadius", sig3[] = "kTreeVisibleDistance";
-    const size_t n1 = sizeof sig1 - 1, step = 1 << 20;  // (`stop` is asked every megabyte)
-
     for (int i = 0; i < nr; i++) {
         uint8_t *base = (uint8_t *)(uintptr_t)ra[i];
         uint64_t sz = rs[i];
-        if (sz < 200) continue;
-
         for (uint64_t k = 0; k + n1 <= sz; ) {
             if (stop && stop()) return;
             uint64_t n = sz - k < step + n1 - 1 ? sz - k : step + n1 - 1;
-            uint8_t *hit = (uint8_t *)mem_find(base + k, (size_t)n, sig1, n1);
+            uint8_t *hit = (uint8_t *)mem_find(base + k, (size_t)n, key, n1);
             if (!hit) { k += step; continue; }
-
-            uint64_t at = (uint64_t)(hit - base), start = at > 200 ? at - 200 : 0;
-            if (at >= 28) patched += live_value(hit, sig1, 28, poke_rad);
-
-            uint64_t end = at + 600 < sz ? at + 600 : sz;
-            uint8_t *hit2 = (uint8_t *)mem_find(base + start, (size_t)(end - start), sig2, sizeof sig2 - 1);
-            if (hit2 && hit2 - base >= 28) patched += live_value(hit2, sig2, 28, npc_rad);
-
-            end = at + 2048 < sz ? at + 2048 : sz;
-            uint8_t *hit3 = (uint8_t *)mem_find(base + start, (size_t)(end - start), sig3, sizeof sig3 - 1);
-            if (hit3 && hit3 - base >= 36) patched += live_value(hit3, sig3, 36, tree_vis);
-
+            uint64_t at = (uint64_t)(hit - base);
             k = at + n1;
+            if (at < g_dd[first].name_at || at - g_dd[first].name_at + g_dd_size > sz) continue;
+            uint8_t *file = hit - g_dd[first].name_at;
+            for (int v = 0; v < N_DD; v++)
+                if (g_dd[v].text_at && !memcmp(file + g_dd[v].name_at, g_dd[v].key, strlen(g_dd[v].key)))
+                    patched += live_value(file + g_dd[v].text_at, g_dd[v].text[dd]);
         }
     }
-
-    g_field_cfg_patched_log = false;
-    LOG("[draw-distance] live update: preset %s (NPC/Poke: %s, Tree: %s, memory instances updated: %d)\n",
-        g_draw_distances[dd], poke_rad, tree_vis, patched);
+    g_dd_logged = false;
+    LOG("[draw-distance] live update: %s, %d values changed in memory\n", g_draw_distances[dd], patched);
 }
 
 // Virtual RomFS image read: original bytes, with the patched file table and appended replacement files.
@@ -1019,15 +1034,21 @@ static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off) {
     while (done < size) {
         uint64_t o = off + done, n = size - done;
         if (ov_n && o >= ov[0].start) {  // appended region
-            int i = 0;
-            while (i < ov_n && !(o >= ov[i].start && o < ov[i].start + ((ov[i].size + 0xF) & ~0xFull))) i++;
-            if (i == ov_n) { memset(dst + done, 0, n); done += n; break; }
+            int i = 0, hi = ov_n - 1;  // the last one that starts at or before o (they are sorted)
+            while (i < hi) {
+                int mid = (i + hi + 1) / 2;
+                if (ov[mid].start <= o) i = mid; else hi = mid - 1;
+            }
+            if (o >= ov[i].start + ((ov[i].size + 0xF) & ~0xFull)) { memset(dst + done, 0, n); done += n; break; }
             uint64_t in = o - ov[i].start, avail = ((ov[i].size + 0xF) & ~0xFull) - in;
             if (n > avail) n = avail;
             ssize_t r;
             if (ov[i].mem) {  // in-memory blob (the extended file table)
                 r = in < ov[i].size ? (ssize_t)(n < ov[i].size - in ? n : ov[i].size - in) : 0;
                 memcpy(dst + done, ov[i].mem + in, (size_t)r);
+            } else if (ov[i].lib) {  // the mod loader's: merged from several mods
+                r = in < ov[i].size ? (ssize_t)modloader_read(ov[i].lib - 1, in, dst + done, n < ov[i].size - in ? n : ov[i].size - in) : 0;
+                if (r < 0 && !ov[i].warned) LOG("[fs] ERROR: can't read the mods' %s: zeros there\n", ov[i].path), ov[i].warned = true;
             } else {
                 uint64_t want = in < ov[i].size ? (n < ov[i].size - in ? n : ov[i].size - in) : 0;
                 r = 0;
@@ -1706,7 +1727,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         ipc_return_object(resp, dsvc);
         break;
     }
-    case 10: commit(fs); break;  // Commit (always succeeds for the game: see save_failed)
+    case 10:  // Commit (always succeeds for the game: see save_failed)
+        commit(fs);
+        if (strcmp(fs->root + strlen(fs->root) - 6, "sdcard")) modloader_save_written();
+        break;
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;
     case 13: rm_rf(p, true); break;
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;

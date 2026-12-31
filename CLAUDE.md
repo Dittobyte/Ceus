@@ -14,6 +14,11 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `runtime/kernel.c`: threads, mutexes and condvars, the address arbiter, the memory map, SVCs.
 - `runtime/services/fs.c`: the RomFS, the mod layers (`mods/<name>/romfs`, with `arc/data.trpfd` unlisting) and the
   save files (`save/save_0/`).
+- `modloader/`: the Ceus Mod Loader, a library of its own (`$(B)/modloader/`, shipped beside the program). `core/` is Modtopia's
+  loader (MIT, our changes in `core/CHANGES.md`: keep them few), `src/cm_files.c` makes the list of the game's files,
+  `src/cm_merge*.c` lets several mods change one file. `VERSION` is its version; a newer library in the data folder's
+  `modloader/` is used instead of the shipped one. `runtime/modloader_host.c` loads it, gives it the game (memory, hooks, files)
+  and makes the Mods tab. Player and modder docs: `docs/mods/`.
 - `runtime/nvn/rqueue.c`: the render thread. `nvnQueueSubmitCommands` queues the call's lists (one item:
   `rq_submit_lists`) and returns; the render thread translates them. Fences are item numbers.
 - `runtime/nvn/vulkan/exec.c`: command-list translation, per draw: pipeline key (with a memo), descriptor sets (reused
@@ -84,9 +89,12 @@ See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
   - `CEUS_VK_PAGES_OUTSIDE=0`, `CEUS_VK_NO_SLOT_MEMO=1`
   - `CEUS_OPTIONS_SCREEN=0` (the game's settings screen without our pages). `CEUS_OPTIONS_LOG=1` logs its pages, rows and
     changes, `CEUS_OPTIONS_TABS=<y>` moves the row of tab names
+  - `CEUS_MODLOADER=0` (no mod loader), `CEUS_MODLOADER=<file>` (this library and no other). `CEUS_MODS_DIR=<folder>`: another
+    `mods` folder, so tests leave the player's alone. `CEUS_MODS_SHOW=<path>` writes the names and values of a game file to
+    `mods/.loader/names/`
 - Unit and fuzz tests exist (`tools/test_translate.sh`, `test_vk_pipelines.sh`, `test_lift.py`, `test_simd.py`,
   `test_flagfuse.py`, `test_regpromote.py`, `test_widescreen_proj.py`: the ultrawide camera math and its generator
-  patch) and complement in-game checks.
+  patch, `test_modloader.py` and `test_modloader_merge.py`) and complement in-game checks.
 
 ## Rules
 

@@ -7,14 +7,20 @@
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
 #ifdef _WIN32
+static pthread_mutex_t pread_lock = PTHREAD_MUTEX_INITIALIZER;
 ssize_t pread(int fd, void *buf, size_t n, off_t off) {
-    if (_lseeki64(fd, off, SEEK_SET) < 0) return -1;
-    return _read(fd, buf, (unsigned)n);
+    pthread_mutex_lock(&pread_lock);
+    ssize_t r = _lseeki64(fd, off, SEEK_SET) < 0 ? -1 : _read(fd, buf, (unsigned)n);
+    pthread_mutex_unlock(&pread_lock);
+    return r;
 }
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) {
     if (_lseeki64(fd, off, SEEK_SET) < 0) return -1;
     return _write(fd, buf, (unsigned)n);
 }
+#endif
+#ifndef TEST_GAME_IS_LA
+#define TEST_GAME_IS_LA 1  // (its saves are journaled: what these tests are about)
 #endif
 static int sync_error, write_interrupts, write_zero;
 static size_t write_limit, written;
@@ -42,8 +48,9 @@ static ssize_t test_write(int fd, const void *p, size_t n, off_t off) {
 #undef fsync
 const char *g_romfs_dir;
 int rt_romfs_files;
-const char *rando_seed_dir(void) { return NULL; }
+const char *rando_seed_dir(void) { return getenv("TEST_SEED"); }
 bool romfs_layout(const char *p, RomfsLayout *l, char *why, size_t n) { abort(); }
+void romfs_layout_free(RomfsLayout *l) {}
 bool rando_romfs_override(const char *p, char *out, size_t n) { abort(); }
 void romfs_file_read_hook(const char *p) { abort(); }
 void enemy_random_filter(const char *p, uint64_t off, uint8_t *d, uint64_t n) {}
@@ -51,8 +58,40 @@ void rt_fatal_msg(const char *fmt, ...) { abort(); }
 void rt_fatal_trace(void) { abort(); }
 void save_editor_file_read(const char *p, uint64_t a, int64_t o, int64_t n) {}
 void pace_hitch(const char *why) {}  // (runtime/nvn/pace.c: a save commit is a stall)
+// settings and what the RomFS side needs from the rest of the runtime
+Settings g_settings;
+int g_game_is_la = TEST_GAME_IS_LA;
+int16_t g_bind_pad[BIND_PAD_COUNT];
+const char *const g_draw_distances[N_DRAW_DISTANCES] = {"standard", "high", "ultra"};
+void settings_load(void) {}
+bool settings_list_has(const char *list, const char *name) {
+    size_t n = strlen(name);
+    for (const char *p = strstr(list, name); p; p = strstr(p + 1, name)) if ((p == list || p[-1] == '|') && (!p[n] || p[n] == '|')) return true;
+    return false;
+}
+const char *pl_prompt_set(void) { return NULL; }
+int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) { return 0; }
+#ifndef TEST_MODLOADER  // (tools/test_modloader_host.c has the real ones: runtime/modloader_host.c)
+bool modloader_active(void) { return false; }
+const char *modloader_mods_dir(void) { return "mods"; }
+void modloader_save_written(void) {}
+int modloader_files(const CmLayer *layers, int n) { return 0; }
+const CmFile *modloader_file(int i) { return NULL; }
+int64_t modloader_read(int i, uint64_t offset, void *buf, uint64_t n) { return -1; }
+#endif
 static int notices;  // save-failed warnings shown (fs.c tells the player once per run)
 void plat_notice(const char *text) { notices++; }
+// (runtime/platform/: what fs.c needs of it)
+uint64_t plat_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
+#ifdef _WIN32
+int plat_open_file(const char *path, int flags) { return _open(path, flags | _O_BINARY, 0644); }
+#else
+int plat_open_file(const char *path, int flags) { return open(path, flags | O_CLOEXEC, 0644); }
+#endif
+int plat_rename(const char *from, const char *to) {
+    if (!access(to, F_OK)) { errno = EEXIST; return -1; }
+    return rename(from, to);
+}
 #include "../runtime/game_addresses.h"
 static uint8_t live_save[0x6000];
 static GameAddrs test_ga = {  // the 1.0.0 table, with the live save in host memory

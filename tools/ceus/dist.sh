@@ -96,7 +96,7 @@ if [ ! -f "$SRC_FF" ]; then
     done
 fi
 bash tools/build_deps_windows.sh
-make -j"$(nproc)" B=$B DEPS="$PWD/build/deps-win" RELEASE=1 GENARCH="$GENARCH" GENOPT="$GENOPT" $B/Ceus.exe
+make -j"$(nproc)" B=$B DEPS="$PWD/build/deps-win" RELEASE=1 GENARCH="$GENARCH" GENOPT="$GENOPT" $B/Ceus.exe $B/modloader/ceus-modloader.dll
 if nm "$B/Ceus.exe" | grep ' f_70' >/dev/null; then
     echo "dist: game code linked into the app" >&2; exit 1
 fi
@@ -116,6 +116,7 @@ fi
 # 5. the folder
 rm -rf "$D" && mkdir -p "$D/gamelib-src" "$D/ceusimport"
 cp $B/Ceus.exe $B/Ceus.dll.a "$D/"
+mkdir "$D/modloader" && cp $B/modloader/{ceus-modloader.dll,VERSION,LICENSE-modtopia.txt} "$D/modloader/"  # (modloader/)
 [ "${EXTRACTOR:-0}" = 1 ] && [ -f build/CeusExtractor/CeusExtractor.exe ] && cp build/CeusExtractor/CeusExtractor.exe "$D/"
 cp -R build/helper/ceusgen "$D/"
 cp -R build/helper/ceusprompts "$D/"
