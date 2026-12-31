@@ -50,6 +50,7 @@ bool warp_tab_draw(float scale);  // warp_tab.mm: true when a warp started
 extern "C" void cheats_draw(float scale);  // cheats.mm
 extern "C" int settings_on_steam_deck(void);  // settings.c
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
+void console_tab_draw(float scale);
 void controls_tab_draw(float scale);  // controls_ui.mm
 bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
@@ -899,6 +900,8 @@ static void tabs_body(float scale) {
     if (!menu_la_tabs) {
         tabs[ntabs++] = {TR("Controls", "Controles"), 8};
         tabs[ntabs++] = {TR("Information", "Informações"), 10};
+        static const char *dev = getenv("CEUS_DEV");
+        if (dev && !strcmp(dev, "1")) tabs[ntabs++] = {"Console", 11};
     } else {
         static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
                                       "Cosmetics", "Controls", "Quit"};
@@ -1013,6 +1016,7 @@ static void tabs_body(float scale) {
                 case 8: controls_tab_draw(scale); break;
                 case 9: tab_quit(scale); break;
                 case 10: tab_info(); break;
+                case 11: console_tab_draw(scale); break;
                 }
                 static const char *scroll_test = getenv("CEUS_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));

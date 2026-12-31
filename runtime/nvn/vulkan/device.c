@@ -2326,6 +2326,9 @@ void backend_present(NvnTexture *t) {
     g_hooks_ns += plat_now_ns() - t1;
 }
 
+// (--lab, runtime/lab_full.c) a present without a GPU: the frame counts, nothing is shown
+void backend_present_none(void) { present_hooks(); }
+
 // ================================================================== UI thread
 void vk_exec_init(void);
 void vk_shaders_init(void);

@@ -1,0 +1,13 @@
+name code/items_catalog
+description Pocket and stack size from the game's item reader
+level code
+tags bulk, items
+batch on
+
+table item = 1..100
+
+do data.item {item}
+expect ok
+expect item == {item}
+expect stack_limit >= 0
+record item_{item}

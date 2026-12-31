@@ -23,6 +23,7 @@
 #include "../ipc.h"
 #include "../romfs_build.h"
 #include "../input_bind.h"
+#include "../lab.h"
 #include "../modloader_host.h"
 #include "../xbox_attack_layout.h"
 
@@ -1053,6 +1054,7 @@ const char *romfs_file_at(uint64_t off) { return romfs_file_base(off, NULL); }
 void romfs_file_read_hook(const char *path);
 
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
+void (*g_fs_lab)(uint64_t size);  // (runtime/lab_full.c; NULL without --lab, as in every tool that links this file)
 typedef struct { uint64_t size; int fd; } Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
 
 static void storage(Service *s, IpcReq *req, IpcResp *resp) {
@@ -1065,6 +1067,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (size > b->size) size = b->size;
         uint64_t t0 = plat_now_ns();
         ssize_t n = romfs_read((uint8_t *)(uintptr_t)b->addr, size, off);
+        if (g_fs_lab) g_fs_lab(size);  // (the full lab: how long that took)
         uint64_t t1 = plat_now_ns();
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
         {   // (debug) CEUS_LOG_READS=<file>: every read as "<RomFS path> <offset in the file> <size> <ms since the
@@ -1121,11 +1124,14 @@ static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
-static Service *open_romfs_storage(void) {
+void fs_romfs_open(void) {  // (also runtime/lab.c, where the game may not have asked for it yet)
     if (!g_base_open) {
         base_open();
         rom_index();
     }
+}
+static Service *open_romfs_storage(void) {
+    fs_romfs_open();
     Storage *st = calloc(1, sizeof *st);
     st->size = base_size();
     return service_new("IStorage(romfs)", storage, st);

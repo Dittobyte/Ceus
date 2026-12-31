@@ -9,6 +9,8 @@
 
 #include "platform.h"
 #include "rt.h"
+#include "lab.h"
+const LabHooks *g_fatal_lab;  // (NULL without --lab)
 
 static char g_line[512];   // the first fatal line (FATAL message / "signal 11 accessing 0x10")
 static uint64_t g_pc;      // a crash's host pc (0: a FATAL)
@@ -22,6 +24,7 @@ void rt_fatal_msg(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
+    if (g_fatal_lab) g_fatal_lab->fatal(b);  // (runtime/lab.h: ends only the call it is in)
     fprintf(stderr, "FATAL: %s", b);
     if (!g_line[0]) snprintf(g_line, sizeof g_line, "%s", b);
 }

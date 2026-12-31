@@ -1,0 +1,18 @@
+# Full-level table: warp through every main area, step ticks, and verify arrival without crash.
+name full/warp_areas
+description Warp across all main Hisui areas and verify each loads cleanly
+level full
+tags field, warp, areas, full
+batch off
+reset off
+
+table area = [jubilife_village, obsidian_fieldlands, crimson_mirelands, cobalt_coastlands, coronet_highlands, alabaster_icelands]
+
+do area.warp {area}
+expect ok
+do lab.step 30
+expect ok
+do state
+expect ok
+expect area == {area}
+record area_{area}

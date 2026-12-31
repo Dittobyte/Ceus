@@ -1,0 +1,16 @@
+# Full-level scenario: start one wild battle, execute moves until it ends, and return to field.
+name full/battle_roundtrip
+description Run one battle from start to finish and verify return to field
+level full
+tags battle, full
+batch off
+
+do battle.start 396 10
+expect ok
+wait-for state.phase battle 120 ticks
+do battle.move 0
+expect ok
+do battle.move 0
+expect ok
+wait-for state.phase field 600 ticks
+record battle_end

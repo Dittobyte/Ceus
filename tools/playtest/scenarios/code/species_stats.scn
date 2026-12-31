@@ -1,0 +1,23 @@
+# Bulk table: leveled stat calculation for representative species across levels & effort levels.
+# Checks invariants (positive stats within sane bounds) and records outputs for compare.py.
+name code/species_stats
+description Species stat calculation across levels and effort ranks via calc.stats
+level code
+tags bulk, stats, species
+batch on
+
+table species = [25, 133, 155, 396, 399, 403, 445, 448, 493, 501, 722, 899, 900, 901, 902, 903, 904, 905]
+table level = [1, 5, 25, 50, 75, 100]
+table effort = [0, 5, 10]
+
+do calc.stats {species} {level} {effort}
+expect ok
+expect species == {species}
+expect level == {level}
+expect hp >= 1
+expect attack >= 1
+expect defence >= 1
+expect sp_attack >= 1
+expect sp_defence >= 1
+expect speed >= 1
+record sp{species}_lv{level}_el{effort}

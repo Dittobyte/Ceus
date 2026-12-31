@@ -57,6 +57,8 @@ See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
 
 ## Testing and debugging
 
+For automated and headless testing without launching a visible window, see the playtest toolkit in [docs/testing/README.md](docs/testing/README.md), the live console and TCP bridge in [docs/testing/commands.md](docs/testing/commands.md), and the deterministic `--lab` modes in [docs/testing/lab.md](docs/testing/lab.md) (plus [docs/testing/smoothness.md](docs/testing/smoothness.md) and [docs/frame-rate.md](docs/frame-rate.md) for 60 FPS checks).
+
 - Test windows ignore keyboard and controller. Warn the user before starting one, and never kill or replace their
   running game.
 - `tools/ceus/perf-win.sh`: a scripted run on a scratch copy (never touches the player's save, settings or caches).

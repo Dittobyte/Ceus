@@ -1,0 +1,27 @@
+# Frozen-world check: read/modify player position, time, and weather, then verify lab.reset restores state.
+name frozen/field_state
+description Player position, time, weather, and lab.reset rollback on a frozen world
+level frozen
+tags world, frozen
+batch off
+
+do player.pos
+expect ok
+save-var start_x x
+save-var start_y y
+save-var start_z z
+
+do player.warp 150 25 350
+expect ok
+expect player.pos near 150 25 350 1.0
+
+do world.time 22.0
+expect ok
+expect night true
+
+do world.weather rain
+expect ok
+expect weather == rain
+
+reset
+expect player.pos near {start_x} {start_y} {start_z} 1.0

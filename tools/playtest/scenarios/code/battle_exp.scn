@@ -1,0 +1,16 @@
+# Bulk table: battle experience calculation across base yields, enemy levels, own levels, and fought flag.
+name code/battle_exp
+description Battle experience table via calc.exp
+level code
+tags bulk, battle, exp
+batch on
+
+table base = [50, 100, 180, 300]
+table enemy_lv = [5, 25, 50, 85]
+table own_lv = [5, 30, 70]
+table fought = [0, 1]
+
+do calc.exp {base} {enemy_lv} {own_lv} {fought}
+expect ok
+expect exp >= 1
+record b{base}_e{enemy_lv}_o{own_lv}_f{fought}

@@ -96,7 +96,13 @@ The names of the pages are in a row at the top, with the current one highlighted
 
 "Restore Defaults" (Y) puts every entry of the page back to its `default_value`.
 
-For testing, `CEUS_OPTIONS_LOG=1` writes pages, rows and changes to the log. `CEUS_OPTIONS_SCREEN=0` leaves the game's screen as it is, without any of our pages.
+For testing:
+
+- `CEUS_OPTIONS_LOG=1` writes pages, rows and changes to the log.
+- `CEUS_OPTIONS_SCREEN=0` leaves the game's screen as it is, without any of our pages.
+- `CEUS_OPTIONS_TABS=<y>` sets the vertical position of the tab name row (default `434`; `0` is the middle, `540` is the top).
+- `CEUS_SETTINGS=<path>` and `CEUS_MOD_SETTINGS=<path>` point Ceus at alternate `ceus.ini` and `mod-settings.ini` files so test runs never touch the player's settings.
+- `CEUS_VIDEO_PROFILE=light|medium|high|ultra` and `CEUS_INTEGRATED=0|1` override auto-detected hardware profiles for testing default video recommendations.
 
 ## Rules
 

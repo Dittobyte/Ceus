@@ -1,0 +1,16 @@
+# Full-level scenario: spawn a Pokémon in the field and catch it.
+name full/spawn_catch
+description Spawn a species in the field and execute catch flow
+level full
+tags field, catch, full
+batch off
+
+do poke.spawn 396 10
+expect ok
+save-var ent_idx index
+do lab.step 15
+expect ok
+do poke.catch {ent_idx}
+expect ok
+expect caught true
+record catch_result

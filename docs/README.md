@@ -19,6 +19,15 @@
 - [60 FPS mode](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
 - [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
 
+## Testing
+
+- [Bulk playtesting](testing/README.md) — running `tools/playtest/playtest.py` across `offline`, `code`, `frozen`, and `full` levels
+- [Writing scenarios](testing/scenarios.md) — plain-text, JSON, and Python playtest scenario formats
+- [Console commands](testing/commands.md) — live developer console and TCP bridge commands (`CEUS_DEV`, `CEUS_BRIDGE_PORT`)
+- [The lab](testing/lab.md) — headless deterministic modes (`--lab=code`, `--lab=frozen`, `--lab`)
+- [Smoothness analysis](testing/smoothness.md) — measuring 60 FPS frame motion and visual artifacts (`smoothness.py`)
+- [Playtest tools reference](testing/tools.md) — `offline.py`, `compare.py`, `coverage.py`, `bridge.py`, and `game.py`
+
 ## Older notes
 
 - [Arceus port notes (EN)](ARCEUS.md) — early Arceus port notes in English

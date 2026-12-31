@@ -1,0 +1,16 @@
+# Bulk table: wild capture chance checks across representative species, HP ratios, and balls.
+# Uses Ceus's real `calc.catch` command at level code; records outputs for compare.py.
+name code/catch_rates
+description Wild catch chance bounds across species, HP ratios, and ball IDs via calc.catch
+level code
+tags bulk, catch
+batch on
+
+table species = [25, 133, 396, 399, 403, 445, 493]
+table hp = [1, 50, 100]
+table ball = [28, 29, 30]
+
+do calc.catch {species} 30 {hp} 100 {ball}
+expect ok
+expect chance in 0..1
+record sp{species}_hp{hp}_b{ball}

@@ -1,0 +1,17 @@
+# Bulk table: base move damage calculation across power, level, attack, and defence inputs.
+# Uses Ceus's real `calc.damage` command at level code; records outputs for compare.py.
+name code/move_damage
+description Base damage table across move powers, levels, attack, and defence via calc.damage
+level code
+tags bulk, battle, damage
+batch on
+
+table power = [40, 60, 80, 100, 120]
+table level = [10, 50, 100]
+table attack = [50, 120, 220]
+table defence = [50, 120, 220]
+
+do calc.damage {power} {level} {attack} {defence}
+expect ok
+expect damage >= 1
+record p{power}_lv{level}_a{attack}_d{defence}

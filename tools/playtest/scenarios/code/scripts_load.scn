@@ -1,0 +1,14 @@
+# Bulk table: verify game scripts load and parse cleanly.
+name code/scripts_load
+description Check game scripts load without error
+level code
+tags bulk, scripts
+batch on
+
+table script_id = 1..874
+
+do script.check {script_id}
+expect ok
+expect loaded true
+expect bytes >= 1
+record script_{script_id}

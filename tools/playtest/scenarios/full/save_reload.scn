@@ -1,0 +1,17 @@
+# Full-level scenario: mutate state, save to the isolated save directory, mutate again, reload, and verify persistence.
+name full/save_reload
+description Save game state and reload it to verify round-trip persistence
+level full
+tags save, full
+batch off
+
+do player.warp 123 20 345
+expect ok
+do save.write
+expect ok
+do player.warp 10 20 10
+expect ok
+do save.reload
+expect ok
+expect player.pos near 123 20 345 1.0
+record reloaded_pos
