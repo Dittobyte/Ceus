@@ -116,7 +116,7 @@ cat > "$C/Info.plist" <<EOF
     <key>CFBundleExecutable</key><string>ceus</string>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
     <key>CFBundleName</key><string>Ceus</string>
-    <key>CFBundleDisplayName</key><string>Ceus</string>
+    <key>CFBundleDisplayName</key><string>Ceus Legends</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>

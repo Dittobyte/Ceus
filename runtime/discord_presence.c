@@ -150,8 +150,8 @@ static bool activity_send(conn_t c, long long started) {
              "\"details\":\"Pok\\u00e9mon Legends: Arceus\","
              "\"state\":\"%s\","
              "\"timestamps\":{\"start\":%lld},"
-             "\"assets\":{\"large_image\":\"" DISCORD_IMAGE "\",\"large_text\":\"Ceus %s\"},"
-             "\"buttons\":[{\"label\":\"Get Ceus\",\"url\":\"" PROJECT_URL "\"}]}}}",
+             "\"assets\":{\"large_image\":\"" DISCORD_IMAGE "\",\"large_text\":\"Ceus Legends %s\"},"
+             "\"buttons\":[{\"label\":\"Get Ceus Legends\",\"url\":\"" PROJECT_URL "\"}]}}}",
              ++nonce, self_pid(), "Playing at 30 fps", started, rt_version());
     return frame_send(c, OP_FRAME, json) && frame_drop(c);
 }

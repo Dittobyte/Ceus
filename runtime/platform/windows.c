@@ -564,7 +564,7 @@ static void require_cpu(void) {
     __builtin_cpu_init();
     if (__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt")) return;
     MessageBoxA(NULL, "Ceus needs a CPU with SSE4.2 (Intel Core i3/i5/i7 / 2008 or newer, AMD Bulldozer / 2011 or "
-                "newer).", "Ceus", MB_ICONERROR | MB_OK);
+                "newer).", "Ceus Legends", MB_ICONERROR | MB_OK);
     ExitProcess(1);
 }
 
@@ -735,7 +735,7 @@ static DWORD WINAPI sampler_main(void *arg) {
 }
 
 static DWORD WINAPI notice_thread(LPVOID text) {
-    MessageBoxA(NULL, text, "Ceus", MB_ICONWARNING | MB_OK);
+    MessageBoxA(NULL, text, "Ceus Legends", MB_ICONWARNING | MB_OK);
     free(text);
     return 0;
 }
