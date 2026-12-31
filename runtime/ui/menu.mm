@@ -35,6 +35,7 @@ extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode
 
 extern "C" {
 #include "../hle.h"
+#include "../modloader_host.h"
 #include "../settings.h"
 #include "../perfmon.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
@@ -708,34 +709,10 @@ static void tab_info(void) {
                   "Monitor de desempenho: F10.\nTela cheia: F11 ou Alt+Enter.\nCaptura de tela: F12."));
     opt_button(TR("Settings", "Configurações"),
                TR("They are in the game's own settings screen.", "Ficam na tela de configurações do próprio jogo."));
-    opt_section(TR("Active Mods & Translations", "Mods Ativos e Traduções"));
-    {
-        bool pt_active = false;
-        if (g_settings.mods_order[0]) {
-            const char *p = g_settings.mods_order;
-            while (*p) {
-                const char *bar = strchr(p, '|');
-                std::string n(p, bar ? (size_t)(bar - p) : strlen(p));
-                std::string low = n;
-                for (char &c : low) c = (char)tolower((unsigned char)c);
-                if (!settings_list_has(g_settings.mods_off, n.c_str()) &&
-                    (low.find("tradu") != std::string::npos || low.find("pt-br") != std::string::npos ||
-                     low.find("ptbr") != std::string::npos || low.find("portugu") != std::string::npos)) {
-                    pt_active = true;
-                    break;
-                }
-                if (!bar) break;
-                p = bar + 1;
-            }
-        }
-        if (pt_active) {
-            opt_button(TR("Portuguese Translation", "Tradução PT-BR"),
-                       TR("Active (RomFS LayeredFS).", "Ativa (RomFS LayeredFS)."));
-        } else {
-            opt_button(TR("Active Mods", "Mods Ativos"),
-                       TR("No translation mod active.", "Nenhum mod de tradução ativo no momento."));
-        }
-    }
+    opt_section(TR("Mods", "Mods"));
+    opt_button(modloader_active() ? TR("Mods are on", "Mods ativos") : TR("No mods", "Nenhum mod"),
+               TR("Turn them on or off in the Mods tab of the game's own settings screen.",
+                  "Ative ou desative na aba Mods da tela de configurações do próprio jogo."));
     opt_section(TR("Now", "Agora"));
     {
         float sx, sy;

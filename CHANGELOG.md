@@ -1,5 +1,29 @@
 # Changelog
 
+## [v0.30.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.30.0)
+
+- Play at 60 FPS: choose **Frame rate** under **Settings → Video** in the game or in Dittobyte Launcher, then restart Ceus. Game speed stays the same. 30 FPS remains the default.
+- Ceus settings now live in the game's own settings screen, in the tabs **Video**, **Graphics**, **Audio**, **Controls**, **Game**, **Cheats** and **Mods**.
+- The new Ceus Mod Loader lets mods that change the same game files work together.
+- Fixed garbled and flickering text in menus, names and dialogue.
+- Ceus is now shown as **Ceus Legends**, with a new logo and icon. Saves, settings and folders stay where they are.
+
+### 60 FPS
+
+The picture runs at 60 while the game world keeps its original speed, so timers, battles and catching work as before. Camera, characters, objects and effects are drawn smoothly in between. On a PC that cannot hold 60, Ceus changes to an even 30 for a few seconds and then tries again. On slower devices, set **Internal resolution** to **Dynamic**.
+
+### In-game settings
+
+Open the game's settings menu to change Ceus options while you play. Changes are saved by themselves. Resolution and aspect ratio apply when the menu closes. **F1** is now a small menu for key bindings, shortcuts and live information.
+
+### Ceus Mod Loader
+
+Mods can be folders with a `mod.toml`, `.pkmod` or `.zip` files, or the `romfs/` folders used so far. Turn mods on or off, allow code mods and change mod settings in the **Mods** tab. Your existing mod choices are taken over once. The loader has its own version, and Dittobyte Launcher keeps it up to date.
+
+### For modders
+
+`docs/settings-api.md` explains how a mod adds its own settings to the game's settings screen. `docs/mods/` explains file mods, changes files and code mods.
+
 ## [v0.29.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.29.1)
 
 - Fixed blank dialogue boxes and missing scene backgrounds on Linux and SteamOS devices with AMD graphics.
