@@ -4,7 +4,7 @@
 // available right now.", "Applies at the next start."): tools/test_settings_api.py checks every one in both languages.
 // "Restore Defaults" gives what a new player starts with: the values of the release's ceus-default.ini
 // (runtime/paths.c copies it for them), and .default_value for all of them only when that file isn't there.
-// Key and button bindings are not here (the F1 menu has them), nor 60 fps (off for everyone).
+// Key and button bindings are not here (the F1 menu has them).
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdlib.h>
@@ -104,6 +104,9 @@ static bool hdr_can(void *u) { return vk_hdr_state() > 0 || g_settings.hdr; }  /
 static bool hdr_on(void *u) { return g_settings.hdr; }
 LISTED(hdr_peak, hdr_peak, 400, 600, 800, 1000, 1500)
 LISTED(hdr_paper, hdr_paper, 100, 150, 200, 250, 300)
+#if defined(__x86_64__) || defined(_M_X64)
+LISTED(frame_rate, frame_rate, 30, 60)
+#endif
 #endif
 
 static void video(void) {
@@ -123,6 +126,13 @@ static void video(void) {
                           "A nitidez da imagem 3D: 1x é 1080p, % é da sua tela. Vale ao fechar o menu."),
         .default_value = 3);
 #ifndef __APPLE__
+#if defined(__x86_64__) || defined(_M_X64)
+    const char *fps[] = {"30", "60"};
+    ADD(.id = "ceus.frame_rate", .tab = "video", .label = TR("Frame rate", "Taxa de quadros"), CHOICES(fps), VIA(frame_rate),
+        .flags = CEUS_SETTING_RESTART, .default_value = 0,
+        .description = TR("60 is an early version: glitches are possible. It needs a faster PC.",
+                          "60 é uma versão inicial: pode ter falhas. Exige um PC mais rápido."));
+#endif
     const char *vs[] = {TR("Off (Mailbox)", "Desligado (Mailbox)"), TR("On (FIFO)", "Ligado (FIFO)"),
                         TR("Off (Immediate)", "Desligado (Imediato)")};
     ADD(.id = "ceus.vsync", .tab = "video", .label = "VSync", CHOICES(vs), VIA(vsync),

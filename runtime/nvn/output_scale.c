@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../frame_rate.h"
 #include "../hle.h"
 #include "../settings.h"
 #include "output_scale.h"
@@ -221,7 +222,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     static int log = -1;  // CEUS_LOG_DYNRES=1: every decision, not only the steps
     if (log < 0) log = getenv("CEUS_LOG_DYNRES") != NULL;
     // The same fixed budget from the first frame, without a game/render thread data race.
-    const int iv = g_game_is_la ? 1 : CEUS_VSYNCS_PER_FRAME;
+    const int iv = g_game_is_la ? 1 : frame_rate_vsyncs();
     double budget = DYN_BUDGET * iv;
     bool hold_up = false;  // (20 -> 30 fps this time: the factor was set to fit it already)
     if (gpu) {

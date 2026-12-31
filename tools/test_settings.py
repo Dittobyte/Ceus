@@ -80,6 +80,19 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
         count += 1
+    # frame_rate = 30|60 (default 30, any other value -> 30, saved back; legacy fps60/framegen never turn it on)
+    for lines, expected in [(['volume = 1'], '30'), (['frame_rate = 30'], '30'), (['frame_rate = 60'], '60'),
+                            (['frame_rate = 120'], '30'), (['frame_rate = 0'], '30'), (['frame_rate = 1'], '30'),
+                            (['frame_rate = 60fps'], '30'), (['frame_rate = auto'], '30'),
+                            (['fps60 = 1', 'fps60_lock = 1', 'framegen = 1'], '30')]:
+        ini = directory / 'test.ini'
+        ini.write_text('\n'.join(lines) + '\n')
+        subprocess.run([str(exe), 'frame-rate', expected], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True,
+                       capture_output=True)
+        saved = ini.read_text()
+        assert f'frame_rate = {expected}\n' in saved, (lines, saved)
+        assert 'fps60 = 0\nfps60_lock = 0\nframegen = 0\n' in saved, (lines, saved)
+        count += 1
     # settings_save: whole when several threads save at once, and a failed save leaves the old file and no leftovers
     ini = directory / 'test.ini'
     ini.write_text('volume = 2\nrando_seed = threads\n')

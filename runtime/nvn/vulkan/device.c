@@ -16,6 +16,7 @@
 #include "../rqueue.h"
 #include "vk.h"
 #include "record.h"
+#include "../../frame_rate.h"
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -1297,6 +1298,10 @@ static Frame cur_frame;
 bool vk_frame_begin(const float clear[4]) {
     cur_frame.ok = false;
     if (rq_stopping()) return false;  // quitting: no window image after the window closed (#40)
+    // Hidden window on a 30 Hz virtual display: Windows DWM throttles vkAcquireNextImageKHR to 30 Hz even in
+    // immediate mode. Skip the invisible swapchain blit so 60-mode tests run at 60 Hz (full GPU render & screenshots
+    // still run). CEUS_FORCE_PRESENT=1 overrides.
+    if (ENV("CEUS_HIDDEN") && !ENV("CEUS_WINDOW_SHOT") && !ENV("CEUS_FORCE_PRESENT") && frame_rate_is_60()) return false;
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (!w || !h) return false;  // minimised

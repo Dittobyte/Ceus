@@ -1,0 +1,28 @@
+# Ceus documentation
+
+## For players
+
+- [Ceus Legends guide](guide.md) — setup, requirements, features, controls, and FAQ
+- [Mods](mods/index.md) — installing, ordering, and enabling mods in the Mods tab
+
+## For modders
+
+- [Making a mod](mods/making-a-mod.md) — mod folder layout, `mod.toml`, mod settings, and mod-loader switches
+- [Changing the game's files](mods/changing-files.md) — editing game settings and text with `changes/` TOML files, whole-file overrides, and patches
+- [Code mods](mods/code-mods.md) — writing native code mods with function hooks, memory access, and events
+- [Settings for mods](settings-api.md) — adding tabs and controls to the in-game settings screen (`runtime/settings_api.h`)
+
+## For developers
+
+- [Building on Windows](BUILD-windows.md) — building, packaging, and running shader tests on Windows x86-64
+- [Building on Linux](linux.md) — dependencies, building, and packaging the Linux x86-64 AppImage
+- [60 FPS mode](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
+- [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
+
+## Older notes
+
+- [Arceus port notes (EN)](ARCEUS.md) — early Arceus port notes in English
+- [Arceus port notes (PT-BR)](ARCEUS.pt-BR.md) — early Arceus port notes in Portuguese
+- [LASRecomp README](LASRecomp-README.md) — upstream LASRecomp project README
+- [Xbox attack layout](XBOX-ATTACK-LAYOUT.md) — historical controller attack-layout notes
+- [Ceus–Violet sync](ceus-violet-sync.md) — historical cross-project sync notes

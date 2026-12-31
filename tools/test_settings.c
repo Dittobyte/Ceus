@@ -75,6 +75,13 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "frame-rate")) {  // frame_rate = 30|60 (default 30; legacy fps60 never turns it on)
+        settings_load();
+        int expected = argv[2][0] == '6' && argv[2][1] == '0' && !argv[2][2] ? 60 : 30;
+        assert(g_settings.frame_rate == expected);
+        settings_save();
+        return 0;
+    }
     assert(argc == 3);
     settings_load();
     assert(!g_settings.upscaler_auto);

@@ -90,6 +90,13 @@ gh run watch <run-id>
 
 ---
 
+## Regra: documente o que você cria
+
+Todo recurso, ferramenta, teste, opção `CEUS_`, configuração ou formato de arquivo novo ganha uma página em `docs/` e uma linha em `docs/README.md`
+na mesma alteração: para que serve, um exemplo que funciona, todas as opções, o resultado e os limites. Sem isso o trabalho não está pronto.
+
+---
+
 ## 6. Atalhos e Teclas no Jogo
 
 - **F1**: Abre um pequeno menu (remapear botões e teclas, atalhos, informações). As configurações ficam na tela de configurações do próprio jogo.

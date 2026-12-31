@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../frame_rate.h"
 #include "../game_addresses.h"
 #include "../rt.h"
 #include "pace.h"
@@ -200,10 +201,11 @@ void pace_frame(void) {
         slow_frame_present(now, plat_thread_cpu_ns());
         if (prev && now > prev) {
             const uint64_t period = now - prev;
-            stat_pace_over += period > CEUS_FRAME_NS + 1000000ull;
+            const uint64_t target = frame_rate_period_ns();
+            stat_pace_over += period > target + 1000000ull;
             static int log = -1;
             if (log < 0) log = getenv("CEUS_LOG_PACE") != NULL;
-            if (log) LOG("[pace] period %.2f ms (target 33.33 ms)\n", period / 1e6);
+            if (log) LOG("[pace] period %.2f ms (target %.2f ms)\n", period / 1e6, target / 1e6);
         }
         prev = now;
         return;

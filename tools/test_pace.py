@@ -11,7 +11,8 @@ verbose = '-v' in sys.argv
 with tempfile.TemporaryDirectory() as directory:
     ceus = Path(directory) / ('ceus-pace-test.exe' if os.name == 'nt' else 'ceus-pace-test')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
-                   ['-std=gnu11', '-O1', '-Iruntime', 'runtime/hle/framepace.c', 'tools/test_ceus_pace.c',
+                   ['-std=gnu11', '-O1', '-DFRAME_RATE_TEST', '-Iruntime', 'runtime/frame_rate.c',
+                    'runtime/hle/framepace.c', 'tools/test_ceus_pace.c', '-lm',
                     '-o', str(ceus)], cwd=ROOT, check=True)
     for interval in ('0', '1', '2', '-1', '999'):
         env = {k: v for k, v in os.environ.items() if not k.startswith('CEUS_')}

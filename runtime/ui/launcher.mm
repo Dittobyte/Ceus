@@ -26,7 +26,7 @@ extern "C" {
 }
 
 #ifndef CEUS_VERSION
-#define CEUS_VERSION "v0.29.1"
+#define CEUS_VERSION "v0.30.0"
 #endif
 extern "C" const char *rt_version(void) { return CEUS_VERSION; }
 extern "C" const char *ceus_version(void) { return CEUS_VERSION; }
