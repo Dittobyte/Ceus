@@ -48,7 +48,7 @@ GENFLAGS := $(GENOPT) -fno-strict-aliasing -Wno-return-type -Wno-unused-label -f
 # true. No comment after the value: make keeps the spaces before it)
 GEN_SRC  := $(strip $(wildcard $(GEN)/main/*.c) $(wildcard $(GEN)/sdk/*.c) $(wildcard $(GEN)/subsdk*/*.c))
 GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/obj/tools/gamelib_entry.o
-RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
+RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/remaster/*.c) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) runtime/platform/$(PLATFORM).c
 RT_HDRS  := modloader/src/cm_api.h modloader/core/include/modtopia/modtopia_host.h $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) \
             $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) $(wildcard runtime/ui/*.h)
@@ -181,6 +181,31 @@ $(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DGAMELIB_BASE_ID
 $(B)/rt/%.o: runtime/%.c $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) -c $< -o $@
+
+# Embedded remaster settings and shader sources. All desktop packages use this runtime.
+REMASTER_SHADERS := $(wildcard runtime/remaster/shaders/*.glsl)
+$(B)/inc/remaster_shaders.inc: runtime/remaster/shaders $(REMASTER_SHADERS) tools/file_to_c_string.py
+	$(PYTHON) tools/file_to_c_string.py fsr2 $@ $(REMASTER_SHADERS)
+$(B)/inc/remaster_areas.inc: runtime/remaster/areas.ini tools/file_to_c_string.py
+	$(PYTHON) tools/file_to_c_string.py variants $< $@
+$(B)/inc/remaster_grass.inc: runtime/remaster/grass.ini tools/file_to_c_string.py
+	$(PYTHON) tools/file_to_c_string.py variants $< $@
+$(B)/rt/remaster/remaster_shaders.o: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc/remaster_shaders.inc
+$(B)/rt/remaster/remaster_shaders.o: RTFLAGS += -I$(B)/inc
+$(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/main.o $(B)/rt/nvn/vulkan/exec.o $(B)/rt/nvn/vulkan/shaders.o: runtime/remaster/remaster.h runtime/remaster/remaster_grass.h
+$(B)/rt/nvn/vulkan/exec.o: runtime/remaster/grass_tuft.h
+
+# Packaging scripts check for missing assets even on an incremental build.
+.PHONY: remaster-check
+remaster-check: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc/remaster_shaders.inc
+	@grep -Fq '[default]' $(B)/inc/remaster_grass.inc
+	@grep -Fq '[default]' $(B)/inc/remaster_areas.inc
+	@grep -Fq '"common.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"water.frag.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"grass_common.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"grass.vert.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"grass.frag.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"ground.frag.glsl"' $(B)/inc/remaster_shaders.inc
 
 # SMAA (third_party/smaa, MIT): the reference shader as a C string for runtime/nvn/smaa_data.c (both backends build
 # their passes from it); the non-ASCII bytes in its comments become '?', and its CRLF line ends plain LF (a CR left in

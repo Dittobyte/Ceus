@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
@@ -65,6 +66,10 @@ Settings g_settings = {
     .vsync = 0,          // 0: Mailbox, 1: FIFO, 2: Immediate
     .framegen = false,
     .frame_rate = 30,
+    .remaster = false,
+    .remaster_water = true,
+    .remaster_grass = true,
+    .painted_grass = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 100, .ground = true},
     .hud_decoupling = true,
     .tex_hd = true,
     .screen_filter = 4,       // Hisui Vibrant (Recommended)
@@ -268,6 +273,17 @@ bool settings_video_matches_recommended(void) {
     return r->known && g_settings.res_mode == r->res_mode && g_settings.aniso16 == r->aniso16;
 }
 
+// Use the same bounds and steps as the Graphics sliders.
+static double grass_value(const char *text, double fallback, double lo, double hi, double step) {
+    char *end;
+    double x = strtod(text, &end);
+    if (end == text || !isfinite(x)) return fallback;
+    while (isspace((unsigned char)*end)) end++;
+    if (*end) return fallback;
+    x = fmax(lo, fmin(hi, x));
+    return lo + step * round((x - lo) / step);
+}
+
 // path's values over those in s. false: no such file
 static bool read_settings(const char *path, Settings *s) {
     FILE *f = fopen(path, "r");
@@ -324,6 +340,15 @@ static bool read_settings(const char *path, Settings *s) {
                                                !strcmp(val, "off") || (shader && !strcmp(val, "0")) ? GPU_OFF : GPU_AUTO;
                 }
         }
+        else if (!strcmp(key, "remaster")) s->remaster = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_water")) s->remaster_water = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_grass")) s->remaster_grass = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_grass_wind")) s->painted_grass.wind = grass_value(val, s->painted_grass.wind, 0, 2, .05);
+        else if (!strcmp(key, "remaster_grass_gust")) s->painted_grass.gust = grass_value(val, s->painted_grass.gust, 300, 2000, 50);
+        else if (!strcmp(key, "remaster_grass_speed")) s->painted_grass.speed = grass_value(val, s->painted_grass.speed, 0, 300, 2);
+        else if (!strcmp(key, "remaster_grass_distance")) s->painted_grass.distance = grass_value(val, s->painted_grass.distance, 8, 36, 1);
+        else if (!strcmp(key, "remaster_grass_height")) s->painted_grass.height = grass_value(val, s->painted_grass.height, 50, 200, 5);
+        else if (!strcmp(key, "remaster_grass_ground")) s->painted_grass.ground = grass_value(val, s->painted_grass.ground, 0, 1, 1) != 0;
         else if (!strcmp(key, "aniso16")) s->aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "operation_mode")) s->opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
         else if (!strcmp(key, "dynamic_res")) s->game_drs = !strcmp(val, "game");
@@ -447,12 +472,37 @@ static bool read_settings(const char *path, Settings *s) {
 
 static Settings g_builtin;  // g_settings before the file
 
+// Render and shader compilation threads must see the two switches together.
+static _Atomic bool water_enabled;
+static _Atomic bool grass_enabled;
+static pthread_mutex_t grass_lock = PTHREAD_MUTEX_INITIALIZER;
+static GrassSettings grass_snapshot;
+
+GrassSettings settings_grass(void) {
+    pthread_mutex_lock(&grass_lock);
+    GrassSettings snapshot = grass_snapshot;
+    pthread_mutex_unlock(&grass_lock);
+    return snapshot;
+}
+
+void settings_remaster_publish(void) {
+    water_enabled = g_settings.remaster && g_settings.remaster_water;
+    pthread_mutex_lock(&grass_lock);
+    grass_snapshot = g_settings.painted_grass;
+    pthread_mutex_unlock(&grass_lock);
+    grass_enabled = g_settings.remaster && g_settings.remaster_grass;
+}
+
+bool settings_remaster_water(void) { return water_enabled; }
+bool settings_remaster_grass(void) { return grass_enabled; }
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
     loaded = true;
     g_builtin = g_settings;
     if (read_settings(SETTINGS_FILE, &g_settings)) LOG("[settings] loaded %s\n", SETTINGS_FILE);
+    settings_remaster_publish();
 }
 
 bool settings_defaults(const char *path, Settings *out) {
@@ -530,6 +580,15 @@ static void write_settings(FILE *f) {
     fprintf(f, "fps60 = 0\nfps60_lock = 0\nframegen = 0\n");
     fprintf(f, "frame_rate = %d\n", g_settings.frame_rate == 60 ? 60 : 30);
     fprintf(f, "hud_decoupling = %d\n", g_settings.hud_decoupling);
+    fprintf(f, "remaster = %d\n", g_settings.remaster);
+    fprintf(f, "remaster_water = %d\n", g_settings.remaster_water);
+    fprintf(f, "remaster_grass = %d\n", g_settings.remaster_grass);
+    fprintf(f, "remaster_grass_wind = %g\n", g_settings.painted_grass.wind);
+    fprintf(f, "remaster_grass_gust = %d\n", g_settings.painted_grass.gust);
+    fprintf(f, "remaster_grass_speed = %d\n", g_settings.painted_grass.speed);
+    fprintf(f, "remaster_grass_distance = %d\n", g_settings.painted_grass.distance);
+    fprintf(f, "remaster_grass_height = %d\n", g_settings.painted_grass.height);
+    fprintf(f, "remaster_grass_ground = %d\n", g_settings.painted_grass.ground);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);

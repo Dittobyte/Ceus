@@ -1,0 +1,51 @@
+#pragma once
+
+#include "remaster.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define REMASTER_GRASS_BINDING 24  // set 0 in the vertex shader, 1 in the fragment shader
+#define REMASTER_LEAF_BINDING 25   // set 1, ground only
+#define REMASTER_GRASS_BODIES 16
+
+// std140, kept in sync with shaders/grass_common.glsl.
+typedef struct {
+    float time[4];                           // seconds, frame step, area, valid
+    float eye[4];                            // camera in metres, fade start
+    float wind[4];                           // heading degrees, strength, speed cm/s, gust size cm
+    float shape[4];                          // low cut cm, press cm, fade end metres, width scale
+    float shade[4], sunny[4], blade_shade[4];  // w: short scale, original ground, wind phase in radians
+    float tall_shade[4], tall_sunny[4], tall_blade[4];  // tall_shade.w is the height scale
+    float body[REMASTER_GRASS_BODIES][4];    // feet xyz, radius (zero if unused)
+    float trail[REMASTER_GRASS_BODIES][4];   // previous feet xyz, pressure
+    float debug[4];                          // mode, layer mask, quality, unscaled plant height
+} RemasterGrass;
+
+extern const char remaster_grass_ini[];
+void remaster_grass_observe(uint64_t id, const float xyz[3]);
+void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t player_id, uint64_t ride_id, bool inter, bool mixed);
+void remaster_grass_boot(void);
+void remaster_grass_scene_fill(RemasterGrass *g);
+void remaster_grass_config_fill(RemasterGrass *g, int area);
+bool remaster_grass_frame(RemasterGrass *g);
+void *remaster_grass_leaf(size_t bytes);
+
+typedef struct {
+    uint64_t vs, fs;
+    int variant, kind, tufts;
+    const char *colour;
+} RemasterPlant;
+
+const RemasterPlant *remaster_plant(uint64_t vs, uint64_t fs);
+typedef struct {
+    uint64_t full, base;
+    int kind, tufts;
+    float height;
+} RemasterSpecies;
+const RemasterSpecies *remaster_species(uint64_t hash);
+char *remaster_grass_marker(const RemasterPlant *plant, int mode, const char *original);
+uint64_t remaster_grass_revision(void);
+char *remaster_grass_source(const RemasterPlant *plant, bool vertex, const char *original,
+                            bool flip_x, bool flip_y, bool depth_minus_one, bool leaf);

@@ -6,6 +6,8 @@
 #include <sys/stat.h>
 
 #include "shaders.h"
+#include "../../remaster/remaster.h"
+#include "../../remaster/remaster_grass.h"
 #include "../screen_filter.h"
 
 void vk_shaders_init(void) {  // (compilers are per thread: check shaderc works at all)
@@ -132,7 +134,10 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     shaderc_compile_options_release(o);
     if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success) {
         static int nlog;
-        if (nlog++ < 20) LOG("[shader] %s: GLSL compile failed:\n%s\n%s\n", name, shaderc_result_get_error_message(r), src);
+        if (!strcmp(name, "remaster")) {
+            const char *error = shaderc_result_get_error_message(r);
+            LOG("[remaster] using original: %.*s\n", (int)strcspn(error, "\r\n"), error);
+        } else if (nlog++ < 20) LOG("[shader] %s: GLSL compile failed:\n%s\n%s\n", name, shaderc_result_get_error_message(r), src);
     } else {
         size_t n = shaderc_result_get_length(r);
         out = malloc(n);
@@ -162,32 +167,108 @@ VkShaderModule vk_compile_glsl(const char *src, int stage, const char *name) {
 
 // ================================================================== reflection
 // Just enough SPIR-V parsing to list the descriptor bindings a module declares (set, binding, type).
-enum { OP_TYPE_IMAGE = 25, OP_TYPE_SAMPLER = 26, OP_TYPE_SAMPLED_IMAGE = 27, OP_TYPE_ARRAY = 28, OP_TYPE_RUNTIME_ARRAY = 29,
-       OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32, OP_VARIABLE = 59, OP_DECORATE = 71 };
-enum { DEC_BLOCK = 2, DEC_BUFFER_BLOCK = 3, DEC_BINDING = 33, DEC_SET = 34 };
-enum { SC_UNIFORM_CONSTANT = 0, SC_UNIFORM = 2, SC_STORAGE_BUFFER = 12 };
+enum { OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22, OP_TYPE_VECTOR = 23, OP_TYPE_IMAGE = 25, OP_TYPE_SAMPLER = 26, OP_TYPE_SAMPLED_IMAGE = 27, OP_TYPE_ARRAY = 28, OP_TYPE_RUNTIME_ARRAY = 29,
+       OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32, OP_CONSTANT = 43, OP_VARIABLE = 59, OP_DECORATE = 71, OP_MEMBER_DECORATE = 72 };
+enum { DEC_BLOCK = 2, DEC_BUFFER_BLOCK = 3, DEC_LOCATION = 30, DEC_BINDING = 33, DEC_SET = 34, DEC_OFFSET = 35 };
+enum { SC_UNIFORM_CONSTANT = 0, SC_INPUT = 1, SC_UNIFORM = 2, SC_OUTPUT = 3, SC_PUSH_CONSTANT = 9, SC_STORAGE_BUFFER = 12 };
 
-int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
-    if (n < 5 || spv[0] != 0x07230203) return 0;
+// A combined sampler must also agree with the image view chosen by texture_info.
+// Pack the SPIR-V image dimension, depth comparison, array and multisample flags.
+static uint32_t sampler_kind(const ShaderTexture *t) {
+    static const uint8_t shapes[] = {0, 1, 2, 3, 1 + 16, 3 + 16, 16, 5, 1 + 32};
+    if (t->type >= sizeof shapes) return UINT32_MAX;
+    return shapes[t->type] | (t->shadow ? 8 : 0) | (t->sint ? 64 : t->stencil ? 128 : 0);
+}
+
+// A stale developer include must not read beyond the uploaded frame.
+static bool frame_layout(const uint32_t *spv, size_t n, uint32_t type, const uint32_t *rows, bool grass) {
+    static const uint16_t water_offsets[] = {
+#define FIELD(x) offsetof(RemasterFrame, x)
+        FIELD(time), FIELD(eye), FIELD(sun_dir), FIELD(sun), FIELD(ambient), FIELD(body), FIELD(ring),
+        FIELD(shallow), FIELD(deep), FIELD(foam), FIELD(look), FIELD(look2)
+#undef FIELD
+    };
+    static const uint16_t grass_offsets[] = {
+#define FIELD(x) offsetof(RemasterGrass, x)
+        FIELD(time), FIELD(eye), FIELD(wind), FIELD(shape), FIELD(shade), FIELD(sunny), FIELD(blade_shade),
+        FIELD(tall_shade), FIELD(tall_sunny), FIELD(tall_blade), FIELD(body), FIELD(trail), FIELD(debug)
+#undef FIELD
+    };
+    const uint16_t *offsets = grass ? grass_offsets : water_offsets;
+    unsigned fields = (grass ? sizeof grass_offsets : sizeof water_offsets) / sizeof *offsets;
+    size_t bytes = grass ? sizeof(RemasterGrass) : sizeof(RemasterFrame);
+    unsigned matched = 0;
+    for (size_t i = 5; i < n;) {
+        const uint32_t *w = spv + i;
+        uint32_t wc = w[0] >> 16, op = w[0] & 0xffff;
+        if (!wc || wc > n - i) return false;
+        if (op == OP_MEMBER_DECORATE && wc == 5 && w[1] == type && w[3] == DEC_OFFSET) {
+            if (w[2] >= fields || w[4] != offsets[w[2]]) return false;
+            matched++;
+        }
+        if (op == OP_TYPE_STRUCT && wc >= 2 && w[1] == type) {
+            if (matched != fields || wc != fields + 2) return false;
+            for (unsigned k = 0; k < fields; k++) {
+                uint32_t id = w[2 + k];
+                size_t end = k + 1 < fields ? offsets[k + 1] : bytes;
+                if (id >= spv[3] || rows[id] != (end - offsets[k]) / 16) return false;
+            }
+            return true;
+        }
+        i += wc;
+    }
+    return false;
+}
+
+static int reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max, const ShaderInfo *fs, const ShaderKey *key,
+                   VkRemasterInterface *io) {
+    if (n < 5 || spv[0] != 0x07230203) return fs ? -1 : 0;
     uint32_t bound = spv[3];
+    bool bad = false, vertex = fs && fs->stage == STAGE_VERTEX;
+    bool position = false;
+    uint32_t outputs = 0;
     int32_t *binding = malloc(bound * sizeof *binding), *set = malloc(bound * sizeof *set);
     uint8_t *flags = calloc(bound, 1);    // 1 Block, 2 BufferBlock
     uint32_t *op = calloc(bound, sizeof *op), *ref = calloc(bound, sizeof *ref), *sc = calloc(bound, sizeof *sc);
+    // On replacement shaders, set doubles as the location on stage I/O and
+    // sc holds the row count on frame types. Those IDs have no descriptor set or storage class.
     for (uint32_t i = 0; i < bound; i++) binding[i] = set[i] = -1;
     for (size_t i = 5; i < n;) {
         uint32_t wc = spv[i] >> 16, o = spv[i] & 0xFFFF;
-        if (!wc) break;
+        if (!wc || wc > n - i) { bad = true; break; }
         const uint32_t *w = spv + i;
         if (o == OP_DECORATE && wc >= 3 && w[1] < bound) {
             if (w[2] == DEC_BINDING && wc >= 4) binding[w[1]] = (int32_t)w[3];
             else if (w[2] == DEC_SET && wc >= 4) set[w[1]] = (int32_t)w[3];
+            else if (fs && w[2] == DEC_LOCATION && wc >= 4) set[w[1]] = (int32_t)w[3]; // Location on stage inputs/outputs
+            else if (fs && w[2] == 14) flags[w[1]] |= 8;  // Flat
+            else if (fs && w[2] == 13) flags[w[1]] |= 16; // NoPerspective
+            else if (fs && (w[2] == 31 || w[2] == 32)) bad = true; // component packing or dual source
             else if (w[2] == DEC_BLOCK) flags[w[1]] |= 1;
             else if (w[2] == DEC_BUFFER_BLOCK) flags[w[1]] |= 2;
+        } else if (vertex && o == OP_MEMBER_DECORATE && wc == 5 && w[3] == 11 && w[4] == 0) {
+            position = true;  // gl_PerVertex contains BuiltIn Position
+        } else if (fs && o == OP_TYPE_FLOAT && wc == 3 && w[1] < bound && w[2] == 32) {
+            op[w[1]] = OP_TYPE_FLOAT;
+        } else if (fs && o == OP_CONSTANT && wc == 4 && w[2] < bound) {
+            sc[w[2]] = w[3];
+        } else if (fs && o == OP_TYPE_INT && wc == 4 && w[1] < bound) { // OpTypeInt
+            if (w[2] == 32) op[w[1]] = OP_TYPE_INT;
+            flags[w[1]] = w[3] ? 64 : 128;
+        } else if (fs && o == OP_TYPE_VECTOR && wc == 4 && w[1] < bound && w[2] < bound) { // OpTypeVector
+            flags[w[1]] = flags[w[2]];
+            op[w[1]] = OP_TYPE_VECTOR;
+            if (op[w[2]] == OP_TYPE_FLOAT || op[w[2]] == OP_TYPE_INT) ref[w[1]] = w[3];
+            if (w[3] == 4 && op[w[2]] == OP_TYPE_FLOAT) sc[w[1]] = 1; // std140 vec4 rows
         } else if ((o == OP_TYPE_IMAGE || o == OP_TYPE_SAMPLER || o == OP_TYPE_SAMPLED_IMAGE || o == OP_TYPE_STRUCT) && wc >= 2 && w[1] < bound) {
             op[w[1]] = o;
+            if (fs && o == OP_TYPE_IMAGE && wc >= 9 && w[2] < bound)
+                flags[w[1]] = flags[w[2]] | w[3] | (w[4] << 3) | (w[5] << 4) | (w[6] << 5);
+            if (fs && o == OP_TYPE_SAMPLED_IMAGE && wc >= 3 && w[2] < bound) flags[w[1]] = flags[w[2]];
         } else if ((o == OP_TYPE_ARRAY || o == OP_TYPE_RUNTIME_ARRAY) && wc >= 3 && w[1] < bound) {
             op[w[1]] = o;
             ref[w[1]] = w[2];
+            if (fs && wc == 4 && w[2] < bound && w[3] < bound && sc[w[2]] == 1) sc[w[1]] = sc[w[3]];
         } else if (o == OP_TYPE_POINTER && wc >= 4 && w[1] < bound) {
             op[w[1]] = o;
             sc[w[1]] = w[2];
@@ -201,8 +282,40 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
     }
     int cnt = 0;
     for (uint32_t id = 0; id < bound && cnt < max; id++) {
-        if (op[id] != OP_VARIABLE || binding[id] < 0) continue;
+        if (op[id] != OP_VARIABLE) continue;
         uint32_t t = ref[ref[id]];  // pointee
+        if (fs) {
+            if (t >= bound || sc[id] == SC_PUSH_CONSTANT) { bad = true; break; } // no new push constants
+            if (set[id] >= 0 && (sc[id] == SC_INPUT || sc[id] == SC_OUTPUT) &&
+                (vertex || (io->mesh && sc[id] == SC_INPUT))) {
+                // Tufts use only built-in vertex inputs. Support float vectors
+                // at explicit locations, with matching interpolation.
+                uint32_t loc = set[id];
+                if (loc >= 32 || ref[t] < 2 || ref[t] > 4 || op[t] != OP_TYPE_VECTOR || flags[t] ||
+                    (vertex && sc[id] == SC_INPUT)) bad = true;
+                else if (vertex) io->varying[loc] = ref[t] | flags[id];
+                else if (io->varying[loc] != (ref[t] | flags[id])) bad = true;
+            } else if (set[id] >= 0 && sc[id] == SC_INPUT) { // translated vertex shader outputs vec4
+                uint32_t loc = set[id];
+                if (loc >= 32 || !(key->vs_out_mask & (1u << loc)) || flags[t] || op[t] != OP_TYPE_VECTOR || ref[t] != 4) bad = true;
+            }
+            if (!vertex && set[id] >= 0 && sc[id] == SC_OUTPUT) {
+                uint32_t loc = set[id];
+                if (loc >= 8 || !(fs->out_mask & (15u << (4 * loc))) || flags[t] != key->rt_kind[loc] * 64 ||
+                    op[t] != OP_TYPE_VECTOR || ref[t] != 4) bad = true;
+                else outputs |= 15u << (4 * loc);
+            }
+            if (binding[id] == REMASTER_BINDING && !frame_layout(spv, n, t, sc, io->grass)) bad = true;
+            if (binding[id] >= 0 && (op[t] == OP_TYPE_ARRAY || op[t] == OP_TYPE_RUNTIME_ARRAY)) bad = true;
+            if (op[t] == OP_TYPE_SAMPLED_IMAGE && binding[id] == REMASTER_LEAF_BINDING && io->leaf && !vertex) {
+                if (flags[t] != 1) bad = true;  // float sampler2D
+            } else if (op[t] == OP_TYPE_SAMPLED_IMAGE) {
+                if (binding[id] < 32) { bad = true; break; }
+                int i = binding[id] - 32;
+                if (i >= fs->ntex || flags[t] != sampler_kind(&fs->tex[i])) bad = true;
+            }
+        }
+        if (binding[id] < 0) continue;
         while (t < bound && (op[t] == OP_TYPE_ARRAY || op[t] == OP_TYPE_RUNTIME_ARRAY)) t = ref[t];
         VkDescriptorType dt;
         if (t >= bound) continue;
@@ -215,17 +328,28 @@ int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
         out[cnt++] = (VkBindingInfo){(uint32_t)(set[id] < 0 ? 0 : set[id]), (uint32_t)binding[id], dt};
     }
     free(binding); free(set); free(flags); free(op); free(ref); free(sc);
-    return cnt;
+    return fs && (bad || (vertex ? !position : (fs->out_mask & ~outputs) != 0)) ? -1 : cnt;
 }
 
-VkDescriptorSetLayout vk_set_layout(const VkBindingInfo *b, int n, uint32_t set, VkShaderStageFlags stages) {
+int vk_reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max) {
+    return reflect(spv, n, out, max, NULL, NULL, NULL);
+}
+
+int vk_reflect_replacement(const uint32_t *spv, size_t n, VkBindingInfo *out, int max,
+                           const ShaderInfo *stage, const ShaderKey *key, VkRemasterInterface *io) {
+    return reflect(spv, n, out, max, stage, key, io);
+}
+
+VkDescriptorSetLayout vk_set_layout_ex(const VkBindingInfo *b, int n, uint32_t set, VkShaderStageFlags stages, bool optional) {
     VkDescriptorSetLayoutBinding lb[96];
     uint32_t k = 0;
     for (int i = 0; i < n && k < 96; i++)
         if (b[i].set == set) lb[k++] = (VkDescriptorSetLayoutBinding){b[i].binding, b[i].type, 1, stages, NULL};
     VkDescriptorSetLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = k, .pBindings = lb};
     VkDescriptorSetLayout l;
-    VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &ci, NULL, &l));
+    VkResult result = vkCreateDescriptorSetLayout(g_vk.dev, &ci, NULL, &l);
+    if (result != VK_SUCCESS && optional) return VK_NULL_HANDLE;
+    VK_CHECK(result);
     return l;
 }
 

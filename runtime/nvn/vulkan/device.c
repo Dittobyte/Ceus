@@ -2385,6 +2385,8 @@ void backend_quit(void) {
     if (!g_vk.dev) return;
     if (trace) LOG("[vk] quit: waiting for the GPU\n");
     vkDeviceWaitIdle(g_vk.dev);
+    extern void vk_grass_shutdown(void);
+    vk_grass_shutdown();
     if (trace) LOG("[vk] quit: saving the pipeline cache\n");
     vk_pipeline_cache_save();
 }

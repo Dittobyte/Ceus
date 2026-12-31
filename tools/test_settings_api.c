@@ -384,10 +384,13 @@ static void test_rows(bool list) {
                 assert(ceus_settings_set(i.id, x) >= 0 && ceus_settings_info(i.id, &j));
                 if (fabs(j.value - x) > 1e-5 || !j.value_text[0]) { fprintf(stderr, "%s: set %g, got %g\n", i.id, x, j.value); abort(); }
             }
-            ceus_settings_set(i.id, i.min), assert(i.type != CEUS_SETTING_SLIDER || ceus_settings_step(i.id, 1, false) == 0);
+            ceus_settings_set(i.id, i.min);
+            if (i.type == CEUS_SETTING_SLIDER)
+                assert(ceus_settings_step(i.id, 1, false) == (i.enabled ? 0 : CEUS_SETTINGS_ERR_DISABLED));
             ceus_settings_set(i.id, i.default_value);
         }
     }
+    assert(total == 73);
     printf("%d entries\n", total);
     if (list) return;
     // every text fits, also with what is added to it when the entry can't be used
@@ -397,8 +400,25 @@ static void test_rows(bool list) {
     g_settings.rumble = false, g_settings.mouse_camera = MOUSE_CAM_OFF;
     g_greyed = 0;
     texts_fit(true);
-    assert(g_greyed == 6 + MOUSEB_COUNT + 2);  // (all that have a condition; and two cheats)
+    assert(g_greyed == 14 + MOUSEB_COUNT + 2);  // (all that have a condition; and two cheats)
     g_settings = was;
+    assert(!info("ceus.remaster_grass").enabled && !settings_remaster_grass());
+    assert(ceus_settings_step("ceus.remaster_grass", -1, false) == CEUS_SETTINGS_ERR_DISABLED);
+    assert(!info("ceus.remaster_water").enabled && !settings_remaster_water());
+    assert(ceus_settings_step("ceus.remaster_water", -1, false) == CEUS_SETTINGS_ERR_DISABLED);
+    assert(ceus_settings_set("ceus.remaster", 1) == 0 && info("ceus.remaster_water").enabled && settings_remaster_water());
+    assert(ceus_settings_set("ceus.remaster_water", 0) == 0 && !settings_remaster_water());
+    assert(info("ceus.remaster_grass").enabled && settings_remaster_grass());
+    assert(!strcmp(info("ceus.remaster_grass_wind").value_text, "0.3x"));
+    assert(ceus_settings_step("ceus.remaster_grass_height", 1, false) == 0 && settings_grass().height == 105);
+    ceus_settings_set("ceus.remaster_grass_height", 100);
+    ceus_settings_set("ceus.remaster_water", 1);
+    assert(ceus_settings_set("ceus.remaster_grass", 0) == 0 && !settings_remaster_grass());
+    assert(!info("ceus.remaster_grass_height").enabled);
+    assert(settings_remaster_water());
+    ceus_settings_set("ceus.remaster_grass", 1);
+    ceus_settings_set("ceus.remaster", 0);
+    assert(!settings_remaster_water() && !settings_remaster_grass());
     // side effects and conditions
     ceus_settings_flush();
     UNTIL(g_prompts_made && g_draw_applied && g_cheats_saved);

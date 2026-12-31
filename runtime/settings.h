@@ -42,6 +42,12 @@ extern const char *const g_language_codes[N_LANGUAGES];  // what the game is tol
 extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto", "Japanese", ..., "Spanish")
 
 typedef struct {
+    double wind;
+    int gust, speed, distance, height;
+    bool ground;
+} GrassSettings;
+
+typedef struct {
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
     bool fullscreen;
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
@@ -61,6 +67,8 @@ typedef struct {
     bool framegen;  // Reserved for the renderer. Always off while Ceus is capped at 30 fps.
     int frame_rate;  // 30 or 60 (default 30; applies on next start, runtime/frame_rate.c)
     bool hud_decoupling; // HUD Decoupling: isolate 3D scene from 2D interface via hdr_snapshot for clean interpolation
+    bool remaster, remaster_water, remaster_grass;
+    GrassSettings painted_grass;
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
     int hdr_peak;        // HDR: the brightest highlights, nits
@@ -174,6 +182,10 @@ bool settings_list_has(const char *list, const char *name);
 extern Settings g_settings;
 
 void settings_load(void);
+void settings_remaster_publish(void);
+bool settings_remaster_water(void);
+bool settings_remaster_grass(void);
+GrassSettings settings_grass(void);
 void settings_save(void);
 // What a new player starts with, which "Restore Defaults" gives: the built-in values, and over them those of the
 // settings file the release brings (path, or NULL). false: there is no such file, so only the built-in ones

@@ -28,6 +28,9 @@
 #include "../screen_filter.h"
 #include "../shader_prep.h"
 #include "../../settings.h"
+#include "../../remaster/remaster.h"
+#include "../../remaster/remaster_grass.h"
+#include "../../remaster/grass_tuft.h"
 
 // CEUS_SKIP_WHY=1: skipped draws / dispatches per source line, with the stats
 static uint32_t skip_why[4096];
@@ -2095,7 +2098,12 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
 
 // ================================================================== programs
 #define MAX_BIND 96
-typedef struct {
+typedef struct Prog {
+    struct RemasterProgram *alternate[14]; // original lookup first, then diagnostic or mesh variant
+    char *replacement;       // immutable source snapshot for a build worker
+    char *vertex_source;
+    bool grass, leaf;
+    struct Prog *original;
     ShaderInfo *vi, *fi;
     uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
     ShaderKey vkey, fkey;
@@ -2156,8 +2164,9 @@ static void mark_dynamic(Prog *p) {
 }
 
 static VkPipelineLayout make_layout(Prog *p, int nsets, VkShaderStageFlags s0, VkShaderStageFlags s1) {
-    p->set_layout[0] = vk_set_layout(p->binds, p->nbinds, 0, s0);
-    if (nsets > 1) p->set_layout[1] = vk_set_layout(p->binds, p->nbinds, 1, s1);
+    p->set_layout[0] = vk_set_layout_ex(p->binds, p->nbinds, 0, s0, p->original != NULL);
+    if (nsets > 1) p->set_layout[1] = vk_set_layout_ex(p->binds, p->nbinds, 1, s1, p->original != NULL);
+    if (!p->set_layout[0] || (nsets > 1 && !p->set_layout[1])) return VK_NULL_HANDLE;
     bool gm = gc_shift && ((p->vi && p->vi->uses_gmem) || (p->fi && p->fi->uses_gmem));
     if (gm) p->set_layout[nsets++] = gmem_chunk_layout();
     // (lazy chunks, vertex / fragment: the storage buffers' chunks as push constants, shader.h GMEM_DIRECT_MAX)
@@ -2167,7 +2176,9 @@ static VkPipelineLayout make_layout(Prog *p, int nsets, VkShaderStageFlags s0, V
                                      .pSetLayouts = p->set_layout, .pushConstantRangeCount = direct ? 1 : 0,
                                      .pPushConstantRanges = direct ? &gd : NULL};
     VkPipelineLayout l;
-    VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &l));
+    VkResult result = vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &l);
+    if (result != VK_SUCCESS && p->original) return VK_NULL_HANDLE;
+    VK_CHECK(result);
     return l;
 }
 
@@ -2217,8 +2228,87 @@ static bool spirv_strip_early_tests(uint32_t *w, size_t *nwords) {
     return false;
 }
 
+// The original has already been translated, including any changes to texture types.
+// Only accept a subset of its descriptors plus the per-frame block.
+static bool remaster_bindings(Prog *p, const uint32_t *sv, size_t nv, const uint32_t *sf, size_t nf) {
+    Prog *base = p->original;
+    VkRemasterInterface io = {.grass = p->grass, .mesh = sv != NULL, .leaf = p->leaf};
+    const VkPhysicalDeviceLimits *limits = &g_vk.props.limits;
+    uint32_t samplers = 0;
+    for (unsigned set = 0; set < 2; set++) {
+        VkBindingInfo stage[MAX_BIND + 1];
+        int n = 0;
+        if (!set && !sv) {
+            for (int i = 0; i < base->nbinds; i++)
+                if (!base->binds[i].set) stage[n++] = base->binds[i];
+        } else {
+            n = vk_reflect_replacement(set ? sf : sv, set ? nf : nv, stage, MAX_BIND + 1,
+                                       set ? base->fi : base->vi, set ? &base->fkey : &base->vkey, &io);
+            if (n < 0 || n > MAX_BIND) return false;
+        }
+        bool frame = false;
+        uint32_t uniforms = 0, textures = 0;
+        for (int i = 0; i < n; i++) {
+            VkBindingInfo b = stage[i];
+            if (b.set != set || p->nbinds == MAX_BIND) return false;
+            for (int j = 0; j < i; j++) if (stage[j].binding == b.binding) return false;
+            if (is_ubo(b.type)) b.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            bool found = b.binding == REMASTER_BINDING && is_ubo(b.type);
+            frame |= found;
+            if (p->leaf && set == 1 && b.binding == REMASTER_LEAF_BINDING &&
+                b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) found = true;
+            for (int j = 0; !found && j < base->nbinds; j++) {
+                VkBindingInfo a = base->binds[j];
+                if (a.set == set && a.binding == b.binding)
+                    found = a.type == b.type || (is_ubo(a.type) && is_ubo(b.type));
+            }
+            if (!found) return false;
+            uniforms += is_ubo(b.type);
+            textures += b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            p->binds[p->nbinds++] = b;
+        }
+        // A stage may optimize away the block. Keep both sets compatible.
+        if (p->grass && !frame) {
+            if (p->nbinds == MAX_BIND) return false;
+            p->binds[p->nbinds++] = (VkBindingInfo){set, REMASTER_BINDING, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
+            uniforms++;
+            n++;
+        }
+        if (uniforms > limits->maxPerStageDescriptorUniformBuffers || (uint32_t)n > limits->maxPerStageResources ||
+            textures > limits->maxPerStageDescriptorSamplers || textures > limits->maxPerStageDescriptorSampledImages) return false;
+        samplers += textures;
+    }
+    mark_dynamic(p);
+    uint32_t uniforms = 0;
+    for (int i = 0; i < p->nbinds; i++) uniforms += p->binds[i].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    return uniforms <= limits->maxDescriptorSetUniformBuffers && samplers <= limits->maxDescriptorSetSamplers &&
+           samplers <= limits->maxDescriptorSetSampledImages;
+}
+
+static void compile_alternate(Prog *p) {
+    size_t nv = 0, nf = 0;
+    uint32_t *sv = p->vertex_source ? vk_glsl_to_spirv(p->vertex_source, STAGE_VERTEX, "remaster", &nv) : NULL;
+    uint32_t *sf = p->vertex_source && !sv ? NULL : vk_glsl_to_spirv(p->replacement, STAGE_FRAGMENT, "remaster", &nf);
+    if (sf && remaster_bindings(p, sv, nv, sf, nf)) {
+        if (sv) p->vs = vk_module(sv, nv);
+        p->fs = vk_module(sf, nf);
+        bool late = spirv_strip_early_tests(sf, &nf);
+        if (late) p->fs_late = vk_module(sf, nf);
+        if (p->vs && p->fs && (!late || p->fs_late))
+            p->layout = make_layout(p, 2, VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT);
+    }
+    if (p->layout) LOG("[remaster] fragment %016llx ready (%016llx) vertex %016llx\n", (unsigned long long)p->original->hash[1],
+                       (unsigned long long)p->hash[1], (unsigned long long)p->hash[0]);
+    if (sf && !p->layout) LOG("[remaster] incompatible pair %016llx/%016llx, using original\n",
+                              (unsigned long long)p->original->hash[0], (unsigned long long)p->original->hash[1]);
+    free(sv);
+    free(sf);
+    atomic_store(&p->state, p->layout ? 1 : 2);
+}
+
 static void compile_program(void *arg) {
     Prog *p = arg;
+    if (p->original) { compile_alternate(p); return; }
     uint64_t t0 = SDL_GetTicksNS();
     int bs = build_begin("modules vs/fs", p->code[0] ? p->code[0] : p->prep_vh, p->code[1] ? p->code[1] : p->prep_fh);
     size_t nv = 0, nf = 0;
@@ -3003,6 +3093,7 @@ static void build_pipeline(void *arg) {
     PipeKey *k = &pp->k;
     extern bool vk_shader_bad(uint64_t vs, uint64_t fs);  // (device.c: this driver's compiler crashes on these: never asked again)
     if (vk_shader_bad(k->prog->hash[0], k->prog->hash[1])) {
+        if (k->prog->original) LOG("[remaster] driver rejected this shader before, using original\n");
         atomic_fetch_add(&builds_done, 1);
         atomic_store(&pp->state, 2);
         return;
@@ -3034,12 +3125,242 @@ static void build_pipeline(void *arg) {
     build_end(bs);
     if (r != VK_SUCCESS) {
         static int n;
-        if (n++ < 10) LOG("[vk] pipeline creation failed: %d\n", r);
+        if (k->prog->original) LOG("[remaster] pipeline failed (%d), using original\n", r);
+        else if (n++ < 10) LOG("[vk] pipeline creation failed: %d\n", r);
     }
     atomic_fetch_add(&stat_compiles, 1);
     atomic_fetch_add(&builds_done, 1);
-    atomic_store(&pp->state, r == VK_SUCCESS ? 1 : 2);
     slow_build(t0, "pipeline vs/fs", k->prog->code[0], k->prog->code[1]);
+    atomic_store(&pp->state, r == VK_SUCCESS ? 1 : 2);
+}
+
+typedef struct RemasterPipe {
+    Pipe pipe;
+    const Pipe *base;
+    struct RemasterPipe *next;
+} RemasterPipe;
+
+typedef struct RemasterProgram {
+    Prog program;
+    uint64_t revision, last_use;
+    RemasterPipe *pipes;
+    struct RemasterProgram *next;
+} RemasterProgram;
+
+static RemasterProgram *retired;
+
+// The recorder can still hold a Pipe pointer, and a shader worker can still be
+// building a different pipeline from the same module. Never wait for either.
+static void remaster_collect(void) {
+    if (!retired) return;
+    uint64_t done = vk_completed_seq();
+    for (RemasterProgram **link = &retired; *link;) {
+        RemasterProgram *a = *link;
+        Prog *p = &a->program;
+        bool busy = a->last_use > done || !atomic_load(&p->state);
+        for (RemasterPipe *q = a->pipes; q && !busy; q = q->next) busy = !atomic_load(&q->pipe.state);
+        if (busy) { link = &a->next; continue; }
+        *link = a->next;
+        while (a->pipes) {
+            RemasterPipe *q = a->pipes;
+            a->pipes = q->next;
+            if (atomic_load(&q->pipe.state) == 1) vkDestroyPipeline(g_vk.dev, q->pipe.pipe, NULL);
+            free(q);
+        }
+        if (p->vertex_source) vkDestroyShaderModule(g_vk.dev, p->vs, NULL);
+        vkDestroyShaderModule(g_vk.dev, p->fs, NULL);
+        vkDestroyShaderModule(g_vk.dev, p->fs_late, NULL);
+        vkDestroyPipelineLayout(g_vk.dev, p->layout, NULL);
+        for (int i = 0; i < 2; i++) {
+            vkDestroyDescriptorSetLayout(g_vk.dev, p->set_layout[i], NULL);
+            free(p->scache[i]);
+        }
+        free(p->vertex_source);
+        free(p->replacement);
+        free(a);
+    }
+}
+
+static RemasterGrass grass_data;
+static bool grass_active;
+static VkSpan grass_span, tuft_span[2];
+static uint64_t grass_seq, tuft_seq;
+static uint32_t mesh_ready, mesh_seen, mesh_waiting;
+
+static struct {
+    VkImage image;
+    VmaAllocation mem;
+    VkImageView view;
+    VkSampler sampler;
+    bool tried;
+} grass_leaf;
+
+// Called after the recorder and the GPU have stopped.
+void vk_grass_shutdown(void) {
+    if (grass_leaf.sampler) vkDestroySampler(g_vk.dev, grass_leaf.sampler, NULL);
+    if (grass_leaf.view) vkDestroyImageView(g_vk.dev, grass_leaf.view, NULL);
+    if (grass_leaf.image) vmaDestroyImage(g_vk.vma, grass_leaf.image, grass_leaf.mem);
+    memset(&grass_leaf, 0, sizeof grass_leaf);
+}
+
+static bool grass_leaf_available(const Prog *base) {
+    // The ground wraps the original fragment stage, retaining all its textures.
+    const VkPhysicalDeviceLimits *l = &g_vk.props.limits;
+    uint32_t total = 1, textures = 1, resources = 2; // sampler plus grass UBO
+    for (int i = 0; i < base->nbinds; i++) {
+        const VkBindingInfo *b = &base->binds[i];
+        if (b->set == 1) resources++;
+        if (b->type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) continue;
+        total++;
+        if (b->set == 1) textures++;
+    }
+    if (total > l->maxDescriptorSetSampledImages || total > l->maxDescriptorSetSamplers ||
+        textures > l->maxPerStageDescriptorSampledImages || textures > l->maxPerStageDescriptorSamplers ||
+        resources > l->maxPerStageResources) return false;
+    if (grass_leaf.tried) return grass_leaf.view != VK_NULL_HANDLE;
+    grass_leaf.tried = true;
+    enum { SIDE = 1024, LEVELS = 11, BYTES = (4 * SIDE * SIDE - 1) / 3 };
+    void *data = remaster_grass_leaf(BYTES);
+    if (!data) return false;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_R8_UNORM, &fp);
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if ((fp.optimalTilingFeatures & need) != need) goto fail;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8_UNORM, .extent = {SIDE, SIDE, 1}, .mipLevels = LEVELS, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(g_vk.vma, &ci, &ai, &grass_leaf.image, &grass_leaf.mem, NULL) != VK_SUCCESS) goto fail;
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = grass_leaf.image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = ci.format, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, LEVELS, 0, 1}};
+    if (vkCreateImageView(g_vk.dev, &vi, NULL, &grass_leaf.view) != VK_SUCCESS) goto fail;
+    VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, .maxLod = LEVELS - 1,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT, .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT};
+    if (vkCreateSampler(g_vk.dev, &si, NULL, &grass_leaf.sampler) != VK_SUCCESS) goto fail;
+    VkCommandBuffer cb = vk_upload_cmd();
+    vk_image_init_layout(cb, grass_leaf.image, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkSpan span = vk_transient_copy(data, BYTES, 16);
+    free(data);
+    for (uint32_t level = 0, size = SIDE; level < LEVELS; level++, size >>= 1) {
+        VkBufferImageCopy c = {.bufferOffset = span.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1},
+                               .imageExtent = {size, size, 1}};
+        rec_CmdCopyBufferToImage(cb, span.buf, grass_leaf.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        span.off += size * size;
+    }
+    LOG("[remaster] grass_leaf.r8 ready\n");
+    return true;
+fail:
+    free(data);
+    vk_grass_shutdown();
+    grass_leaf.tried = true;
+    LOG("[remaster] leaf upload unavailable, using procedural leaves\n");
+    return false;
+}
+
+static void grass_begin_frame(void) {
+    // Wait for a complete frame in which all observed passes for a mesh
+    // have built. A worker finishing halfway through a frame cannot change it.
+    static uint64_t revision;
+    uint64_t now = remaster_grass_revision();
+    mesh_ready = grass_active && revision == now ? mesh_seen & ~mesh_waiting : 0;
+    mesh_waiting = mesh_seen = 0;
+    revision = now;
+    grass_span = (VkSpan){0};
+}
+
+static unsigned mesh_slot(const RemasterSpecies *species) {
+    return 6 + (species->kind - 1) * 4 + species->tufts - 1;
+}
+
+// Look up the original first, including prepared programs and pipeline memo hits.
+// Workers only see immutable inputs. Until both jobs succeed the draw keeps the original.
+static Pipe *remaster_pipeline(Pipe *base, const RemasterPlant *plant, const RemasterSpecies *species) {
+    Prog *pr = base->k.prog;
+    int mode = (int)grass_data.debug[0];
+    RemasterPlant detail;
+    if (plant && plant->tufts && mode == 4) {
+        static const char *colours[] = {"1,0,0", "0,1,1", "1,0,1", "1,1,0"};
+        detail = *plant;
+        detail.kind = species ? species->kind : 0;
+        detail.colour = colours[detail.kind];
+        plant = &detail;
+    }
+    bool marker = plant && (mode == 4 || (mode == 1 && plant->kind != 4));
+    bool mesh = !marker && species;
+    bool grass = mesh || (plant && plant->kind == 4 && !marker && mode != 1 && grass_data.time[3]);
+    const char *src = plant ? NULL : remaster_fragment(pr->hash[1], pr->fi->msl);
+    if (!grass && !marker && !src) return base;
+    if (mesh) {
+        detail = *plant;
+        detail.kind = species->kind;
+        detail.tufts = species->tufts;
+        plant = &detail;
+    }
+    uint64_t revision = marker ? (uint64_t)mode : grass ? remaster_grass_revision() : remaster_revision();
+    unsigned index = mesh ? mesh_slot(species) : marker ? 1 + plant->kind : revision == 0;
+    RemasterProgram **slot = &pr->alternate[index];
+    RemasterProgram *a = *slot;
+    bool leaf = grass && !mesh && grass_leaf_available(pr);
+    if (a && (a->revision != revision || a->program.leaf != leaf)) {
+        if (src && a->program.replacement && !strcmp(a->program.replacement, src)) a->revision = revision;
+        else {
+            a->next = retired;
+            retired = a;
+            *slot = a = NULL;
+        }
+    }
+    if (!a) {
+        a = calloc(1, sizeof *a);
+        if (!a) return base;
+        Prog *p = &a->program;
+        p->grass = grass;
+        p->leaf = leaf;
+        if (grass) {
+            if (mesh) p->vertex_source = remaster_grass_source(plant, true, NULL, pr->vkey.flip_x,
+                                                               pr->vkey.flip_y, pr->vkey.depth_minus_one, false);
+            p->replacement = remaster_grass_source(plant, false, pr->fi->msl, false, false, false, leaf);
+        } else p->replacement = marker ? remaster_grass_marker(plant, mode, pr->fi->msl) : strdup(src);
+        a->revision = revision;
+        *slot = a;
+        if (!p->replacement || (mesh && !p->vertex_source)) {
+            LOG("[remaster] cannot expand shader pair, using original\n");
+            atomic_store(&p->state, 2);
+            return base;
+        }
+        p->original = pr;
+        p->vi = pr->vi; p->fi = pr->fi;
+        if (!mesh) p->vs = pr->vs;
+        p->vs_uses_vid = mesh || pr->vs_uses_vid;
+        p->hash[0] = mesh ? shader_code_hash((const uint8_t *)p->vertex_source, strlen(p->vertex_source)) : pr->hash[0];
+        p->hash[1] = shader_code_hash((const uint8_t *)p->replacement, strlen(p->replacement));
+        p->prep_vh = p->hash[0]; p->prep_fh = p->hash[1];
+        run_job(compile_program, p, &p->state);
+    }
+    if (atomic_load(&a->program.state) != 1) return base;
+    RemasterPipe *q = a->pipes;
+    while (q && q->base != base) q = q->next;
+    if (!q) {
+        q = calloc(1, sizeof *q);
+        if (!q) return base;
+        q->base = base;
+        q->pipe.k = base->k;
+        q->pipe.k.prog = &a->program;
+        if (mesh) {
+            PipeKey *k = &q->pipe.k;
+            k->attr_mask = k->used_streams = 0;
+            k->topo_class = 2;
+            k->restart = k->alpha_func = k->a2c = 0;
+            k->fx.topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            k->fx.cull = VK_CULL_MODE_NONE;
+        }
+        q->next = a->pipes;
+        a->pipes = q;
+        run_job(build_pipeline, &q->pipe, &q->pipe.state);
+    }
+    if (atomic_load(&q->pipe.state) != 1) return base;
+    a->last_use = vk_pending_seq();
+    return &q->pipe;
 }
 
 // The driver's compiler crashed under this thread's build_pipeline (device.c vk_compile_crash_recover): what the rest of the job
@@ -3509,6 +3830,13 @@ static void resolve_feedback(Prog *pr) {
 }
 
 // ================================================================== resource binding
+// Render queue frame numbers include the draws between game ticks. The recorder
+// gets a descriptor into the submission ring, never a pointer into this snapshot.
+static RemasterFrame remaster_data;
+static uint64_t remaster_frame_id = UINT64_MAX, remaster_seq;
+static VkSpan remaster_span;
+static bool remaster_active;
+
 static VkDescriptorBufferInfo ubo_span(VkSpan s, uint64_t size) {
     uint64_t max = g_vk.props.limits.maxUniformBufferRange;
     return (VkDescriptorBufferInfo){s.buf, s.off, size > max ? max : size};
@@ -6004,6 +6332,10 @@ static int g_cs_n;  // (compute program table below)
 // address (the old Prog / Pipe objects are leaked, so pipeline keys holding their pointers can't collide), compute
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
+    remaster_frame_id = UINT64_MAX;
+    vk_grass_shutdown();
+    mesh_ready = mesh_seen = mesh_waiting = 0;
+    memset(tuft_span, 0, sizeof tuft_span);
     kv_clear(&prog_kv);
     kv_clear(&live_content);
     kv_clear(&pipe_kv);
@@ -6258,6 +6590,23 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 tex_fr[sg][ti][0] = fr[0]; tex_fr[sg][ti][1] = fr[1];
             }
             w[n].pImageInfo = &ii[n];
+        } else if (p->leaf && b->binding == REMASTER_LEAF_BINDING) {
+            ii[n] = (VkDescriptorImageInfo){grass_leaf.sampler, grass_leaf.view, VK_IMAGE_LAYOUT_GENERAL};
+            w[n].pImageInfo = &ii[n];
+        } else if (p->grass && b->binding == REMASTER_GRASS_BINDING) {
+            if (!grass_span.buf || grass_seq != vk_pending_seq()) {
+                grass_span = vk_transient_copy(&grass_data, sizeof grass_data, 256);
+                grass_seq = vk_pending_seq();
+            }
+            bi[n] = ubo_span(grass_span, sizeof grass_data);
+            w[n].pBufferInfo = &bi[n];
+        } else if (p->original && set == 1 && b->binding == REMASTER_BINDING) {
+            if (!remaster_span.buf || remaster_seq != vk_pending_seq()) {
+                remaster_span = vk_transient_copy(&remaster_data, sizeof remaster_data, 256);
+                remaster_seq = vk_pending_seq();
+            }
+            bi[n] = ubo_span(remaster_span, sizeof remaster_data);
+            w[n].pBufferInfo = &bi[n];
         } else if (is_ubo(b->type) && b->binding < 17) {
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
             w[n].pBufferInfo = &bi[n];
@@ -7208,6 +7557,9 @@ static uint64_t prof_tp_;
 static bool fsr2_copy(Prog *pr);
 static bool water_is_surface(Prog *pr);
 static void water_before(void);
+static bool remaster_depth_active;
+static void remaster_depth_frame(bool water_enabled);
+static VkImageView remaster_depth_before(Prog *pr);
 // A draw into a reshaped (wider / taller than 16:9) pass at the uniform scale, centred: UI keeps its 16:9 layout.
 static void vp_box_16_9(void) {
     int pw, ph;
@@ -7271,6 +7623,18 @@ static void vp_box_world(const float *u) {
 }
 
 static void draw_(CmdRec *r, bool indexed) {
+    uint64_t frame_id = vk_frame_counter();
+    if (remaster_frame_id != frame_id) {
+        remaster_frame_id = frame_id;
+        remaster_span = (VkSpan){0};
+        remaster_collect();
+        remaster_active = remaster_frame(&remaster_data);
+        remaster_depth_frame(remaster_active);
+        grass_active = remaster_grass_frame(&grass_data);
+        remaster_active |= grass_active;
+        if (remaster_active && remaster_reload_due(SDL_GetTicks())) run_job(remaster_reload, NULL, NULL);
+        grass_begin_frame();
+    }
     if (prof) prof_tp_ = SDL_GetTicksNS();
     if (!st.program) { SKIP(SK_NO_PROGRAM); return; }
     {   // A draw of no vertices or no instances draws nothing on the hardware (DrawArrays / DrawElements record 1
@@ -7390,6 +7754,15 @@ static void draw_(CmdRec *r, bool indexed) {
     if (ct_on()) ct_draw(pr, "draw");
     alias_draw_check();
     resolve_feedback(pr);
+    const RemasterPlant *plant = grass_active ? remaster_plant(pr->hash[0], pr->hash[1]) : NULL;
+    const RemasterSpecies *species = NULL;
+    if (plant && plant->tufts && pr->fi->ntex) {
+        // Let the ordinary upload path resolve late arrivals and memory reuse
+        // before opening the render pass. It caches the hash with the image.
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
+        TexBackend *b = t && !is_attachment(t) ? vk_tex(t, false) : NULL;
+        if (b && b->uploaded && !b->gpu_owned) species = remaster_species(b->data_hash);
+    }
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
     snap_reason = "draw-colorwrite";
@@ -7398,6 +7771,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool lighting = gtao_is_lighting(pr);
     if (lighting) gtao_before_lighting(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
     if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
+    VkImageView water_depth = remaster_depth_active ? remaster_depth_before(pr) : VK_NULL_HANDLE;
     // (gfast) The copies into the device-local heap copy, and a storing draw's copy back, may not be recorded inside a
     // render pass: end whatever pass is open (begin_pass below reopens it with LOAD ops, its contents kept), record them
     // with no pass open, and only then open the pass for this draw. Nothing is recorded when the ranges the draw reads
@@ -7508,6 +7882,47 @@ static void draw_(CmdRec *r, bool indexed) {
             pm->vl = vl;
         }
     }
+    if (remaster_active) {
+        bool diagnostic = grass_data.debug[0] == 1 || grass_data.debug[0] == 4;
+        int area = (int)grass_data.time[2];
+        if (species && !diagnostic) {
+            Range records = st.ubuf[0][9 - 3];
+            uint64_t first = (uint32_t)r->x[indexed ? 5 : 3], count = (uint32_t)r->x[indexed ? 6 : 4];
+            if (g_ind_gpu || xfb_on || raster_discard || !grass_data.time[3] || area == 4 || area == 5 ||
+                species->kind < 1 || species->kind > 2 || species->tufts < 1 || species->tufts > 4 ||
+                !records.addr || !count || first + count > 4096 || (records.size && first + count > records.size / 16))
+                species = NULL;
+        }
+        uint32_t bit = species && !diagnostic ? 1u << mesh_slot(species) : 0;
+        NvnTexture *z = st.rt.depth;
+        if (bit && z && pass_depth == VK_FORMAT_D32_SFLOAT && z->target == 4 && z->depth >= 2 && z->depth <= 4 &&
+            z->width == z->height) {
+            // The scene prepass writes the main depth, never a shadow array.
+            if (mesh_ready & bit) return;
+            species = NULL;
+            bit = 0;
+        }
+        Pipe *candidate = remaster_pipeline(pp, plant, species);
+        if (bit) {
+            mesh_seen |= bit;
+            if (candidate == pp) mesh_waiting |= bit;
+            if (!(mesh_ready & bit)) candidate = pp;
+        }
+        pp = candidate;
+        pr = pp->k.prog;
+        if (pr->grass) {
+            float height = pr->vertex_source ? species->height : 0;
+            if (grass_data.debug[3] != height) {
+                grass_data.debug[3] = height;
+                grass_span = (VkSpan){0};
+            }
+        }
+        if (pr->vertex_source) {
+            vl = (VtxLayout){0};
+            fx.cull = VK_CULL_MODE_NONE;
+            fx.topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        }
+    }
     {   // a pipeline still building: the draw is skipped (as on Metal) - unless the recorder waits for it at the bind
         // (CEUS_VK_RECORDER_WAIT_PIPES=1, record.c: pipe_resolve), or it is about to be ready (wait_built: one in
         // the driver's cache, up to 4 ms); one that failed is always skipped
@@ -7553,7 +7968,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (ss_need(SS_FF, ss.ff == ff)) { ss.ff = ff; rec_CmdSetFrontFace(cb, ff); }
     VkPrimitiveTopology tp = (VkPrimitiveTopology)fx.topo;
     if (ss_need(SS_TOPO, ss.topo == tp)) { ss.topo = tp; rec_CmdSetPrimitiveTopology(cb, tp); }
-    VkBool32 pre = st.prim_restart && native && (mode == 3 || mode == 5);
+    VkBool32 pre = !pr->vertex_source && st.prim_restart && native && (mode == 3 || mode == 5);
     if (ss_need(SS_PRE, ss.pre == pre)) { ss.pre = pre; rec_CmdSetPrimitiveRestartEnable(cb, pre); }
     {
         float f[3] = {0, 0, 0};
@@ -7646,6 +8061,14 @@ static void draw_(CmdRec *r, bool indexed) {
     for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
         float sc[2], fr[2]; uint32_t wh[2];
         texture_info(1, pr->fi, i, &fii[i], sc, wh, fr);
+        if (i == 3 && water_depth && pr->original) {
+            fii[i].imageView = water_depth;
+            fii[i].sampler = vk_default_sampler(false);
+            renderer_texture_scale(st.rt.depth, &sc[0], &sc[1]);
+            renderer_texture_fraction(st.rt.depth, &fr[0], &fr[1]);
+            wh[0] = st.rt.depth->width;
+            wh[1] = st.rt.depth->height;
+        }
         tex_sc[1][i][0] = sc[0]; tex_sc[1][i][1] = sc[1]; tex_wh[1][i][0] = wh[0]; tex_wh[1][i][1] = wh[1];
         tex_fr[1][i][0] = fr[0]; tex_fr[1][i][1] = fr[1];
         // the Hint Sheet (runtime/hle/hint_sheet.c): the dungeon map's icon in place of the first bottle's
@@ -7768,7 +8191,33 @@ static void draw_(CmdRec *r, bool indexed) {
     bool ind_ok = !indexed && native;  // (g_ind_gpu: the parameters can be the GPU's - first index etc. as in Vulkan)
     const void *scan_src = NULL;  // deferred index scan (direct index buffer)
     uint32_t scan_isz = 0, scan_restart = 0;
-    if (!indexed) {
+    if (pr->vertex_source) {
+        base_inst = (uint32_t)r->x[indexed ? 5 : 3];
+        inst = (uint32_t)r->x[indexed ? 6 : 4];
+        bool low = grass_data.debug[2] < .5f;
+        Range records = st.ubuf[0][9 - 3];
+        if (!low && records.addr && (uint64_t)base_inst + inst <= records.size / 16) {
+            // Only drop blades which have already narrowed to zero. The
+            // half-metre margin covers the offsets of the extra tufts.
+            const float *p = (const float *)(uintptr_t)records.addr + (size_t)base_inst * 4;
+            low = true;
+            for (uint32_t i = 0; i < inst; i++, p += 4) {
+                float dx = p[0] - grass_data.eye[0], dz = p[1] - grass_data.eye[2];
+                if (dx * dx + dz * dz < 12.5f * 12.5f) { low = false; break; }
+            }
+        }
+        if (tuft_seq != vk_pending_seq()) {
+            tuft_seq = vk_pending_seq();
+            memset(tuft_span, 0, sizeof tuft_span);
+        }
+        size_t bytes = low ? sizeof grass_indices_low : sizeof grass_indices;
+        if (!tuft_span[low].buf) tuft_span[low] = vk_transient_copy(low ? grass_indices_low : grass_indices, bytes, 4);
+        ib = tuft_span[low];
+        itype_vk = VK_INDEX_TYPE_UINT16;
+        icount = (uint32_t)(bytes / sizeof(uint16_t) / 4) * species->tufts;
+        use_index = true;
+        ind_ok = false;
+    } else if (!indexed) {
         first = (uint32_t)r->x[1]; base_inst = (uint32_t)r->x[3]; inst = (uint32_t)r->x[4] ? (uint32_t)r->x[4] : 1;
         max_index = first + count;
         if (!native) {
@@ -9457,6 +9906,58 @@ static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) 
     VkImageCopy c = {.srcSubresource = {aspect, 0, 0, 1}, .dstSubresource = {aspect, 0, 0, 1}, .extent = {s->width, s->height, 1}};
     rec_CmdCopyImage(vk_cmd(), s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     return true;
+}
+
+static TexBackend remaster_depth;
+
+static void remaster_depth_frame(bool water_enabled) {
+    static int enabled = -1;
+    if (water_enabled && enabled < 0) {
+        const char *e = getenv("CEUS_REMASTER_DEPTH");
+        enabled = !e || strcmp(e, "0") != 0;
+    }
+    remaster_depth_active = water_enabled && enabled && remaster_revision();
+    if (!remaster_depth_active && remaster_depth.image) {
+        vk_views_forget(&remaster_depth);
+        vk_defer_image(remaster_depth.image, remaster_depth.mem);
+        remaster_depth = (TexBackend){0};
+    }
+}
+
+// The surface writes depth. Save the opaque scene before the first such draw,
+// even if its replacement pipeline is still compiling. Only the replacement's
+// descriptor changes. The game's smaller image and its other readers stay intact.
+static VkImageView remaster_depth_before(Prog *pr) {
+    if (!st.rt.depth || !pr->fi || pr->fi->ntex <= 3 || pr->fi->tex[3].handle_offset != 0xa8 ||
+        pr->fi->tex[3].type != TEXTYPE_2D || !remaster_fragment(pr->hash[1], pr->fi->msl))
+        return VK_NULL_HANDLE;
+    NvnTexture *small = shader_texture_object(1, &pr->fi->tex[3]);
+    TexBackend *db = st.rt.depth->backend;
+    if (!small || !renderer_format_is_depth(small->format) || !db || !db->image || db->samples != 1 ||
+        !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->layers != 1 || db->depth != 1 ||
+        (st.rt.has_dview && (st.rt.dview.setmask & 1) && st.rt.dview.base_level))
+        return VK_NULL_HANDLE;
+
+    static uint64_t frame = UINT64_MAX;
+    static VkImage source;
+    if (frame != remaster_frame_id) {
+        frame = remaster_frame_id;
+        source = VK_NULL_HANDLE;
+        gp_mark(vk_cmd(), "remaster water depth %ux%u", db->width, db->height);
+        vk_end_pass();
+        vk_full_barrier(vk_cmd());
+        // begin_pass supplies the transfer-write to shader-read barrier.
+        if (water_copy(&remaster_depth, db, VK_IMAGE_ASPECT_DEPTH_BIT)) source = db->image;
+        gp_mark(vk_cmd(), "after remaster water depth");
+        static bool logged;
+        if (!logged) {
+            LOG("[remaster] water depth %ux%u -> %ux%u%s\n", small->width, small->height, db->width, db->height,
+                source ? "" : " (allocation failed, using original)");
+            logged = true;
+        }
+    }
+    if (source != db->image) return VK_NULL_HANDLE;
+    return vk_image_view(&remaster_depth, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, (VkComponentMapping){0}, VK_IMAGE_ASPECT_DEPTH_BIT);
 }
 
 static void water_before(void) {
