@@ -278,12 +278,14 @@ static unsigned work(unsigned which) {  // takes the flags of `which`, writes th
 static bool scan_stop(void) { return !g_game_runs; }
 
 static void *later_main(void *arg) {
+    bool picture = false;  // a picture setting waits (settings.h)
     for (;;) {
         pthread_mutex_lock(&g_later_lock);
-        while (!g_later) pthread_cond_wait(&g_later_cond, &g_later_lock);
-        bool due = now_s() >= g_later_due;
+        while (!g_later && !picture) pthread_cond_wait(&g_later_cond, &g_later_lock);
+        bool due = g_later && now_s() >= g_later_due;
         pthread_mutex_unlock(&g_later_lock);
-        if (!due) { usleep(20000); continue; }  // (only while changes are coming in)
+        picture = settings_picture_apply(false);
+        if (!due) { usleep(20000); continue; }  // (only while changes are coming in, or a menu's picture is waited for)
         unsigned w = work(~0u);
         if (w & SETTINGS_LATER_PROMPTS) launcher_prompts_refresh();  // (after the save: its tool reads ceus.ini)
         if (w & SETTINGS_LATER_DRAW) {
@@ -308,7 +310,7 @@ void settings_later(unsigned what) {
     bool ok = started;
     pthread_cond_signal(&g_later_cond);
     pthread_mutex_unlock(&g_later_lock);
-    if (!ok) work(SAVES);  // (no thread to be had: the files at least)
+    if (!ok) settings_picture_apply(true), work(SAVES);  // (no thread to be had: the files at least)
 }
 
 void ceus_settings_flush(void) {
@@ -324,6 +326,7 @@ void settings_game_runs(bool on) {
     if (on) return;
     pthread_mutex_lock(&g_scan_lock);  // (a scan under way sees the flag and stops)
     pthread_mutex_unlock(&g_scan_lock);
+    settings_picture_apply(true);  // (no menu any more)
     settings_finish();
 }
 

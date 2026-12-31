@@ -4,6 +4,11 @@
 // change a value in this screen, so they stay the game's). A page change swaps the rows in the list the screen has and
 // lets its scroll panel build them again, as the game's own tabbed lists do. No layout file and no save data changes.
 //
+// The row of tab names above the list: two of the list's row widgets, which it can never need (it has 14 and shows 10 at
+// most), moved out of the list's clipping area to the free band under the header. A widget has three value boxes with
+// a "selected" look, so the two make six tabs. They hang below the pane that fades with the screen, not the one that
+// slides with a page.
+//
 // How a row of ours works: its kind (the game's word for "which setting") is ROW_KIND_MIN or higher, which the game's
 // functions don't know, so the hooks answer for it. Texts go through the game's row builders as private label hashes
 // (LABEL): the hook on the text function looks them up here instead of in the game's message file.
@@ -13,6 +18,7 @@
 // own lock, and g_rows keeps copies, so a removed entry's row stays harmless until the next pad pass swaps it out.
 //
 // CEUS_OPTIONS_SCREEN=0: the game's screen untouched (to bisect). CEUS_OPTIONS_LOG=1: pages, rows and changes in the log.
+// CEUS_OPTIONS_TABS=<y>: the height of the tab names on the screen (default 434; 0 is the middle, 540 the top).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +42,7 @@ enum {
     FN_PAD = 0x112effc,            // (view, pad) -> 0: every input pass, after the screen's own buttons
     FN_KEY_GUIDE = 0x1131898,      // (view)
     FN_VIEW_END = 0x1131b60,       // (view)
+    FN_MENU = 0x26f8de0,           // the pause menu around the screen, every frame -> 1: it is over
     // called
     FN_PUSH_ROW = 0x11329e4,       // (row vector, row)
     FN_ROW_TITLE = 0x11305ec,      // (view, slot, label)
@@ -58,15 +65,22 @@ enum {
     FN_GUIDE_ENTRY = 0x2714858,    // (guide, entry, icon, address of the text buffer's address)
     FN_GUIDE_SHOW = 0x2714a44,     // (guide, 1)
     FN_SOUND = 0x27354b0,          // (name)
+    FN_PANE_PARENT = 0x2745e8c,    // (panes, new parent's name, name)
+    FN_PANE_PLACE = 0x2744e80,     // (panes, name, address of x and y)
+    FN_PANE_VISIBLE = 0x2745270,   // (panes, name, visible)  (all three write through a bad pointer for an unknown name)
 
     VIEW_CONTROLS = 0x180, VIEW_TEXT = 0x2c8, VIEW_MODEL = 0x5b0, VIEW_KIND = 0x5b8, VIEW_ROW = 0x5bc,
     VIEW_CALLBACK = 0x5c0,         // 0 until the opening animation is over
     VIEW_CLOSING = 0x640, VIEW_SIZE = 0x650,
     STATE_VIEW = 0x90, STATE_SIZE = 0xa8,
     MODEL_ROWS = 0x88, ROWS_DATA = 0x20, ROWS_COUNT = 0x28, ROWS_CAPACITY = 0x30,
-    PANEL_WINDOW = 0x8b0, PANEL_READY = 0x918, PANEL_SIZE = 0xa00,
+    PANEL_PANES = 0xe8, PANEL_CURSOR = 0x880, PANEL_WINDOW = 0x8b0, PANEL_READY = 0x918, PANEL_SIZE = 0xa00,
+    CURSOR_VTABLE = 0x416dde8, CURSOR_PLACE = 0x211, CURSOR_SIZE = 0x248,  // PLACE = 1: it goes to its row again, once
     WINDOW_COUNT = 0x8, WINDOW_FIRST = 0x10, WINDOW_ROWS = 0x24,
     TEXT_TEMPLATE = 0x1c0,         // text manager: the buffer FN_SHOW_TEXT reads
+    PANES_TEXT = 0x58, PANES_SIZE = 0x60,  // what the pane functions work on, and its text manager
+    TEXT_PANES = 0x148, TEXT_PANE_COUNT = 0x150, TEXT_SIZE = 0x1d0,
+    ENTRY_PANE = 0x20, ENTRY_SIZE = 0x30, PANE_PARENT = 0x18, PANE_SIZE = 0xb0,
     BUF_TEXT = 0x58, BUF_CAPACITY = 0x78, BUF_LENGTH = 0x7a, BUF_VALID = 0x7c, BUF_SIZE = 0x80,
     PAD_PRESSED = 0xa8, PAD_SIZE = 0xc0,
     GUIDE_ENTRY = 0x4f0,           // entry 2: icon, then its text buffer 8 further
@@ -93,9 +107,16 @@ enum { ROW_KIND_MIN = 0x100, ROW_KIND_MAX = 0xf00000, MAX_ROWS = 256, MAX_TABS =
 // Room in characters: what a pane stores less its end, or what is seen of it
 enum { TITLE_MAX = 41, VALUE_MAX = 33, NUMBER_MAX = 12, GUIDE_MAX = 32, TWO_MAX = 22, THREE_MAX = 13 };
 enum { INFO_COLUMNS = 48, INFO_LINES = 2 };  // (the longest lines of the game's own texts here)
+enum { TAB_SLOT = 12, TAB_WIDGETS = 2, TAB_BOXES = 3, TABS_SHOWN = TAB_WIDGETS * TAB_BOXES };
+enum { TAB_LATIN = 7, TAB_WIDE = 13, TAB_ROOM = 13 * TAB_LATIN };  // a tab's box: 13 Latin letters or 7 of the wide ones
+#define TAB_PITCH 257.5f   // from box to box, also from one widget's last to the next one's first
+#define TAB_MIDDLE 35.0f   // from the first box to its widget's middle
 #define LABEL_OURS 0xce05e770ull  // upper half of our label hashes: no label of common/option has it
 #define LABEL(kind, part) (LABEL_OURS << 32 | (uint64_t)(kind) << 8 | (part))
 enum { PART_EMPTY, PART_TITLE, PART_VALUE, PART_PLACE, PART_CHOICE };  // PART_CHOICE + i: choice i's name
+enum { KIND_TABS = 1 };  // no row's kind: LABEL(KIND_TABS, i) is the name in box i of the tab row
+#define STILL_S 10.0      // the menu's picture is needed for that long when nothing more is heard of the menu...
+#define MENU_GONE_S 0.3  // ... and once the menu is over
 enum { FORM_TWO, FORM_THREE, FORM_LIST, FORM_SLIDER, FORM_ACTION, FORM_OFF };
 
 typedef struct {
@@ -112,12 +133,18 @@ static struct {
     int page, npages;        // 0: the game's; else g_tabs[page - 1]
     int turn;                // a page button waiting for the slide to end
     bool changed, guide;     // look at the entries again; our key guide entry is shown
+    bool sliding;            // a page is on its way in
+    bool opened, menu;       // opened just now, by the menu whose turn it is; that menu is known (g_menu)
     uint32_t generation, kind, next_kind;  // kind: the page's first row's
     unsigned passes;
     int nrows, nown;
+    uint64_t panes;          // the tab row: for the pane functions, once all its panes are known to exist
+    int tabs;                // names it has room for now, 0: not shown
+    bool moved[TAB_WIDGETS], no_tabs;  // no_tabs: this screen isn't as expected, so it goes without
     uint64_t own[MAX_OWN];   // the game's rows
     char number[128];        // while FN_DRAW_SLIDER runs for a row of ours: the text for its number
 } S;
+static uint64_t g_menu;      // the pause menu the screen was opened from, until that is over
 static Row g_rows[MAX_ROWS], g_new[MAX_ROWS];
 static Tab g_tabs[MAX_TABS];
 
@@ -145,14 +172,25 @@ static bool model_get(uint64_t view, Model *m) {
                                    (int)(sizeof((const uint64_t[]){__VA_ARGS__}) / 8))
 
 // Room on the guest's stack for what a call takes by address, given back by c->sp = sp
-static uint64_t scratch(Cpu *c) { return c->sp = (c->sp - 64) & ~15ull; }
+static uint64_t scratch(Cpu *c, uint64_t size) { return c->sp = (c->sp - size) & ~15ull; }
 
 static uint64_t call_named(Cpu *c, uint32_t fn, uint64_t view, const Name *name) {  // view 0: the name is the only argument
-    uint64_t sp = c->sp, at = scratch(c);
+    uint64_t sp = c->sp, at = scratch(c, 64);
     ST64(at, name->hash), ST64(at + 8, MAIN_BASE + name->text), ST64(at + 16, name->length), ST64(at + 24, 0);
     uint64_t r = view ? CALL(c, fn, view + VIEW_CONTROLS, at) : CALL(c, fn, at);
     c->sp = sp;
     return r;
+}
+
+static void shape(Cpu *c, uint64_t view, uint64_t slot, float frame) {  // a row widget's: 1 is three boxes
+    GameRegs r;
+    game_regs_save(c, &r);
+    uint32_t bits;
+    memcpy(&bits, &frame, 4);
+    c->v[0] = bits;
+    c->x[0] = view, c->x[1] = slot;
+    guest_call(c, MAIN_BASE + FN_ROW_SHAPE);
+    game_regs_restore(c, &r);
 }
 
 // ------------------------------------------------------------------ text
@@ -208,7 +246,7 @@ static bool buffer_put(uint64_t buf, const uint16_t *t, int n) {  // into one of
 
 static uint64_t template_buffer(uint64_t view) {
     uint64_t manager = LD64(view + VIEW_TEXT);
-    return ok(manager, 0x1d0) ? LD64(manager + TEXT_TEMPLATE) : 0;
+    return ok(manager, TEXT_SIZE) ? LD64(manager + TEXT_TEMPLATE) : 0;
 }
 
 static int columns(uint16_t ch) {  // Chinese, Japanese and Korean characters are twice as wide
@@ -302,28 +340,34 @@ static int rows_read(const char *tab, Row *out) {
     return n;
 }
 
-static void tabs_read(void) {
+static bool tabs_read(void) {  // true: other tabs, names or order than before
     CeusSettingTabInfo t;
     int n = 0;
+    bool other = false;
     S.generation = ceus_settings_generation();  // (first: a change from here on is seen next time)
     for (int i = 0; n < MAX_TABS && ceus_settings_tab_info(i, &t); i++) {
         CeusSettingInfo e;
         bool any = false;
         for (int k = 0; !any && ceus_settings_entry_info(t.id, k, &e); k++) any = e.visible;
         if (!any) continue;
+        other |= strcmp(g_tabs[n].id, t.id) || strcmp(g_tabs[n].title, t.title);
         memcpy(g_tabs[n].id, t.id, sizeof t.id);
         memcpy(g_tabs[n].title, t.title, sizeof t.title);
         n++;
     }
+    other |= S.npages != n + 1;
     S.npages = n + 1;
+    return other;
 }
+
+static const char *page_title(int page) { return page ? g_tabs[page - 1].title : TR("Settings", "Ajustes"); }
 
 static Row *row_of(uint32_t kind) {
     return S.on && S.page && kind >= S.kind && kind - S.kind < (uint32_t)S.nrows ? &g_rows[kind - S.kind] : NULL;
 }
 
 // ------------------------------------------------------------------ the page
-static void guide_show(Cpu *c, uint64_t view);
+static void pages_show(Cpu *c, uint64_t view);
 
 // Something isn't as the analysis says: this opening goes on as the game's own screen
 static void give_up(uint64_t view, const char *why) {
@@ -343,7 +387,7 @@ static bool build(Cpu *c, uint64_t view, int sel, int first) {
     uint64_t window = ok(panel, PANEL_SIZE) && LD8(panel + PANEL_READY) == 1 ? LD64(panel + PANEL_WINDOW) : 0;
     if (!ok(window, 0x30) || !model_get(view, &m) || LD32(window + WINDOW_COUNT) != m.count) {
         give_up(view, "the list isn't where it should be");
-        guide_show(c, view);
+        pages_show(c, view);
         return false;
     }
     int n = S.page ? S.nrows : S.nown, shown = (int)LD32(window + WINDOW_ROWS);
@@ -355,7 +399,7 @@ static bool build(Cpu *c, uint64_t view, int sel, int first) {
     if (first > n - shown) first = n - shown;
     if (first < 0) first = 0;
 
-    uint64_t sp = c->sp, row = scratch(c);
+    uint64_t sp = c->sp, row = scratch(c, 64);
     ST64(m.rows + ROWS_COUNT, 0);
     for (int i = 0; i < n; i++) {
         ST64(row, S.page ? S.kind + (uint64_t)i : S.own[i]);
@@ -373,7 +417,7 @@ static bool build(Cpu *c, uint64_t view, int sel, int first) {
     CALL(c, FN_PANEL_SCROLL, panel, (uint64_t)first);
     CALL(c, FN_PANEL_CURSOR, panel, (uint64_t)(sel - first), 0);
     CALL(c, FN_PANEL_BUILD, panel);
-    if (!good) guide_show(c, view);
+    if (!good) pages_show(c, view);
     TRACE("page %d of %d: %d rows, row %d, kind %x selected\n", S.page, S.npages, n, sel, LD32(view + VIEW_KIND));
     return good;
 }
@@ -391,7 +435,7 @@ static bool page_open(Cpu *c, uint64_t view, int page) {
     S.page = page;
     rows_count(n);
     bool r = build(c, view, 0, 0);
-    if (r) guide_show(c, view);
+    if (r) pages_show(c, view);
     return r;
 }
 
@@ -405,10 +449,10 @@ static void guide_show(Cpu *c, uint64_t view) {
     uint16_t t[GUIDE_MAX + 1], end[32];
     if (want) snprintf(place, sizeof place, " %d/%d", S.page + 1, S.npages);
     int nend = utf16(place, end, 31, false), n = 0;
-    if (want) n = utf16(S.page ? g_tabs[S.page - 1].title : TR("Settings", "Ajustes"), t, GUIDE_MAX - nend, false);
+    if (want) n = utf16(page_title(S.page), t, GUIDE_MAX - nend, false);
     memcpy(t + n, end, (size_t)nend * 2);
     if (!buffer_put(buf, t, n + nend)) return;
-    uint64_t sp = c->sp, at = scratch(c);
+    uint64_t sp = c->sp, at = scratch(c, 64);
     ST64(at, buf);
     CALL(c, FN_GUIDE_ENTRY, guide, 2, want ? ICON_X : ICON_NONE, at);
     c->sp = sp;
@@ -416,14 +460,149 @@ static void guide_show(Cpu *c, uint64_t view) {
     S.guide = want;
 }
 
+// ------------------------------------------------------------------ the row of tab names
+static uint64_t name_hash(const char *s) {
+    uint64_t h = 0xcbf29ce484222645ull;  // (FNV-1a with the game's own start value)
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ull;
+    return h;
+}
+
+enum { NAME_ROOM = 80 };
+static uint64_t name_put(uint64_t at, const char *s) {  // a Name for the game, its text right behind it
+    size_t n = strlen(s);
+    ST64(at, name_hash(s)), ST64(at + 8, at + 32), ST64(at + 16, n), ST64(at + 24, 0);
+    for (size_t i = 0; i <= n; i++) ST8(at + 32 + i, s[i]);
+    return at;
+}
+
+// "" is the widget. The rest is its bar and the title's box, both hidden here
+static const char *const k_tab_parts[] = {"", "_W_base_00", "_W_heading_00", "_W_heading_ds_00"};
+enum { TAB_PARTS = sizeof k_tab_parts / sizeof *k_tab_parts };
+#define TAB_PARENT "pane_N_wacl_00"
+static void tab_pane(char out[NAME_ROOM - 32], int widget, int part) {
+    snprintf(out, NAME_ROOM - 32, "pane_L_settings_list_%02d%s", TAB_SLOT + widget, k_tab_parts[part]);
+}
+
+static uint64_t pane_find(uint64_t table, uint64_t count, const char *name) {
+    uint64_t hash = name_hash(name), i = 0;
+    while (i < count && LD64(table + i * ENTRY_SIZE) != hash) i++;
+    uint64_t pane = i < count ? LD64(table + i * ENTRY_SIZE + ENTRY_PANE) : 0;
+    return ok(pane, PANE_SIZE) ? pane : 0;
+}
+
+// Looks at everything the tab row will write to before anything is written: whole or not at all
+static bool tabs_find(Cpu *c, uint64_t view) {
+    uint64_t panel = call_named(c, FN_FIND_PANEL, view, &k_panel), buf = template_buffer(view);
+    uint64_t panes = ok(panel, PANEL_SIZE) ? LD64(panel + PANEL_PANES) : 0;
+    uint64_t text = ok(panes, PANES_SIZE) ? LD64(panes + PANES_TEXT) : 0;
+    uint64_t table = ok(text, TEXT_SIZE) ? LD64(text + TEXT_PANES) : 0, count = table ? LD64(text + TEXT_PANE_COUNT) : 0;
+    char name[NAME_ROOM - 32] = "the pane table";
+    bool good = ok(buf, BUF_SIZE) && LD8(buf + BUF_VALID) && count && count < 0x10000 && ok(table, count * ENTRY_SIZE);
+    if (good) snprintf(name, sizeof name, TAB_PARENT), good = pane_find(table, count, name);
+    for (int i = 0; good && i < TAB_WIDGETS * TAB_PARTS; i++) {
+        tab_pane(name, i / TAB_PARTS, i % TAB_PARTS);
+        uint64_t pane = pane_find(table, count, name);
+        good = pane && ok(LD64(pane + PANE_PARENT), PANE_SIZE);  // (it is taken out of its parent first)
+    }
+    if (good) S.panes = panes;
+    else LOG("[options] no row of tab names this time: %s isn't as expected\n", name);
+    return good;
+}
+
+static void tabs_place(Cpu *c, uint64_t view, int n) {  // room for n names, centred
+    const char *e = getenv("CEUS_OPTIONS_TABS");
+    float y = e && *e ? strtof(e, NULL) : 434;
+    uint64_t sp = c->sp, name = scratch(c, 2 * NAME_ROOM + 16), other = name + NAME_ROOM, at = other + NAME_ROOM;
+    for (int i = 0; i < TAB_WIDGETS; i++) {
+        uint64_t slot = TAB_SLOT + (uint64_t)i;
+        char s[NAME_ROOM - 32];
+        tab_pane(s, i, 0), name_put(name, s);
+        if (i * TAB_BOXES >= n) {
+            if (S.moved[i]) CALL(c, FN_PANE_VISIBLE, S.panes, name, 0);
+            continue;
+        }
+        if (!S.moved[i]) CALL(c, FN_PANE_PARENT, S.panes, name_put(other, TAB_PARENT), name);
+        S.moved[i] = true;
+        float to[2] = {(float)(i * TAB_BOXES) * TAB_PITCH - (float)(n - 1) / 2 * TAB_PITCH + TAB_MIDDLE, y};
+        uint32_t bits[2];
+        memcpy(bits, to, sizeof bits);
+        ST32(at, bits[0]), ST32(at + 4, bits[1]);
+        CALL(c, FN_PANE_PLACE, S.panes, name, at);
+        for (int part = 1; part < TAB_PARTS; part++) {
+            tab_pane(s, i, part);
+            CALL(c, FN_PANE_VISIBLE, S.panes, name_put(other, s), 0);
+        }
+        CALL(c, FN_ROW_TITLE, view, slot, LABEL(KIND_TABS, TABS_SHOWN));  // (no such box: an empty text)
+        shape(c, view, slot, 1);
+        // (not through the widget's control: the list would hide every shown one when it is built again)
+        CALL(c, FN_PANE_VISIBLE, S.panes, name, 1);
+    }
+    c->sp = sp;
+    S.tabs = n;
+    TRACE("tab row: room for %d of %d names, height %g\n", n, S.npages, y);
+}
+
+static int tabs_first(void) {  // the page in the first box: the one shown stays in sight, with two before it if there are
+    int first = S.page - 2, last = S.npages - TABS_SHOWN;
+    if (first > last) first = last;
+    return first < 0 ? 0 : first;
+}
+
+static int tab_text(int i, uint16_t out[TITLE_MAX + 1]) {  // "<" and ">" at the ends where there are more
+    int page = tabs_first() + i, n = 0, room = TAB_ROOM, w = 0, fit = 0;
+    if (!S.on || i >= TABS_SHOWN || page >= S.npages) return 0;
+    bool before = !i && page, after = i == TABS_SHOWN - 1 && page < S.npages - 1;
+    if (before) out[n++] = '<', out[n++] = ' ';
+    room -= (before + after) * 2 * TAB_LATIN;
+    uint16_t t[128];
+    int len = utf16(page_title(page), t, 127, false);
+    for (int k = 0; k < len; k++) {
+        w += columns(t[k]) == 2 ? TAB_WIDE : TAB_LATIN;
+        if (w <= room - TAB_LATIN) fit = k + 1;
+    }
+    if (w > room) len = cut(t, fit), t[len++] = 0x2026;
+    memcpy(out + n, t, (size_t)len * 2), n += len;
+    if (after) out[n++] = ' ', out[n++] = '>';
+    return n;
+}
+
+static void tabs_show(Cpu *c, uint64_t view) {
+    int n = !S.on || S.npages < 2 ? 0 : S.npages < TABS_SHOWN ? S.npages : TABS_SHOWN;
+    if (S.no_tabs || (!n && !S.tabs)) return;
+    if (!S.panes && !tabs_find(c, view)) { S.no_tabs = true; return; }
+    if (n != S.tabs) tabs_place(c, view, n);
+    int lit = S.page - tabs_first();
+    for (int i = 0; i * TAB_BOXES < n; i++) {
+        uint64_t slot = TAB_SLOT + (uint64_t)i;
+        for (int k = 0; k < TAB_BOXES; k++)  // (all three: a box without a tab still has the layout's text)
+            CALL(c, FN_ROW_COLUMN, view, (uint64_t)k, slot, LABEL(KIND_TABS, (uint64_t)(i * TAB_BOXES + k)));
+        CALL(c, FN_LIGHT_COLUMN, view, lit / TAB_BOXES == i ? (uint64_t)(lit % TAB_BOXES) : 0xffffffffu, TAB_BOXES, slot, 1);
+    }
+}
+
+static void pages_show(Cpu *c, uint64_t view) {  // which page this is: at the bottom, and in the row of names
+    guide_show(c, view);
+    tabs_show(c, view);
+}
+
+// The arrow beside the selected row is put there once, by where the row is at that moment: with a page still sliding in
+// that is beside its place. So it is put there again in every pass up to the first one after the slide.
+static void cursor_follow(Cpu *c, uint64_t view) {
+    bool over = CALL(c, FN_NO_ANIMATION, view) & 1;
+    uint64_t panel = call_named(c, FN_FIND_PANEL, view, &k_panel);
+    uint64_t cursor = ok(panel, PANEL_SIZE) ? LD64(panel + PANEL_CURSOR) : 0;
+    if (ok(cursor, CURSOR_SIZE) && LD64(cursor) == MAIN_BASE + CURSOR_VTABLE) ST8(cursor + CURSOR_PLACE, 1);
+    S.sliding = !over;
+}
+
 // Follows what changed in the registry: tabs and entries that came, went or are hidden now, and other values. Only from
 // the pad hook: the panel is in the middle of its rows in the other ones.
 static void sync(Cpu *c, uint64_t view) {
-    int page = S.page, npages = S.npages;
+    int page = S.page;
     Tab now = {.id = ""};
     if (page) now = g_tabs[page - 1];
     S.changed = false;
-    tabs_read();
+    bool other = tabs_read();
     if (page) {
         page = 0;
         for (int i = 1; i < S.npages; i++) if (!strcmp(g_tabs[i - 1].id, now.id)) page = i;
@@ -433,9 +612,8 @@ static void sync(Cpu *c, uint64_t view) {
             return;
         }
     }
-    bool guide = page != S.page || npages != S.npages || (page && strcmp(now.title, g_tabs[page - 1].title));
     S.page = page;
-    if (guide) guide_show(c, view);
+    if (other) pages_show(c, view);
     if (!page) return;
 
     int n = rows_read(now.id, g_new), sel = (int)(LD32(view + VIEW_KIND) - S.kind);
@@ -463,17 +641,6 @@ static void sync(Cpu *c, uint64_t view) {
 }
 
 // ------------------------------------------------------------------ one row on its widget
-static void shape(Cpu *c, uint64_t view, uint64_t slot, float frame) {
-    GameRegs r;
-    game_regs_save(c, &r);
-    uint32_t bits;
-    memcpy(&bits, &frame, 4);
-    c->v[0] = bits;
-    c->x[0] = view, c->x[1] = slot;
-    guest_call(c, MAIN_BASE + FN_ROW_SHAPE);
-    game_regs_restore(c, &r);
-}
-
 static void row_draw(Cpu *c, uint64_t view, uint32_t kind, uint64_t slot, bool focused, bool texts) {
     const Row *r = row_of(kind);
     uint64_t col = 0, cols = 2;
@@ -521,6 +688,7 @@ static int label_text(uint64_t label, uint16_t out[TITLE_MAX + 1]) {
     int part = (int)(label & 0xff);
     const Row *r = row_of((uint32_t)label >> 8);
     char b[128] = "";
+    if ((uint32_t)label >> 8 == KIND_TABS) return tab_text(part, out);
     if (!r) return 0;
     if (part == PART_TITLE) return utf16(r->label, out, TITLE_MAX, false);
     if (part == PART_VALUE) snprintf(b, sizeof b, "%s", r->value);
@@ -546,7 +714,8 @@ GAME_HOOK(options_build_list, MAIN_BASE + FN_BUILD_LIST) {
     }
     if (!good) { give_up(view, "the game's rows aren't the ones expected"); return; }
     S.nown = (int)m.count;
-    S.on = true;
+    S.on = S.opened = true;
+    settings_picture_still(STILL_S);
     tabs_read();
     TRACE("opened: %d rows of the game, %d pages\n", S.nown, S.npages);
 }
@@ -642,7 +811,7 @@ GAME_HOOK(options_set_text, MAIN_BASE + FN_SET_TEXT) {
 GAME_HOOK(options_key_guide, MAIN_BASE + FN_KEY_GUIDE) {
     uint64_t view = c->x[0];
     options_key_guide_original(c);
-    if (mine(view)) S.guide = false, guide_show(c, view);
+    if (mine(view)) S.guide = false, pages_show(c, view);
 }
 
 static void confirm(Cpu *c, uint64_t view) {
@@ -660,6 +829,8 @@ static void confirm(Cpu *c, uint64_t view) {
 GAME_HOOK(options_pad, MAIN_BASE + FN_PAD) {
     uint64_t view = c->x[0], pad = c->x[1];
     if (mine(view) && ok(pad, PAD_SIZE) && LD64(view + VIEW_CALLBACK) && !LD8(view + VIEW_CLOSING)) {
+        settings_picture_still(STILL_S);
+        if (S.sliding) cursor_follow(c, view);
         uint64_t pressed = LD64(pad + PAD_PRESSED);
         if (pressed & (PRESS_X | PRESS_ZR)) S.turn = 1;
         else if (pressed & PRESS_ZL) S.turn = -1;
@@ -673,6 +844,7 @@ GAME_HOOK(options_pad, MAIN_BASE + FN_PAD) {
             S.turn = 0;
             if (turn && S.on && S.npages > 1 && page_open(c, view, (S.page + turn + S.npages) % S.npages)) {
                 CALL(c, FN_ANIMATE, view, turn > 0 ? SLIDE_FROM_RIGHT : SLIDE_FROM_LEFT);
+                S.sliding = true;
                 call_named(c, FN_SOUND, 0, &k_snd_tab);
             }
         }
@@ -684,9 +856,23 @@ GAME_HOOK(options_view_end, MAIN_BASE + FN_VIEW_END) {
     if (S.view && c->x[0] == S.view) {
         TRACE("closed\n");
         if (S.on) ceus_settings_flush();
+        if (S.on && !S.menu) settings_picture_still(MENU_GONE_S);
         memset(&S, 0, sizeof S);
     }
     __attribute__((musttail)) return options_view_end_original(c);
+}
+
+// The still picture behind the pause menu is made once, when it opens: a change that would lose it waits until the menu
+// is over (settings_picture_choose). Its last frames come after this function's last one. Other menus run here too, some
+// perhaps for as long as the game does: only the one with our screen counts.
+GAME_HOOK(options_menu, MAIN_BASE + FN_MENU) {
+    uint64_t menu = c->x[0];
+    options_menu_original(c);
+    if (S.opened) g_menu = menu, S.opened = false, S.menu = true;
+    if (!g_menu || menu != g_menu) return;
+    bool over = c->x[0] & 1;
+    settings_picture_still(over ? MENU_GONE_S : STILL_S);
+    if (over) g_menu = 0;
 }
 
 static bool ready(void) {  // all or nothing: half of them would show rows nobody answers for
@@ -696,4 +882,4 @@ static bool ready(void) {  // all or nothing: half of them would show rows nobod
            options_key_guide_original && options_view_end_original;
 }
 
-RT_ON_RESET(options_reset) { memset(&S, 0, sizeof S); }
+RT_ON_RESET(options_reset) { memset(&S, 0, sizeof S), g_menu = 0; }

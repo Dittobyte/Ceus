@@ -84,11 +84,26 @@ In C++, fill in a variable instead: `CeusSetting s{}; s.size = sizeof s; s.id = 
 - **`choice_keys`.** If you translate the choices, give fixed names here. They are saved instead of the texts.
 - **Changing the list.** `ceus_settings_set_choices` gives a choice a new list. `ceus_settings_remove` removes one entry. `ceus_settings_remove_all("mymod")` removes everything that starts with `mymod.`.
 
+## In the game's settings screen
+
+The player opens the settings in the pause menu. The game's own settings are the first page, and every tab with a visible entry is one more page. X or ZR goes to the next page, ZL to the one before.
+
+The names of the pages are in a row at the top, with the current one highlighted.
+
+- About 13 Latin letters fit in a name, or 7 Chinese, Japanese or Korean characters. Longer names are cut and end in "…", so give your tab a short title.
+- The row shows six names. With more pages it moves along with the player, and `<` and `>` in the outer names show that there are more. Those two names have room for two letters less.
+- Ceus itself has six tabs, so a tab of yours usually is the eighth page. If you have only a few entries, one of Ceus's tabs may be a better place.
+
+"Restore Defaults" (Y) puts every entry of the page back to its `default_value`.
+
+For testing, `CEUS_OPTIONS_LOG=1` writes pages, rows and changes to the log. `CEUS_OPTIONS_SCREEN=0` leaves the game's screen as it is, without any of our pages.
+
 ## Rules
 
 - Start every id with your mod's name and a dot. Use letters, digits, `_`, `-` and `.`, up to 95 characters.
 - Never change an id after a release. It is the name of the player's saved value.
-- Keep descriptions under 120 characters. The game's info box is small.
+- Keep descriptions under about 96 characters: the game's info box has two lines of 48. Ceus adds a sentence of up to 27 characters for `CEUS_SETTING_RESTART`, and one of 25 while an entry is greyed out, so keep those descriptions under about 65. What does not fit is cut and ends in "…".
+- Labels keep 41 characters, but only about 22 are visible. Put the important word first.
 - Check the result if you want to know what went wrong. Less than 0 is an error, and the log says which entry and why.
 - You can add entries from any thread. Callbacks run on the thread that made the change, normally the game's. Keep them short.
 - `on_change` is not called for the value loaded at the start. Read it once after adding, as the example does.

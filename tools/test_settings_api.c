@@ -57,6 +57,13 @@ bool ceus_cheats_is_incompatible(int i) { return k_cheats[i].incompat; }
 bool ceus_cheats_on(int i) { return g_cheat_on[i]; }
 void ceus_cheats_set(int i, bool on) { g_cheat_on[i] = on; }
 
+// Where the release's settings file is: in a test only where the test says
+bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
+    const char *e = getenv("CEUS_TEST_DEFAULTS");
+    assert(!strcmp(name, "ceus-default.ini"));
+    return e && (size_t)snprintf(out, n, "%s", e) < n;
+}
+
 // ---- helpers
 #define ADD(...) ceus_settings_add(&(CeusSetting){.size = sizeof(CeusSetting), __VA_ARGS__})
 #define N(a) ((int)(sizeof(a) / sizeof *(a)))
@@ -319,6 +326,36 @@ static void test_store(const char *step) {
 
 static int chars(const char *s) { int n = 0; for (; *s; s++) n += (*s & 0xc0) != 0x80; return n; }
 
+// The settings screen's info box: two lines of 48 characters, with the sentence it adds (runtime/hle/options_screen.c)
+static int box_lines(const char *text, const char *note) {
+    char b[700];
+    int lines = 1, col = 0;
+    snprintf(b, sizeof b, "%s%s%s", text, *note ? " " : "", note);
+    for (char *w = strtok(b, " "); w; w = strtok(NULL, " ")) {
+        if (col && col + 1 + chars(w) > 48) lines++, col = 0;
+        col += (col > 0) + chars(w);
+        assert(col <= 48);
+    }
+    return lines;
+}
+static int g_greyed;
+static void texts_fit(bool greyed_only) {  // every entry, also those hidden now
+    CeusSettingTabInfo t;
+    CeusSettingInfo i;
+    int bad = 0;
+    for (int k = 0; ceus_settings_tab_info(k, &t); k++)
+        for (int n = 0; ceus_settings_entry_info(t.id, n, &i); n++) {
+            if (greyed_only && i.enabled) continue;
+            const char *note = !i.enabled ? UI_TR("Not available right now.", "Indisponível agora.") :
+                               i.flags & CEUS_SETTING_RESTART ? UI_TR("Applies at the next start.", "Vale no próximo início.") : "";
+            g_greyed += !i.enabled;
+            if (box_lines(i.description, note) <= 2) continue;
+            fprintf(stderr, "%s (%d characters): %s %s\n", i.id, chars(i.description) + 1 + chars(note), i.description, note);
+            bad++;
+        }
+    assert(!bad);
+}
+
 static void test_rows(bool list) {
     settings_load();
     settings_game_runs(true);
@@ -337,7 +374,7 @@ static void test_rows(bool list) {
             CeusSettingInfo i, j;
             assert(ceus_settings_entry_info(ti.id, k, &i) && !strncmp(i.id, "ceus.", 5));
             if (list) printf("  %-34s %-34s = %s%s | %s\n", i.id, i.label, i.value_text, i.flags & CEUS_SETTING_RESTART ? " [restart]" : "", i.description);
-            assert(i.description[0] && chars(i.description) <= 120 && strcmp(i.label, i.id));
+            assert(i.description[0] && strcmp(i.label, i.id));
             if (i.type == CEUS_SETTING_ACTION) continue;
             if (i.value != i.default_value && strncmp(i.id, "ceus.hdr", 8)) { fprintf(stderr, "%s: %g, default %g\n", i.id, i.value, i.default_value); abort(); }
             // every value sticks and reads back, then the default
@@ -353,6 +390,15 @@ static void test_rows(bool list) {
     }
     printf("%d entries\n", total);
     if (list) return;
+    // every text fits, also with what is added to it when the entry can't be used
+    texts_fit(false);
+    Settings was = g_settings;
+    g_settings.gtao = g_settings.ssgi = 0, g_settings.shadow_res = 1, g_settings.res_mode = RES_MATCH, g_settings.hdr = false;
+    g_settings.rumble = false, g_settings.mouse_camera = MOUSE_CAM_OFF;
+    g_greyed = 0;
+    texts_fit(true);
+    assert(g_greyed == 6 + MOUSEB_COUNT + 2);  // (all that have a condition; and two cheats)
+    g_settings = was;
     // side effects and conditions
     ceus_settings_flush();
     UNTIL(g_prompts_made && g_draw_applied && g_cheats_saved);
@@ -461,6 +507,59 @@ static void test_later(void) {
     assert(g_draw_applied == n + 1);
 }
 
+// Restore Defaults on every entry, from other values: what they are then
+static void test_defaults(void) {
+    settings_load();
+    ceus_settings_rows_init();
+    CeusSettingTabInfo t;
+    CeusSettingInfo i;
+    for (int step = 0; step < 3; step++)  // (the reset from the last one to the first, then again, as the screen does)
+        for (int k = 0; ceus_settings_tab_info(k, &t); k++)
+            for (int m = 0; m < t.entry_count; m++) {
+                assert(ceus_settings_entry_info(t.id, step == 1 ? t.entry_count - 1 - m : m, &i));
+                if (i.type == CEUS_SETTING_ACTION) continue;
+                double away = i.type == CEUS_SETTING_SLIDER ? (i.default_value == i.max ? i.min : i.max) :
+                              i.type == CEUS_SETTING_TOGGLE ? !i.default_value : i.default_value ? 0 : 1;
+                if (step) ceus_settings_reset(i.id);
+                else ceus_settings_set(i.id, away);
+            }
+    for (int k = 0; ceus_settings_tab_info(k, &t); k++)
+        for (int n = 0; ceus_settings_entry_info(t.id, n, &i); n++) {
+            if (i.type == CEUS_SETTING_ACTION) continue;
+            if (i.enabled && i.visible && i.value != i.default_value) { fprintf(stderr, "%s: %g, not %g\n", i.id, i.value, i.default_value); abort(); }
+            printf("%s=%g\n", i.id, i.default_value);
+        }
+    printf("in use: %d %d %d %d %d\n", g_settings.res_mode, g_settings.upscaler, g_settings.antialias, g_settings.tex_hd, g_settings.aniso16);
+}
+
+// The resolution and the aspect ratio wait while a menu shows its still picture, but are saved and shown at once
+static void test_picture(void) {
+    later_start();
+    int res = g_settings.res_mode;
+    settings_picture_still(60);
+    ceus_settings_set("ceus.aspect", ASPECT_ORIGINAL), ceus_settings_set("ceus.resolution", 8);
+    text_is("ceus.resolution", "2x"), text_is("ceus.aspect", "Original 16:9");
+    assert(info("ceus.upscaler").enabled && settings_picture().res_mode == 2);
+    UNTIL(file_has("ceus.ini", "resolution = 2x\n") && file_has("ceus.ini", "aspect = original\n"));
+    usleep(100000);
+    assert(g_settings.res_mode == res && g_settings.res_auto && g_settings.aspect == ASPECT_UNLOCKED);
+    ceus_settings_set("ceus.resolution", 3);
+    assert(!info("ceus.upscaler").enabled);
+    ceus_settings_set("ceus.resolution", 9);
+    settings_picture_still(0.1);  // the menu is over
+    UNTIL(g_settings.res_mode == 3 && !g_settings.res_auto && g_settings.aspect == ASPECT_ORIGINAL);
+    UNTIL(file_has("ceus.ini", "resolution = 3x\n"));
+    assert(!settings_picture_apply(false));
+    ceus_settings_set("ceus.resolution", 0);  // (no menu: at once)
+    assert(g_settings.res_mode == RES_Q25);
+    settings_picture_still(60), ceus_settings_set("ceus.resolution", 6);
+    assert(g_settings.res_mode == RES_Q25);
+    settings_game_runs(false);  // the game starts again without a restart of Ceus
+    assert(g_settings.res_mode == 1 && file_has("ceus.ini", "resolution = 1x\n"));
+    settings_picture_still(60), ceus_settings_set("ceus.resolution", 10);
+    exit(0);  // (Python looks at the file)
+}
+
 // Leaves with saves pending, or (exit2) with one being written and a change made meanwhile
 static void test_exit(bool writing) {
     later_start();
@@ -480,11 +579,14 @@ int main(int argc, char **argv) {
         assert(ADD(.id = "u.a", .type = CEUS_SETTING_TOGGLE) == 0 && ceus_settings_set("u.a", 1) == 0 && ceus_settings_get("u.a") == 1);
     } else if (!strcmp(argv[1], "rows") || !strcmp(argv[1], "list")) test_rows(argv[1][0] == 'l');
     else if (!strcmp(argv[1], "later")) test_later();
+    else if (!strcmp(argv[1], "defaults")) test_defaults();
+    else if (!strcmp(argv[1], "picture")) test_picture();
     else if (!strcmp(argv[1], "exit1") || !strcmp(argv[1], "exit2")) test_exit(argv[1][4] == '2');
     else if (!strcmp(argv[1], "nocheats")) {
         g_ncheats = 0;
         ceus_settings_rows_init();
         assert(ceus_settings_entry_count("cheats") == 1 && !info("ceus.cheats_none").enabled);
+        texts_fit(false);
     } else test_ids(), test_tabs(), test_values(), test_callbacks(), test_removal(), test_threads();
     return 0;
 }

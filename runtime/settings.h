@@ -175,6 +175,18 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_save(void);
+// What a new player starts with, which "Restore Defaults" gives: the built-in values, and over them those of the
+// settings file the release brings (path, or NULL). false: there is no such file, so only the built-in ones
+bool settings_defaults(const char *path, Settings *out);
+
+// The settings that make the renderer build its targets anew when they change. The game keeps a still picture of the
+// world behind its pause menu in one of them, made once: anew is black, until the menu closes. So the game's settings
+// screen chooses them here: shown and saved at once, in g_settings when the picture isn't needed any more.
+typedef struct { int aspect, res_mode; bool res_auto; } SettingsPicture;
+SettingsPicture settings_picture(void);        // as chosen
+void settings_picture_choose(SettingsPicture p);
+void settings_picture_still(double seconds);   // the picture is needed for that long from now on
+bool settings_picture_apply(bool now);         // what waits into g_settings if its time has come, or now. true: it still waits
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match

@@ -2,6 +2,8 @@
 // settings screen. The fakes below keep the screen's objects at real guest addresses, call back into the hooks as the
 // game does, and fill every register a callee may change with junk.
 #include <pthread.h>
+#include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -31,6 +33,9 @@ void settings_save(void) {}
 void ceus_cheats_save(void) {}
 void launcher_prompts_refresh(void) {}
 void ceus_draw_distance_apply_live(bool (*stop)(void)) {}
+bool settings_picture_apply(bool now) { return false; }
+static double g_still;  // what the screen said last about the picture behind the menu
+void settings_picture_still(double seconds) { g_still = seconds; }
 
 // ------------------------------------------------------------------ guest memory
 #define ARENA HEAP_BASE
@@ -72,7 +77,7 @@ static void resets_run(void) {
 
 typedef void (*Fake)(Cpu *c);
 typedef struct { uint32_t at; Fake fn; GameHookFn hook; int calls; } Fn;
-#define NFNS 30
+#define NFNS 34
 static Fn g_fns[NFNS];
 static int fn_find(uint64_t addr);
 static uint32_t g_seed = 1;
@@ -141,6 +146,22 @@ static char g_info[1024], g_bar[5][128];
 static int g_bar_icon[5], g_game_reset, g_game_change, g_anim, g_anim_last, g_sounds;
 static uint64_t g_sound;
 static uint64_t g_push_most = ~0ull;
+// The list takes the first free one of its 14 row widgets and never needs more than 10; TABS and up are the tab row's
+enum { TABS = 12 };
+// The arrow beside the selected row: placed late in a frame by where the row is then, only when it is told to
+static uint64_t g_arrow;
+static int g_arrow_off;     // how far beside its place it is
+static bool g_arrow_lost;   // (a test takes the way to it away)
+static bool g_menu_over;
+static uint64_t g_panes, g_table;  // (what the pane functions work on, the table of names)
+static char g_log[4000];           // what was done to the tab row, in order
+static void note(const char *fmt, ...) {
+    va_list ap;
+    size_t n = strlen(g_log);
+    va_start(ap, fmt);
+    if (n < sizeof g_log - 100) vsnprintf(g_log + n, sizeof g_log - n, fmt, ap);
+    va_end(ap);
+}
 
 static void narrow(uint64_t buf, char *out) {  // (only what the tests write: up to U+FFFF, and pairs)
     uint64_t t = LD64(buf + 0x58);
@@ -199,6 +220,7 @@ static void f_push(Cpu *c) {
 static void f_bind(Cpu *c) {
     uint32_t kind = LD32(rows_data() + 8 * c->x[1]), slot = (uint32_t)c->x[3];
     uint64_t view = c->x[0];
+    CHECK(slot < 10);
     if (kind > 0xb) { junk(c, 0); return; }
     GO(c, 0x112f804, view, slot, 0x1000 + kind, 0x2000 + kind, 0x3000 + kind);
     GO(c, 0x11302f4, view, kind, slot, LD32(view + 0x5b8) == kind);
@@ -256,6 +278,7 @@ static void f_key_guide(Cpu *c) {
     junk(c, 0);
 }
 static void f_view_end(Cpu *c) { junk(c, 0); }
+static void f_menu(Cpu *c) { junk(c, g_menu_over); }
 
 // (what the hooks call)
 static uint64_t pane(int slot, int what) {  // what: 0 title, 1 number, 10 * (column + 1) + colour
@@ -263,10 +286,11 @@ static uint64_t pane(int slot, int what) {  // what: 0 title, 1 number, 10 * (co
     ST64(n, (uint64_t)slot << 8 | (uint64_t)what);
     return n;
 }
-static void f_title(Cpu *c) { GO(c, 0x1130458, c->x[0], c->x[2], pane((int)c->x[1], 0)); junk(c, 0); }
+static void f_title(Cpu *c) { if (c->x[1] >= TABS) note("title%d ", (int)c->x[1]); GO(c, 0x1130458, c->x[0], c->x[2], pane((int)c->x[1], 0)); junk(c, 0); }
 static void f_column(Cpu *c) {
     uint64_t view = c->x[0], col = (uint32_t)c->x[1], slot = c->x[2], label = c->x[3];
     CHECK(col < 3);
+    if (slot >= TABS) note("text%d.%d ", (int)slot, (int)col);
     for (int v = 0; v < 3; v++) GO(c, 0x1130458, view, label, pane((int)slot, (int)(col + 1) * 10 + v));
     junk(c, 0);
 }
@@ -276,6 +300,7 @@ static void shape_set(int slot, uint64_t v0) {
     memcpy(&f, &bits, 4);
     CHECK(f == 0 || f == 1 || f == 2);
     g_w[slot].shape = (int)f;
+    if (slot >= TABS) note("shape%d=%d ", slot, (int)f);
 }
 static void f_shape(Cpu *c) { shape_set((int)c->x[1], (uint64_t)c->v[0]); junk(c, 0); }
 static void f_two(Cpu *c) {
@@ -295,6 +320,7 @@ static void f_slider(Cpu *c) {
 static void f_light(Cpu *c) {
     int slot = (int)c->x[3];
     g_w[slot].lit = (int)c->x[1], g_w[slot].cols = (int)c->x[2], g_w[slot].focused = c->x[4] & 1;
+    if (slot >= TABS) note("light%d=%d ", slot, g_w[slot].lit);
     junk(c, 0);
 }
 static void f_draw_slider(Cpu *c) {
@@ -308,7 +334,7 @@ static void f_show_text(Cpu *c) {
     CHECK(c->x[0] == g_text && c->x[2] == 10);
     int slot = (int)(LD64(c->x[1]) >> 8), what = (int)(LD64(c->x[1]) & 255), n = LD16(g_tpl + 0x7a);
     CHECK(slot < 14);
-    CHECK(n <= (what == 0 ? 41 : what == 1 ? 12 : 33));
+    CHECK(n <= (what == 0 ? 41 : what == 1 ? 12 : slot >= TABS ? 13 : 33));
     char *to = what == 0 ? g_w[slot].title : what == 1 ? g_w[slot].number : g_w[slot].col[what / 10 - 1];
     narrow(g_tpl, to);
     junk(c, 0);
@@ -320,12 +346,25 @@ static void f_find_guide(Cpu *c) { CHECK(c->x[0] == g_view + 0x180 && LD64(c->x[
 static void f_scroll(Cpu *c) { ST32(c->x[0] + 0x914, c->x[1]); junk(c, 0); }
 static void f_cursor(Cpu *c) { ST32(c->x[0] + 0x910, c->x[1]); CHECK(!(c->x[2] & 1)); junk(c, 0); }
 static int slot_of(int row) {
-    int first = (int)LD32(g_window + 0x10);
-    return row >= first && row < first + (int)LD32(g_window + 0x24) && row < (int)rows_count() ? row % 14 : -1;
+    for (int i = 0; row >= 0 && i < TABS; i++) if (g_w[i].row == row) return i;
+    return -1;
+}
+static int slot_take(int row) {  // those that went out of sight are given back first
+    int first = (int)LD32(g_window + 0x10), i = 0;
+    for (int k = 0; k < TABS; k++) if (g_w[k].row < first || g_w[k].row >= first + (int)LD32(g_window + 0x24)) g_w[k].row = -1;
+    if (slot_of(row) >= 0) return slot_of(row);
+    while (g_w[i].row >= 0) i++;
+    CHECK(i < 10);
+    return i;
+}
+static void row_in(Cpu *c, int row) {
+    int slot = slot_take(row);
+    GO(c, 0x112f108, g_view, row, 0, slot);
+    g_w[slot].row = row;
 }
 static void select_row(Cpu *c, uint32_t row, uint32_t first) {  // the cursor to a row: as the panel and the screen do
     if (row + first >= rows_count()) return;
-    ST32(g_window + 0x14, row), ST32(g_window + 0x10, first);
+    ST32(g_window + 0x14, row), ST32(g_window + 0x10, first), ST8(g_arrow + 0x211, 1);
     int now = (int)(row + first), slot = slot_of(now), old = (int)LD32(g_view + 0x5bc);
     uint32_t kind = LD32(g_view + 0x5b8);
     CHECK(slot >= 0);
@@ -339,10 +378,8 @@ static void select_row(Cpu *c, uint32_t row, uint32_t first) {  // the cursor to
     ST32(g_view + 0x5bc, now);
 }
 static void bind_visible(Cpu *c) {
-    for (int r = (int)LD32(g_window + 0x10), i = 0; i < (int)LD32(g_window + 0x24) && r < (int)rows_count(); i++, r++) {
-        GO(c, 0x112f108, g_view, r, 0, slot_of(r));
-        g_w[slot_of(r)].row = r;
-    }
+    for (int r = (int)LD32(g_window + 0x10), i = 0; i < (int)LD32(g_window + 0x24) && r < (int)rows_count(); i++, r++)
+        row_in(c, r);
 }
 static void f_panel_build(Cpu *c) {
     CHECK(c->x[0] == g_panel);
@@ -352,7 +389,7 @@ static void f_panel_build(Cpu *c) {
     ST32(g_window + 0x14, LD32(g_panel + 0x910)), ST32(g_window + 0x10, LD32(g_panel + 0x914));
     int first = (int)LD32(g_window + 0x10), most = (int)rows_count() - (int)LD32(g_window + 0x24);
     CHECK(first >= 0 && first <= (most > 0 ? most : 0) && LD32(g_window + 0x14) < LD32(g_window + 0x24));
-    for (int i = 0; i < 14; i++) memset(&g_w[i], 0, sizeof g_w[i]), g_w[i].row = -1;
+    for (int i = 0; i < TABS; i++) memset(&g_w[i], 0, sizeof g_w[i]), g_w[i].row = -1;
     bind_visible(c);
     select_row(c, LD32(g_window + 0x14), LD32(g_window + 0x10));
     junk(c, 0);
@@ -368,12 +405,83 @@ static void f_guide_entry(Cpu *c) {
 static void f_guide_show(Cpu *c) { CHECK(c->x[1] == 1); g_bar_calls++; junk(c, 0); }
 static void f_sound(Cpu *c) { g_sound = LD64(c->x[0]), g_sounds++; CHECK(LD64(c->x[0] + 8) - MAIN_BASE < 0x4000000 && !LD64(c->x[0] + 24)); junk(c, 1); }
 
+// The panes: a table of name hashes, and like the game's functions these don't cope with a name that isn't in it
+static uint64_t fnv(const char *s) {
+    uint64_t h = 0xcbf29ce484222645ull;
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ull;
+    return h;
+}
+static uint64_t pane_entry(uint64_t hash) {
+    for (uint64_t i = 0, n = LD64(g_text + 0x150); i < n; i++) if (LD64(g_table + 0x30 * i) == hash) return g_table + 0x30 * i;
+    return 0;
+}
+static uint64_t pane_named(const char *fmt, ...) {
+    char b[80];
+    va_list ap;
+    va_start(ap, fmt), vsnprintf(b, sizeof b, fmt, ap), va_end(ap);
+    uint64_t e = pane_entry(fnv(b));
+    CHECK(e);
+    return LD64(e + 0x20);
+}
+static void pane_new(const char *name, uint64_t parent) {
+    uint64_t n = LD64(g_text + 0x150), pane = take(0xd8);
+    ST64(g_table + 0x30 * n, fnv(name)), ST64(g_table + 0x30 * n + 0x20, pane);
+    ST64(g_text + 0x150, n + 1);
+    ST64(pane + 0x18, parent), ST8(pane + 0x58, 1);
+}
+static void panes_new(void) {
+    static const char *const parts[] = {"_W_base_00", "_W_heading_00", "_W_heading_ds_00", "_T_heading_00"};
+    char b[80];
+    g_panes = take(0x60), g_table = take(0x30 * 80);
+    ST64(g_panes + 0x58, g_text), ST64(g_text + 0x148, g_table), ST64(g_panel + 0xe8, g_panes);
+    pane_new("pane_S_scissor_00", take(0xd8)), pane_new("pane_N_wacl_00", take(0xd8));
+    for (int i = 0; i < 14; i++) {
+        snprintf(b, sizeof b, "pane_L_settings_list_%02d", i);
+        pane_new(b, pane_named("pane_S_scissor_00"));
+        uint64_t row = pane_named("%s", b);
+        ST8(row + 0x58, 0);  // (a widget without a row isn't seen)
+        for (int k = 0; k < 4; k++) snprintf(b, sizeof b, "pane_L_settings_list_%02d%s", i, parts[k]), pane_new(b, row);
+    }
+}
+static uint64_t pane_arg(uint64_t name, char *out) {
+    const char *s = (const char *)(uintptr_t)LD64(name + 8);
+    CHECK(LD64(name) == fnv(s) && LD64(name + 16) == strlen(s) && !LD64(name + 24));
+    snprintf(out, 60, "%s", !strncmp(s, "pane_L_settings_list_", 21) ? s + 21 : s);
+    return pane_named("%s", s);
+}
+static void f_pane_parent(Cpu *c) {
+    char a[60], b[60];
+    uint64_t parent = pane_arg(c->x[1], a), pane = pane_arg(c->x[2], b);
+    CHECK(c->x[0] == g_panes && LD64(pane + 0x18));
+    ST64(pane + 0x18, parent);
+    note("%s>%s ", b, a);
+    junk(c, 0);
+}
+static float f32(uint64_t at) { float f; uint32_t b = LD32(at); memcpy(&f, &b, 4); return f; }
+static void f_pane_place(Cpu *c) {
+    char a[60];
+    uint64_t pane = pane_arg(c->x[1], a);
+    CHECK(c->x[0] == g_panes);
+    ST32(pane + 0x30, LD32(c->x[2])), ST32(pane + 0x34, LD32(c->x[2] + 4));
+    note("%s@%g,%g ", a, f32(pane + 0x30), f32(pane + 0x34));
+    junk(c, 0);
+}
+static void f_pane_visible(Cpu *c) {
+    char a[60];
+    uint64_t pane = pane_arg(c->x[1], a);
+    CHECK(c->x[0] == g_panes);
+    ST8(pane + 0x58, (LD8(pane + 0x58) & ~1) | (c->x[2] & 1));
+    note("%s%s ", c->x[2] & 1 ? "+" : "-", a);
+    junk(c, 0);
+}
+
 #define FNS(X) X(112eaa4, f_build_list) X(112f108, f_bind) X(11302f4, f_draw) X(112c700, f_event) X(1130c58, f_info_text) \
-    X(1130458, f_set_text) X(112effc, f_pad) X(1131898, f_key_guide) X(1131b60, f_view_end) X(11329e4, f_push) \
+    X(1130458, f_set_text) X(112effc, f_pad) X(1131898, f_key_guide) X(1131b60, f_view_end) X(26f8de0, f_menu) X(11329e4, f_push) \
     X(11305ec, f_title) X(1130708, f_column) X(1130a04, f_shape) X(112f804, f_two) X(112fa4c, f_slider) X(113116c, f_light) \
     X(1131270, f_draw_slider) X(112cd5c, f_show_info) X(273d080, f_show_text) X(112f074, f_no_anim) X(c7331c, f_animate) \
     X(c2ee24, f_find_panel) X(271e390, f_scroll) X(271e380, f_cursor) X(271857c, f_panel_build) X(271a2d0, f_refresh) \
-    X(c6adf4, f_find_guide) X(2714858, f_guide_entry) X(2714a44, f_guide_show) X(27354b0, f_sound)
+    X(c6adf4, f_find_guide) X(2714858, f_guide_entry) X(2714a44, f_guide_show) X(27354b0, f_sound) \
+    X(2745e8c, f_pane_parent) X(2744e80, f_pane_place) X(2745270, f_pane_visible)
 #define ROW(at_, fn_) {.at = 0x##at_, .fn = fn_},
 static Fn g_fns[NFNS] = {FNS(ROW)};
 static int fn_find(uint64_t addr) {
@@ -381,6 +489,7 @@ static int fn_find(uint64_t addr) {
     return -1;
 }
 static int calls(uint32_t at) { return g_fns[fn_find(MAIN_BASE + at)].calls; }
+static int pane_calls(void) { return calls(0x2745e8c) + calls(0x2744e80) + calls(0x2745270); }
 
 static void hooks_install(int leave_out) {
     const GameHookEntry *a = __start_game_hooks, *z = __stop_game_hooks;
@@ -389,12 +498,12 @@ static void hooks_install(int leave_out) {
     for (; a < z; a++) {
         if (!a->fn) continue;
         int f = fn_find(a->addr);
-        CHECK(f >= 0 && f < 9);
+        CHECK(f >= 0 && f < 10);
         bool in = n++ != leave_out;
         g_fns[f].hook = in ? a->fn : NULL;
         *a->original = in ? g_fns[f].fn : NULL;
     }
-    CHECK(n == 9);
+    CHECK(n == 10);
 }
 
 // ------------------------------------------------------------------ the player
@@ -403,15 +512,19 @@ static void open_screen(void) {
     Cpu *c = &g_cpu;
     g_brk = ARENA;
     g_anim = 0, g_info[0] = 0, g_sounds = 0, g_game_reset = g_game_change = 0;
-    memset(g_w, 0, sizeof g_w);
+    memset(g_w, 0, sizeof g_w), g_log[0] = 0;
+    for (int i = 0; i < TABS; i++) g_w[i].row = -1;
     c->sp = ARENA + ARENA_SIZE;
     g_view = take(0x650), g_state = take(0xb0), g_panel = take(0xa00), g_window = take(0x40), g_guide = take(0x600), g_text = take(0x200);
+    g_arrow = take(0x248), g_arrow_off = 0, g_arrow_lost = false, g_menu_over = false;
+    ST64(g_arrow, MAIN_BASE + 0x416dde8), ST64(g_panel + 0x880, g_arrow);
     g_tpl = buffer_new(0x400), g_res = buffer_new(0x400);
     ST64(g_text + 0x1c0, g_tpl), ST64(g_text + 0x1c8, g_res);
     ST64(g_view + 0x2c8, g_text), ST32(g_view + 0x5b8, 12), ST32(g_view + 0x5bc, 0xffffffffu);
     ST64(g_state + 0x90, g_view);
     ST64(g_panel + 0x8b0, g_window), ST8(g_panel + 0x918, 1), ST32(g_window + 0x20, 1), ST32(g_window + 0x24, 9);
     for (int i = 0; i < 5; i++) ST64(g_guide + 0x498 + 0x30 * i, buffer_new(33));
+    panes_new();
 }
 static void open_rest(void) {
     Cpu *c = &g_cpu;
@@ -439,9 +552,7 @@ static void pass(int b) {  // one input pass: the screen's own buttons, then the
         if (b & UP && row + first > 0) { if (row) row--; else first--; }
         ST32(g_window + 0x10, first);
         if (first != was) {  // the row that came into view
-            int r = first > was ? first + vis - 1 : first;
-            GO(c, 0x112f108, g_view, r, 0, slot_of(r));
-            g_w[slot_of(r)].row = r;
+            row_in(c, first > was ? first + vis - 1 : first);
         }
         select_row(c, (uint32_t)row, (uint32_t)first);
     }
@@ -454,6 +565,8 @@ static void pass(int b) {  // one input pass: the screen's own buttons, then the
     if (b & B) ST8(g_view + 0x640, 1);
     ST64(pad + 0xa8, (uint64_t)(b & 0xf05) | (b & A ? 0x200000000ull : 0) | (b & B ? 0x400000000ull : 0) | (b & Y ? 0x100000000ull : 0));
     CHECK(GO(c, 0x112effc, g_view, pad) == 0);
+    if (LD8(g_arrow + 0x211)) ST8(g_arrow + 0x211, 0), g_arrow_off = g_anim_last == 2 ? g_anim : -g_anim;
+    CHECK(g_anim || !g_arrow_off || g_arrow_lost || LD8(g_view + 0x640));  // (right once the page stands still)
 }
 static void idle(int n) { while (n--) pass(0); }
 static void tap(int b) { pass(b); idle(3); }
@@ -465,7 +578,7 @@ static void screen_dump(void) {
         if (s >= 0) fprintf(stderr, "%s %s: \"%s\" \"%s\" \"%s\" shape %d lit %d/%d step %d \"%s\"\n", g_w[s].focused ? ">" : " ",
                             g_w[s].title, g_w[s].col[0], g_w[s].col[1], g_w[s].col[2], g_w[s].shape, g_w[s].lit, g_w[s].cols, g_w[s].step, g_w[s].number);
     }
-    fprintf(stderr, "[%s]\n", g_info);
+    fprintf(stderr, "[%s]\ntab row: %s\n", g_info, g_log);
 }
 static int cursor(void) { return (int)(LD32(g_window + 0x10) + LD32(g_window + 0x14)); }
 static void shows(int line, int row, const char *title, const char *want) {
@@ -490,7 +603,62 @@ static void shows(int line, int row, const char *title, const char *want) {
 }
 #define SHOWS(row, title, want) shows(__LINE__, row, title, want)
 #define INFO(want) SAME(g_info, want)
-#define BAR(want) SAME(g_bar_icon[2] == 2 ? g_bar[2] : "(nothing on X)", want)
+
+// The tab row as it is seen: its boxes with the lit one in brackets. "": not there
+static const char *tab_row(void) {
+    static char b[600];
+    const char *e = getenv("CEUS_OPTIONS_TABS");
+    int boxes = 0, named = 0;
+    float left = 0;
+    b[0] = 0;
+    for (int s = TABS; s < 14; s++) {
+        uint64_t pane = pane_named("pane_L_settings_list_%02d", s);
+        if (!(LD8(pane + 0x58) & 1)) continue;
+        CHECK(LD64(pane + 0x18) == pane_named("pane_N_wacl_00") && f32(pane + 0x34) == (e ? strtof(e, NULL) : 434));
+        CHECK(!(LD8(pane_named("pane_L_settings_list_%02d_W_base_00", s) + 0x58) & 1) && !g_w[s].title[0]);
+        CHECK(!(LD8(pane_named("pane_L_settings_list_%02d_W_heading_00", s) + 0x58) & 1));
+        CHECK(!(LD8(pane_named("pane_L_settings_list_%02d_W_heading_ds_00", s) + 0x58) & 1));
+        CHECK(g_w[s].shape == 1 && g_w[s].cols == 3 && g_w[s].focused);
+        if (!boxes) left = f32(pane + 0x30) - 35;
+        CHECK(fabsf(f32(pane + 0x30) - 35 - left - 257.5f * (float)boxes) < 0.01f);  // (one even row)
+        for (int i = 0; i < 3; i++, boxes++) {
+            if (g_w[s].col[i][0]) CHECK(named == boxes), named++;  // (the empty ones last)
+            snprintf(b + strlen(b), sizeof b - strlen(b), g_w[s].lit == i ? "%s[%s]" : "%s%s", boxes ? "|" : "", g_w[s].col[i]);
+        }
+    }
+    if (boxes) {
+        CHECK(fabsf(left + 257.5f * (float)(named - 1) / 2) < 0.01f);  // (in the middle)
+        for (size_t n = strlen(b); n && b[n - 1] == '|';) b[--n] = 0;
+    }
+    return b;
+}
+#define TAB_ROW(want) SAME(tab_row(), want)
+// ... and as it should be, from the registry and the page the key guide says. (Names in ASCII)
+static void tab_row_check(int line) {
+    char names[64][140] = {"Settings"}, want[600] = "";
+    CeusSettingTabInfo t;
+    int n = 1, page = g_bar_icon[2] == 2 ? atoi(strrchr(g_bar[2], ' ') + 1) - 1 : 0;
+    for (int i = 0; ceus_settings_tab_info(i, &t); i++) {
+        CeusSettingInfo e;
+        bool any = false;
+        for (int k = 0; ceus_settings_entry_info(t.id, k, &e); k++) any |= e.visible;
+        if (any) strcpy(names[n++], t.title);
+    }
+    int first = page < 3 || n <= 6 ? 0 : page - 2 < n - 6 ? page - 2 : n - 6;
+    for (int i = first; n > 1 && i < n && i < first + 6; i++) {
+        bool before = i == first && i, after = i == first + 5 && i < n - 1;
+        size_t room = 13 - 2 * (size_t)(before + after);
+        if (strlen(names[i]) > room) {
+            size_t k = room - 1;
+            while (names[i][k - 1] == ' ') k--;
+            strcpy(names[i] + k, "\xe2\x80\xa6");
+        }
+        snprintf(want + strlen(want), sizeof want - strlen(want), "%s%s%s%s%s%s", i > first ? "|" : "", i == page ? "[" : "",
+                 before ? "< " : "", names[i], after ? " >" : "", i == page ? "]" : "");
+    }
+    if (strcmp(tab_row(), want)) failed(line, tab_row(), want);
+}
+#define BAR(want) (SAME(g_bar_icon[2] == 2 ? g_bar[2] : "(nothing on X)", want), tab_row_check(__LINE__))
 static void game_page(void) {  // the game's list, whole and unchanged
     CHECK(rows_count() == 12);
     for (uint32_t i = 0; i < 12; i++) CHECK(LD64(rows_data() + 8 * i) == i);
@@ -659,6 +827,19 @@ static void test_pages(void) {
     tap(ZL), BAR("My mod 2/4");
     tap(ZL), game_page();
 
+    // the arrow beside the row goes with the page; one that isn't what we know isn't touched
+    pass(X), CHECK(g_anim == 3 && g_arrow_off == 3), pass(0), CHECK(g_arrow_off == 2), pass(0), pass(0), CHECK(!g_arrow_off);
+    pass(ZL), CHECK(g_arrow_off == -3), idle(3), CHECK(!g_arrow_off);
+    uint64_t other = take(0x248);
+    g_arrow_lost = true;
+    static const uint64_t ways[] = {0, 0x1234, 1, 2};
+    for (int i = 0; i < N(ways); i++) {
+        ST64(g_panel + 0x880, ways[i] == 1 ? other : ways[i] == 2 ? GUEST_HI - 0x100 : ways[i]);
+        tap(X), BAR("My mod 2/4"), tap(ZL), game_page();
+    }
+    for (uint64_t i = 0; i < 0x248; i += 8) CHECK(!LD64(other + i));
+    ST64(g_panel + 0x880, g_arrow), tap(X), tap(ZL), CHECK(!g_arrow_off), g_arrow_lost = false;
+
     // a press during the slide counts once, after it
     pass(X);
     pass(X), pass(X);
@@ -677,8 +858,9 @@ static void test_pages(void) {
     open_it();
     tap(X);
     int builds = calls(0x271857c), refreshed = calls(0x271a2d0), bar = (int)g_bar_calls;
+    g_log[0] = 0;
     idle(200);
-    CHECK(calls(0x271857c) == builds && calls(0x271a2d0) == refreshed && (int)g_bar_calls == bar);  // (nothing changed: nothing done)
+    CHECK(!g_log[0] && calls(0x271857c) == builds && calls(0x271a2d0) == refreshed && (int)g_bar_calls == bar);  // (nothing changed: nothing done)
     close_it();
     pass(X);  // (a view we no longer know)
     open_it();  // opened again: at the start
@@ -820,7 +1002,7 @@ static void test_changes(void) {
     tap(ZL), pass(X);
     ceus_settings_remove_all("mod");
     idle(1);
-    BAR("My mod 2/3");
+    SAME(g_bar[2], "My mod 2/3"), TAB_ROW("Settings|[My mod]|Last");  // (not before the slide is over)
     idle(2);
     BAR("Last 2/2");
     SHOWS(0, "Last", "game b7716ff893a1adf9|[game b7716cf893a1a8e0]");
@@ -865,6 +1047,7 @@ static void test_changes(void) {
 // Memory that isn't as expected: the game's screen goes on, whole
 static void odd(int what) {
     open_screen();
+    g_arrow_lost = true;
     Cpu *c = &g_cpu;
     if (what == 0) ST64(g_view + 0x2c8, 0);
     GO(c, 0x112eaa4, g_view);
@@ -925,6 +1108,7 @@ static void odd(int what) {
         return;
     }
     CHECK(rows_count() == 12);
+    TAB_ROW("");
     for (uint32_t i = 0; i < 12; i++) CHECK(LD32(rows_data() + 8 * i) == i);
     CHECK(g_bar_icon[2] == 13);
     if (what != 10 && what < 20) ST32(g_window + 8, 12), game_page();
@@ -955,6 +1139,144 @@ static void test_odd(void) {
     INFO("");
 }
 
+static void add_tab(int i, const char *title) {  // tab "t<i>", anew if it is there
+    char id[24], entry[30];
+    snprintf(id, sizeof id, "t%d", i), snprintf(entry, sizeof entry, "%s.x", id);
+    ceus_settings_remove_all(id);
+    CHECK(!ceus_settings_add_tab(id, title));
+    ADD(.id = entry, .label = "X", .type = CEUS_SETTING_TOGGLE);
+}
+static void add_tabs(int n) {  // "Tab 1" to "Tab <n>"
+    char title[24];
+    for (int i = 1; i <= n; i++) snprintf(title, sizeof title, "Tab %d", i), add_tab(i, title);
+}
+static void remove_tabs(int from, int to) {
+    char b[24];
+    for (int i = from; i <= to; i++) snprintf(b, sizeof b, "t%d", i), ceus_settings_remove_all(b);
+}
+#define WIDGET(n, at) n ">pane_N_wacl_00 " n "@" at ",434 -" n "_W_base_00 -" n "_W_heading_00 -" n "_W_heading_ds_00 title" n " shape" n "=1 +" n " "
+#define TEXTS(n, lit) "text" n ".0 text" n ".1 text" n ".2 light" n "=" lit " "
+static void test_tabs(void) {
+    CHECK(fnv("scroll_panel_00") == 0x801e693dd9658f72ull);
+    // one page: nothing is touched
+    open_it();
+    tap(X), tap(ZL), tap(DOWN);
+    CHECK(!pane_calls() && !g_log[0]);
+    TAB_ROW("");
+    close_it();
+
+    add_tabs(2);
+    open_it();
+    SAME(g_log, WIDGET("12", "-222.5") TEXTS("12", "0"));
+    TAB_ROW("[Settings]|Tab 1|Tab 2");
+    g_log[0] = 0;
+    tap(X);
+    SAME(g_log, TEXTS("12", "1"));
+    TAB_ROW("Settings|[Tab 1]|Tab 2");
+    tap(ZL), tap(ZL), TAB_ROW("Settings|Tab 1|[Tab 2]");
+    close_it();
+
+    remove_tabs(1, 2), add_tabs(5);
+    open_it();
+    SAME(g_log, WIDGET("12", "-608.75") WIDGET("13", "163.75") TEXTS("12", "0") TEXTS("13", "-1"));
+    TAB_ROW("[Settings]|Tab 1|Tab 2|Tab 3|Tab 4|Tab 5");
+    tap(ZL), TAB_ROW("Settings|Tab 1|Tab 2|Tab 3|Tab 4|[Tab 5]");
+    tap(ZL), tap(ZL), TAB_ROW("Settings|Tab 1|Tab 2|[Tab 3]|Tab 4|Tab 5");
+    close_it();
+
+    remove_tabs(1, 5), add_tabs(6);
+    for (int again = 0; again < 2; again++) {  // (opened again: a new screen, set up as the first one)
+        open_it();
+        SAME(g_log, WIDGET("12", "-608.75") WIDGET("13", "163.75") TEXTS("12", "0") TEXTS("13", "-1"));
+        TAB_ROW("[Settings]|Tab 1|Tab 2|Tab 3|Tab 4|Tab 5 >");
+        tap(X), TAB_ROW("Settings|[Tab 1]|Tab 2|Tab 3|Tab 4|Tab 5 >");
+        tap(X), TAB_ROW("Settings|Tab 1|[Tab 2]|Tab 3|Tab 4|Tab 5 >");
+        tap(X), TAB_ROW("< Tab 1|Tab 2|[Tab 3]|Tab 4|Tab 5|Tab 6");
+        tap(X), TAB_ROW("< Tab 1|Tab 2|Tab 3|[Tab 4]|Tab 5|Tab 6");
+        tap(X), tap(X), TAB_ROW("< Tab 1|Tab 2|Tab 3|Tab 4|Tab 5|[Tab 6]");
+        tap(X), TAB_ROW("[Settings]|Tab 1|Tab 2|Tab 3|Tab 4|Tab 5 >");
+        CHECK(calls(0x2745e8c) == 1 + 2 + 2 * (again + 1));
+        close_it();
+    }
+
+    remove_tabs(1, 6), add_tabs(63);  // as many as there can be
+    open_it();
+    for (int i = 0; i < 64; i++) tap(X), tab_row_check(__LINE__);
+    for (int i = 0; i < 30; i++) tap(ZL), tab_row_check(__LINE__);
+    TAB_ROW("< Tab 32|Tab 33|[Tab 34]|Tab 35|Tab 36|Tab 37 >");
+
+    // tabs come and go while it is open, and other tabs get other names
+    tap(X), remove_tabs(8, 63), idle(16);
+    CHECK(calls(0x271857c) > 0);
+    tab_row_check(__LINE__);
+    static const int counts[] = {3, 4, 1, 6, 2, 5, 0, 1, 7, 0, 4, 6};
+    for (int i = 0; i < N(counts); i++) {
+        remove_tabs(1, 63), idle(16), TAB_ROW("");
+        add_tabs(counts[i]), idle(16), tab_row_check(__LINE__);
+        for (int k = 0; k < 4; k++) tap(ZL), tab_row_check(__LINE__);
+    }
+    CHECK(calls(0x2745e8c) == 1 + 2 + 4 + 2);  // (moved once in an opening)
+    add_tab(1, "Another name"), idle(16), tab_row_check(__LINE__);
+    ceus_settings_tab_order("t6", -3), idle(16), tab_row_check(__LINE__);
+    close_it();
+
+    // names that are too long
+    remove_tabs(1, 6);
+    static const char *const names[] = {"1234567890123", "12345678901234", "Graphics and more", KA5 "\xe3\x81\x8b\xe3\x81\x8b", KA5 KA5,
+                                        "Farb\xc3\xa4nderung\xf0\x9f\x8e\xae\xf0\x9f\x8e\xae"};
+    for (int i = 0; i < 6; i++) add_tab(i + 1, names[i]);
+    open_it();
+    TAB_ROW("[Settings]|1234567890123|123456789012\xe2\x80\xa6|Graphics and\xe2\x80\xa6|" KA5 "\xe3\x81\x8b\xe3\x81\x8b|"
+            "\xe3\x81\x8b\xe3\x81\x8b\xe3\x81\x8b\xe3\x81\x8b\xe3\x81\x8b\xe2\x80\xa6 >");
+    tap(ZL);
+    TAB_ROW("< 1234567890\xe2\x80\xa6|123456789012\xe2\x80\xa6|Graphics and\xe2\x80\xa6|" KA5 "\xe3\x81\x8b\xe3\x81\x8b|"
+            KA5 "\xe3\x81\x8b\xe2\x80\xa6|[Farb\xc3\xa4nderung\xe2\x80\xa6]");
+}
+
+// A pane that isn't there, or no way to them: no tab row, one line in the log, and all the rest as always
+static void test_lost(void) {
+    static const char *const names[] = {"pane_N_wacl_00", "pane_L_settings_list_12", "pane_L_settings_list_13",
+        "pane_L_settings_list_12_W_base_00", "pane_L_settings_list_12_W_heading_00", "pane_L_settings_list_12_W_heading_ds_00",
+        "pane_L_settings_list_13_W_base_00", "pane_L_settings_list_13_W_heading_00", "pane_L_settings_list_13_W_heading_ds_00"};
+    int lost = 0;
+    add_tabs(6);
+    for (int i = 0; i < 3 * N(names) + 9; i++, lost++) {
+        open_screen();
+        GO(&g_cpu, 0x112eaa4, g_view);
+        uint64_t e = pane_entry(fnv(names[i % N(names)]));
+        switch (i < 3 * N(names) ? i / N(names) : i - 3 * N(names) + 3) {
+        case 0: ST64(e, 1); break;
+        case 1: ST64(e + 0x20, 0); break;
+        case 2: ST64(e + 0x20, 0x12345678); break;
+        case 3: ST64(g_panel + 0xe8, 0); break;
+        case 4: ST64(g_panel + 0xe8, 0x1234); break;
+        case 5: ST64(g_panes + 0x58, 0); break;
+        case 6: ST64(g_text + 0x148, 0); break;
+        case 7: ST64(g_text + 0x148, g_table + 4); break;
+        case 8: ST64(g_text + 0x150, 0); break;
+        case 9: ST64(g_text + 0x150, ~0ull); break;
+        case 10: ST64(pane_named("pane_L_settings_list_13") + 0x18, 0); break;
+        case 11: ST8(g_tpl + 0x7c, 0); break;
+        }
+        open_rest();
+        ST8(g_tpl + 0x7c, 1);
+        tap(X);
+        SAME(g_bar[2], "Tab 1 2/7");
+        CHECK(rows_count() == 1);
+        SHOWS(0, "X", "game b7716ff893a1adf9|[game b7716cf893a1a8e0]");
+        tap(ZL), game_page();
+        remove_tabs(6, 6), idle(16);
+        SAME(g_bar[2], "Settings 1/6");
+        remove_tabs(1, 6), idle(16);
+        CHECK(g_bar_icon[2] == 13);
+        add_tabs(6), idle(16);
+        CHECK(!pane_calls() && !g_log[0]);
+        close_it();
+    }
+    printf("%d without, ", lost);
+    open_it(), TAB_ROW("[Settings]|Tab 1|Tab 2|Tab 3|Tab 4|Tab 5 >");
+}
+
 static void untouched(void) {
     open_it();
     game_page();
@@ -962,15 +1284,48 @@ static void untouched(void) {
     tap(X), tap(ZL), tap(ZR), tap(A), pass(Y);
     game_page();
     CHECK(g_game_reset == 1 && !calls(0x271857c) && !g_anim_last && !calls(0x27354b0));
+    CHECK(!pane_calls() && !g_log[0]);
+    GO(&g_cpu, 0x26f8de0, 0x1000);
     close_it();
+    CHECK(!g_still);  // (nothing waits for a menu either)
 }
 static void test_missing(void) {
     add_mod();
     for (int i = 0; i < 9; i++) hooks_install(i), untouched();
+    // only the pause menu's: the picture behind it is needed as long as the screen is open
+    hooks_install(9);
+    open_it(), CHECK(g_still == 10);
+    tap(X), BAR("My mod 2/2");
+    g_still = 0, pass(0), CHECK(g_still == 10);
+    close_it(), CHECK(g_still < 1 && g_still > 0);
+}
+
+// The still picture behind the pause menu: needed until the menu is over, which is after the screen. Other menus don't
+// count, nor this one before the screen was opened from it
+static void menu_runs(uint64_t menu, double want) {
+    g_still = -1;
+    CHECK(GO(&g_cpu, 0x26f8de0, menu) == g_menu_over);
+    CHECK(want ? g_still == want : g_still == -1);
+}
+static void test_menu(void) {
+    add_mod();
+    for (int again = 0; again < 2; again++) {
+        open_screen(), menu_runs(0x1000, 0), menu_runs(0x2000, 0);
+        g_still = 0, open_it(), CHECK(g_still == 10);
+        menu_runs(0x1000, 10), menu_runs(0x2000, 0);
+        for (int i = 0; i < 5; i++) g_still = 0, tap(X), CHECK(g_still == 10), menu_runs(0x1000, 10);
+        g_still = 0, close_it(), CHECK(!g_still);
+        menu_runs(0x1000, 10), menu_runs(0x2000, 0);
+        if (again) { resets_run(), menu_runs(0x1000, 0); break; }
+        open_it(), menu_runs(0x1000, 10), close_it();  // (opened again from the same menu)
+        g_menu_over = true, menu_runs(0x2000, 0), menu_runs(0x1000, 0.3);
+        g_menu_over = false, menu_runs(0x1000, 0);
+    }
 }
 
 // Anything in any order. After each pass the screen shows what the registry says
 static void compare(void) {
+    if (!g_anim) tab_row_check(__LINE__);
     if (g_anim || !strncmp(g_bar[2], "Settings", 8) || g_bar_icon[2] != 2) { if (!g_anim) game_page(); return; }
     CeusSettingTabInfo t;
     int page = atoi(strrchr(g_bar[2], ' ') + 1), n = 0, row = 0;
@@ -1010,6 +1365,8 @@ static void test_monkey(void) {
         if (rnd(4)) add_mod();
         ADD(.id = "two.a", .label = "A", .type = CEUS_SETTING_TOGGLE);
         ADD(.id = "two.b", .label = "B", .type = CEUS_SETTING_SLIDER, .min = 0, .max = 5, .visible = is_on, .user = "two.a");
+        if (!(round % 3)) add_tabs(4);
+        else remove_tabs(1, 4);
         ADD(.id = "three.a", .label = "C", .type = CEUS_SETTING_TOGGLE, .visible = is_on, .user = "two.a");
         open_it();
         for (int i = 0; i < 300; i++) {
@@ -1047,7 +1404,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(m, "defaults")) test_defaults();
     else if (!strcmp(m, "changes")) test_changes();
     else if (!strcmp(m, "odd")) test_odd();
+    else if (!strcmp(m, "tabs")) test_tabs();
+    else if (!strcmp(m, "lost")) test_lost();
     else if (!strcmp(m, "missing")) test_missing();
+    else if (!strcmp(m, "menu")) test_menu();
     else if (!strcmp(m, "off")) add_mod(), untouched();
     else if (!strcmp(m, "monkey")) test_monkey();
     else return 2;

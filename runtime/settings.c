@@ -6,6 +6,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hle.h"
@@ -266,12 +267,10 @@ bool settings_video_matches_recommended(void) {
     return r->known && g_settings.res_mode == r->res_mode && g_settings.aniso16 == r->aniso16;
 }
 
-void settings_load(void) {
-    static bool loaded;
-    if (loaded) return;
-    loaded = true;
-    FILE *f = fopen(SETTINGS_FILE, "r");
-    if (!f) return;
+// path's values over those in s. false: no such file
+static bool read_settings(const char *path, Settings *s) {
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
     char line[1200];
     bool tip_key = false, aspect_key = false, video_key = false, vol_v2_key = false;
     while (fgets(line, sizeof line, f)) {
@@ -281,37 +280,37 @@ void settings_load(void) {
         int fields = sscanf(line, " %63[^= ] = %1023[^\n]", key, val);
         if (fields < 1) continue;
         if (!strcmp(key, "rando_seed")) {
-            strlcpy(g_settings.rando_seed, val, sizeof g_settings.rando_seed);
+            strlcpy(s->rando_seed, val, sizeof s->rando_seed);
             continue;
         }
         // (the start screen's keys: an empty value is valid - no mods off, no order)
-        if (!strcmp(key, "mods_order")) { strlcpy(g_settings.mods_order, val, sizeof g_settings.mods_order); continue; }
-        if (!strcmp(key, "mods_off")) { strlcpy(g_settings.mods_off, val, sizeof g_settings.mods_off); continue; }
+        if (!strcmp(key, "mods_order")) { strlcpy(s->mods_order, val, sizeof s->mods_order); continue; }
+        if (!strcmp(key, "mods_off")) { strlcpy(s->mods_off, val, sizeof s->mods_off); continue; }
         if (!strcmp(key, "launcher_language")) {
-            g_settings.ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN : UI_LANG_AUTO;
+            s->ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN : UI_LANG_AUTO;
             continue;
         }
         if (fields != 2) continue;
         if (!strcmp(key, "volume_v2")) { vol_v2_key = true; continue; }
-        if (!strcmp(key, "aspect")) g_settings.aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
-        else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
-        else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
-        else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
-        else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
-        else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
-        else if (!strcmp(key, "discord_presence")) g_settings.discord = atoi(val) != 0;
-        else if (!strcmp(key, "hud_decoupling")) g_settings.hud_decoupling = atoi(val) != 0;
-        else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
-        else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
-        else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
+        if (!strcmp(key, "aspect")) s->aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
+        else if (!strcmp(key, "fullscreen")) s->fullscreen = atoi(val) != 0;
+        else if (!strcmp(key, "volume")) s->volume = (float)atof(val);
+        else if (!strcmp(key, "reverb")) s->reverb = atoi(val) != 0;
+        else if (!strcmp(key, "movie_audio")) s->movie_audio = atoi(val) != 0;
+        else if (!strcmp(key, "show_fps")) s->show_fps = atoi(val) != 0;
+        else if (!strcmp(key, "discord_presence")) s->discord = atoi(val) != 0;
+        else if (!strcmp(key, "hud_decoupling")) s->hud_decoupling = atoi(val) != 0;
+        else if (!strcmp(key, "hdr")) s->hdr = atoi(val) != 0;
+        else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); s->hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
+        else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); s->hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
         else if (!strcmp(key, "vsync")) {
-            g_settings.vsync = atoi(val);
-            g_settings.present_fifo = (g_settings.vsync == 1);
+            s->vsync = atoi(val);
+            s->present_fifo = (s->vsync == 1);
         }
         else if (!strcmp(key, "present_mode")) {
-            if (!strcmp(val, "fifo")) { g_settings.present_fifo = true; g_settings.vsync = 1; }
-            else if (!strcmp(val, "immediate")) { g_settings.present_fifo = false; g_settings.vsync = 2; }
-            else { g_settings.present_fifo = false; g_settings.vsync = 0; }
+            if (!strcmp(val, "fifo")) { s->present_fifo = true; s->vsync = 1; }
+            else if (!strcmp(val, "immediate")) { s->present_fifo = false; s->vsync = 2; }
+            else { s->present_fifo = false; s->vsync = 0; }
         }
         else if (!strncmp(key, "gpu_", 4)) {  // Compatibility: gpu_dynamic_vertex / gpu_overlap / ... = auto|on|off
             static const char *const names[GPU_COMPAT_N] = {"gpu_dynamic_vertex", "gpu_overlap", "gpu_straight_shaders", "gpu_xfb_mirror",
@@ -319,134 +318,205 @@ void settings_load(void) {
             for (int i = 0; i < GPU_COMPAT_N; i++)
                 if (!strcmp(key, names[i])) {
                     bool shader = i == GPU_SHADER_PREP;
-                    g_settings.gpu_compat[i] = !strcmp(val, "on") || (shader && !strcmp(val, "1")) ? GPU_ON :
+                    s->gpu_compat[i] = !strcmp(val, "on") || (shader && !strcmp(val, "1")) ? GPU_ON :
                                                !strcmp(val, "off") || (shader && !strcmp(val, "0")) ? GPU_OFF : GPU_AUTO;
                 }
         }
-        else if (!strcmp(key, "aniso16")) g_settings.aniso16 = atoi(val) != 0;
-        else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
-        else if (!strcmp(key, "dynamic_res")) g_settings.game_drs = !strcmp(val, "game");
-        else if (!strcmp(key, "tex_hd")) g_settings.tex_hd = atoi(val) != 0;
-        else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); g_settings.shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
-        else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); g_settings.shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
-        else if (!strcmp(key, "ambient_occlusion")) { int v = atoi(val); g_settings.gtao = v < 0 ? 0 : v > 3 ? 3 : v; }
-        else if (!strcmp(key, "ambient_occlusion_strength")) { int v = atoi(val); g_settings.gtao_strength = v < 25 ? 25 : v > 100 ? 100 : v; }
-        else if (!strcmp(key, "indirect_light")) { int v = atoi(val); g_settings.ssgi = v < 0 ? 0 : v > 3 ? 3 : v; }
-        else if (!strcmp(key, "indirect_light_strength")) { int v = atoi(val); g_settings.ssgi_strength = v < 50 ? 50 : v > 300 ? 300 : v; }
-        else if (!strcmp(key, "water_reflections")) g_settings.water_ssr = atoi(val) != 0;
-        else if (!strcmp(key, "tex_dump")) g_settings.tex_dump = atoi(val) != 0;
+        else if (!strcmp(key, "aniso16")) s->aniso16 = atoi(val) != 0;
+        else if (!strcmp(key, "operation_mode")) s->opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
+        else if (!strcmp(key, "dynamic_res")) s->game_drs = !strcmp(val, "game");
+        else if (!strcmp(key, "tex_hd")) s->tex_hd = atoi(val) != 0;
+        else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); s->shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
+        else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); s->shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
+        else if (!strcmp(key, "ambient_occlusion")) { int v = atoi(val); s->gtao = v < 0 ? 0 : v > 3 ? 3 : v; }
+        else if (!strcmp(key, "ambient_occlusion_strength")) { int v = atoi(val); s->gtao_strength = v < 25 ? 25 : v > 100 ? 100 : v; }
+        else if (!strcmp(key, "indirect_light")) { int v = atoi(val); s->ssgi = v < 0 ? 0 : v > 3 ? 3 : v; }
+        else if (!strcmp(key, "indirect_light_strength")) { int v = atoi(val); s->ssgi_strength = v < 50 ? 50 : v > 300 ? 300 : v; }
+        else if (!strcmp(key, "water_reflections")) s->water_ssr = atoi(val) != 0;
+        else if (!strcmp(key, "tex_dump")) s->tex_dump = atoi(val) != 0;
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
             int n = atoi(val);
-            g_settings.res_auto = !strcmp(val, "auto");
-            if (g_settings.res_auto) { g_settings.res_mode = g_default_res_mode; continue; }
-            g_settings.res_mode = !strcmp(val, "1.5x") ? RES_X15 : !strcmp(val, "720p") ? RES_720 :
+            s->res_auto = !strcmp(val, "auto");
+            if (s->res_auto) { s->res_mode = g_default_res_mode; continue; }
+            s->res_mode = !strcmp(val, "1.5x") ? RES_X15 : !strcmp(val, "720p") ? RES_720 :
                                   !strcmp(val, "dynamic") ? RES_DYNAMIC : (!strcmp(val, "75%") || !strcmp(val, "67%")) ? RES_Q75 :
                                   !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
                                   (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
         }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1 / xess: this OS's; auto: never chosen, the GPU's default)
-            g_settings.upscaler_auto = !strcmp(val, "auto");
-            if (!g_settings.upscaler_auto)
-                g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR : !strcmp(val, "xess") ? UPSCALE_XESS : UPSCALE_SHARP;
-            else g_settings.upscaler = g_default_upscaler;
+            s->upscaler_auto = !strcmp(val, "auto");
+            if (!s->upscaler_auto)
+                s->upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR : !strcmp(val, "xess") ? UPSCALE_XESS : UPSCALE_SHARP;
+            else s->upscaler = g_default_upscaler;
         }
-        else if (!strcmp(key, "xess_quality")) { int v = atoi(val); g_settings.xess_quality = v < 0 ? 0 : v > 5 ? 5 : v; }
-        else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
+        else if (!strcmp(key, "xess_quality")) { int v = atoi(val); s->xess_quality = v < 0 ? 0 : v > 5 ? 5 : v; }
+        else if (!strcmp(key, "antialias")) s->antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
         else if (!strcmp(key, "sharpening")) {
-            for (int i = 0; i < SHARPEN_N; i++) if (!strcmp(val, sharpen_names[i])) g_settings.sharpen = i;
+            for (int i = 0; i < SHARPEN_N; i++) if (!strcmp(val, sharpen_names[i])) s->sharpen = i;
         }
-        else if (!strcmp(key, "temporal_aa")) g_settings.taa = !strcmp(val, "fsr3") ? 2 : !strcmp(val, "fsr2") ? 1 : 0;
-        else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
-        else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
-        else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
-        else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
-        else if (!strcmp(key, "controller_light")) g_settings.controller_light = atoi(val) != 0;
-        else if (!strcmp(key, "background_input")) g_settings.bg_input = atoi(val) != 0;
-        else if (!strcmp(key, "move_360")) g_settings.move_360 = atoi(val) != 0;
-        else if (!strcmp(key, "battle_abxy_position")) g_settings.battle_abxy_position = atoi(val) != 0;
-        else if (!strcmp(key, "xbox_attack_layout")) g_settings.xbox_attack_layout = atoi(val) != 0;
-        else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = !strcmp(val, "off") ? MOUSE_CAM_OFF : !strcmp(val, "hold") ? MOUSE_CAM_HOLD : MOUSE_CAM_CAPTURED;
-        else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
-        else if (!strcmp(key, "rstick_snap")) { int d = atoi(val); g_settings.rstick_snap = d < 0 ? 0 : d > 30 ? 30 : d; }
-        else if (!strcmp(key, "blur_removal")) g_settings.blur_removal = atoi(val) != 0;
-        else if (!strcmp(key, "hide_hero_icon")) g_settings.hide_hero_icon = atoi(val) != 0;
-        else if (!strcmp(key, "mirror_mode")) g_settings.mirror_mode = atoi(val) != 0;
-        else if (!strcmp(key, "prompts")) g_settings.prompts = !strcmp(val, "nintendo") ? PROMPTS_NINTENDO : !strcmp(val, "xbox") ?
+        else if (!strcmp(key, "temporal_aa")) s->taa = !strcmp(val, "fsr3") ? 2 : !strcmp(val, "fsr2") ? 1 : 0;
+        else if (!strcmp(key, "inv_keys")) s->inv_keys = atoi(val) != 0;
+        else if (!strcmp(key, "dpad_move")) s->dpad_move = atoi(val) != 0;
+        else if (!strcmp(key, "rumble")) s->rumble = atoi(val) != 0;
+        else if (!strcmp(key, "rumble_strength")) s->rumble_strength = atoi(val);
+        else if (!strcmp(key, "controller_light")) s->controller_light = atoi(val) != 0;
+        else if (!strcmp(key, "background_input")) s->bg_input = atoi(val) != 0;
+        else if (!strcmp(key, "move_360")) s->move_360 = atoi(val) != 0;
+        else if (!strcmp(key, "battle_abxy_position")) s->battle_abxy_position = atoi(val) != 0;
+        else if (!strcmp(key, "xbox_attack_layout")) s->xbox_attack_layout = atoi(val) != 0;
+        else if (!strcmp(key, "mouse_camera")) s->mouse_camera = !strcmp(val, "off") ? MOUSE_CAM_OFF : !strcmp(val, "hold") ? MOUSE_CAM_HOLD : MOUSE_CAM_CAPTURED;
+        else if (!strcmp(key, "mouse_sens")) s->mouse_sens = (float)atof(val);
+        else if (!strcmp(key, "rstick_snap")) { int d = atoi(val); s->rstick_snap = d < 0 ? 0 : d > 30 ? 30 : d; }
+        else if (!strcmp(key, "blur_removal")) s->blur_removal = atoi(val) != 0;
+        else if (!strcmp(key, "hide_hero_icon")) s->hide_hero_icon = atoi(val) != 0;
+        else if (!strcmp(key, "mirror_mode")) s->mirror_mode = atoi(val) != 0;
+        else if (!strcmp(key, "prompts")) s->prompts = !strcmp(val, "nintendo") ? PROMPTS_NINTENDO : !strcmp(val, "xbox") ?
                                                               PROMPTS_XBOX : !strcmp(val, "playstation") ? PROMPTS_PLAYSTATION : !strcmp(val, "keyboard") ? PROMPTS_KEYBOARD : !strcmp(val, "steamdeck") ? PROMPTS_STEAMDECK : PROMPTS_AUTO;
-        else if (!strcmp(key, "menu_confirm")) g_settings.menu_confirm = !strcmp(val, "game") ? MENU_CONFIRM_GAME
+        else if (!strcmp(key, "menu_confirm")) s->menu_confirm = !strcmp(val, "game") ? MENU_CONFIRM_GAME
                                                                                                   : MENU_CONFIRM_CONTROLLER;
         else if (!strcmp(key, "language")) {  // ("auto" or one of the game's codes; anything else: auto)
             // (zh-CN / zh-TW: what a settings file from before this wrote; the game reads zh-Hans / zh-Hant)
             const char *v = !strcmp(val, "zh-CN") ? "zh-Hans" : !strcmp(val, "zh-TW") ? "zh-Hant" : val;
-            g_settings.language = LANG_AUTO;
+            s->language = LANG_AUTO;
             for (int i = 1; i < N_LANGUAGES; i++)
-                if (!strcmp(v, g_language_codes[i])) g_settings.language = i;
+                if (!strcmp(v, g_language_codes[i])) s->language = i;
         }
-        else if (!strcmp(key, "tracker")) g_settings.tracker = atoi(val) != 0;
-        else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
-        else if (!strcmp(key, "screen_mode_set")) g_settings.screen_mode_set = atoi(val) != 0;
-        else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
-        else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
+        else if (!strcmp(key, "tracker")) s->tracker = atoi(val) != 0;
+        else if (!strcmp(key, "tracker_filters")) s->tracker_filters = atoi(val);
+        else if (!strcmp(key, "screen_mode_set")) s->screen_mode_set = atoi(val) != 0;
+        else if (!strcmp(key, "menu_tip_seen")) s->menu_tip_seen = atoi(val) != 0, tip_key = true;
+        else if (!strcmp(key, "aspect_asked")) s->aspect_asked = atoi(val) != 0, aspect_key = true;
         else if (!strcmp(key, "video_recommended"))
-            g_settings.video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
-        else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
+            s->video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
+        else if (!strcmp(key, "onedrive_kept")) s->onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
-            g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
-        else if (!strcmp(key, "cheat_hearts")) g_settings.cheat_hearts = atoi(val) != 0;
-        else if (!strcmp(key, "cheat_ammo")) g_settings.cheat_ammo = atoi(val) != 0;
-        else if (!strcmp(key, "cheat_rupees")) g_settings.cheat_rupees = atoi(val) != 0;
-        else if (!strcmp(key, "cheat_hookshot")) g_settings.cheat_hookshot = atoi(val) != 0;
-        else if (!strcmp(key, "no_buff_drops")) g_settings.no_buff_drops = atoi(val) != 0;
-        else if (!strcmp(key, "diff_damage")) g_settings.diff_damage = (float)atof(val);
-        else if (!strcmp(key, "walk_speed")) g_settings.walk_speed = (float)atof(val);
-        else if (!strcmp(key, "walk_speed_dungeons")) g_settings.walk_speed_dungeons = atoi(val) != 0;
-        else if (!strcmp(key, "diff_ohko")) g_settings.diff_ohko = atoi(val) != 0;
-        else if (!strcmp(key, "diff_hero")) g_settings.diff_hero = atoi(val) != 0;
-        else if (!strcmp(key, "timer")) g_settings.timer = atoi(val) != 0;
-        else if (!strcmp(key, "timer_position")) g_settings.timer_pos = !strcmp(val, "right") ? TIMER_POS_RIGHT : TIMER_POS_LEFT;
-        else if (!strcmp(key, "livesplit")) g_settings.livesplit = atoi(val) != 0;
-        else if (!strcmp(key, "rando_options")) strlcpy(g_settings.rando_options, val, sizeof g_settings.rando_options);
-        else if (!strcmp(key, "livesplit_host")) strlcpy(g_settings.livesplit_host, val, sizeof g_settings.livesplit_host);
-        else if (!strcmp(key, "tunic")) col_parse(&g_settings.tunic, val);  // (colour rows: runtime/cosmetic_colour.c)
-        else if (!strcmp(key, "hearts")) col_parse(&g_settings.hearts, val);
-        else if (!strcmp(key, "hair")) col_parse(&g_settings.hair, val);
-        else if (!strcmp(key, "shield")) col_parse(&g_settings.shield, val);
-        else if (!strcmp(key, "skin")) col_parse(&g_settings.skin, val);
-        else if (!strcmp(key, "leaves")) col_parse(&g_settings.leaves, val);
-        else if (!strcmp(key, "grass")) col_parse(&g_settings.grass, val);
-        else if (!strcmp(key, "sand")) col_parse(&g_settings.sand, val);
+            s->chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
+        else if (!strcmp(key, "cheat_hearts")) s->cheat_hearts = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_ammo")) s->cheat_ammo = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_rupees")) s->cheat_rupees = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_hookshot")) s->cheat_hookshot = atoi(val) != 0;
+        else if (!strcmp(key, "no_buff_drops")) s->no_buff_drops = atoi(val) != 0;
+        else if (!strcmp(key, "diff_damage")) s->diff_damage = (float)atof(val);
+        else if (!strcmp(key, "walk_speed")) s->walk_speed = (float)atof(val);
+        else if (!strcmp(key, "walk_speed_dungeons")) s->walk_speed_dungeons = atoi(val) != 0;
+        else if (!strcmp(key, "diff_ohko")) s->diff_ohko = atoi(val) != 0;
+        else if (!strcmp(key, "diff_hero")) s->diff_hero = atoi(val) != 0;
+        else if (!strcmp(key, "timer")) s->timer = atoi(val) != 0;
+        else if (!strcmp(key, "timer_position")) s->timer_pos = !strcmp(val, "right") ? TIMER_POS_RIGHT : TIMER_POS_LEFT;
+        else if (!strcmp(key, "livesplit")) s->livesplit = atoi(val) != 0;
+        else if (!strcmp(key, "rando_options")) strlcpy(s->rando_options, val, sizeof s->rando_options);
+        else if (!strcmp(key, "livesplit_host")) strlcpy(s->livesplit_host, val, sizeof s->livesplit_host);
+        else if (!strcmp(key, "tunic")) col_parse(&s->tunic, val);  // (colour rows: runtime/cosmetic_colour.c)
+        else if (!strcmp(key, "hearts")) col_parse(&s->hearts, val);
+        else if (!strcmp(key, "hair")) col_parse(&s->hair, val);
+        else if (!strcmp(key, "shield")) col_parse(&s->shield, val);
+        else if (!strcmp(key, "skin")) col_parse(&s->skin, val);
+        else if (!strcmp(key, "leaves")) col_parse(&s->leaves, val);
+        else if (!strcmp(key, "grass")) col_parse(&s->grass, val);
+        else if (!strcmp(key, "sand")) col_parse(&s->sand, val);
         else if (!strcmp(key, "screen_filter")) {
-            for (int i = 0; i < N_SCREEN_FILTERS; i++) if (!strcmp(val, k_screen_filter_keys[i])) g_settings.screen_filter = i;
+            for (int i = 0; i < N_SCREEN_FILTERS; i++) if (!strcmp(val, k_screen_filter_keys[i])) s->screen_filter = i;
         }
         else if (!strcmp(key, "draw_distance")) {
-            for (int i = 0; i < N_DRAW_DISTANCES; i++) if (!strcmp(val, k_draw_distance_keys[i])) g_settings.draw_distance = i;
+            for (int i = 0; i < N_DRAW_DISTANCES; i++) if (!strcmp(val, k_draw_distance_keys[i])) s->draw_distance = i;
         }
         else if (!strcmp(key, "fov")) {
             int v = atoi(val);
-            if (v >= FOV_MIN && v <= FOV_MAX) g_settings.fov = v;
+            if (v >= FOV_MIN && v <= FOV_MAX) s->fov = v;
         }
         else if (!strcmp(key, "enemy_colours")) {
-            for (int i = 0; i < N_ENEMY_COLOUR_MODES; i++) if (!strcmp(val, k_enemy_colour_keys[i])) g_settings.enemy_colours = i;
+            for (int i = 0; i < N_ENEMY_COLOUR_MODES; i++) if (!strcmp(val, k_enemy_colour_keys[i])) s->enemy_colours = i;
         }
-        else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
+        else if (s == &g_settings) bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
-    if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
-    if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
-    if (!video_key) g_settings.video_rec = VREC_ASK;  // (a file from before the recommendation: offered once, not imposed)
+    if (!tip_key) s->menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
+    if (!aspect_key) s->aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
+    if (!video_key) s->video_rec = VREC_ASK;  // (a file from before the recommendation: offered once, not imposed)
     // A settings file from before the 300% default (no volume_v2 key) still at 100%: the old default, never touched -
     // it gets the new one. Any other value was the player's choice and stays.
-    if (!vol_v2_key && g_settings.volume > 0.995f && g_settings.volume < 1.005f) g_settings.volume = 3.0f;
-    if (g_settings.volume < 0) g_settings.volume = 0;
-    if (g_settings.volume > 8) g_settings.volume = 8;  // (800%: audio.c gain_limit_s16, issue #17)
-    if (!(g_settings.mouse_sens >= 0.1f && g_settings.mouse_sens <= 5)) g_settings.mouse_sens = 1.0f;
-    if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
-    LOG("[settings] loaded %s\n", SETTINGS_FILE);
+    if (!vol_v2_key && s->volume > 0.995f && s->volume < 1.005f) s->volume = 3.0f;
+    if (s->volume < 0) s->volume = 0;
+    if (s->volume > 8) s->volume = 8;  // (800%: audio.c gain_limit_s16, issue #17)
+    if (!(s->mouse_sens >= 0.1f && s->mouse_sens <= 5)) s->mouse_sens = 1.0f;
+    if (s->rumble_strength < 25 || s->rumble_strength > 100) s->rumble_strength = 100;
+    return true;
 }
+
+static Settings g_builtin;  // g_settings before the file
+
+void settings_load(void) {
+    static bool loaded;
+    if (loaded) return;
+    loaded = true;
+    g_builtin = g_settings;
+    if (read_settings(SETTINGS_FILE, &g_settings)) LOG("[settings] loaded %s\n", SETTINGS_FILE);
+}
+
+bool settings_defaults(const char *path, Settings *out) {
+    settings_load();
+    *out = g_builtin;
+    bool there = path && read_settings(path, out);
+    LOG("[settings] Restore Defaults: %s\n", there ? path : "the built-in values (no ceus-default.ini)");
+    return there;
+}
+
+// ---- the picture settings, held while a menu's still picture is on the screen (settings.h)
+static pthread_mutex_t g_picture_lock = PTHREAD_MUTEX_INITIALIZER;
+static SettingsPicture g_picture;
+static bool g_picture_held;
+static double g_still_until;
+
+static double clock_s(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+static void picture_put(void) {  // (with the lock)
+    g_settings.aspect = g_picture.aspect;
+    g_settings.res_mode = g_picture.res_mode, g_settings.res_auto = g_picture.res_auto;
+    g_picture_held = false;
+}
+
+SettingsPicture settings_picture(void) {
+    pthread_mutex_lock(&g_picture_lock);
+    SettingsPicture p = g_picture_held ? g_picture :
+        (SettingsPicture){.aspect = g_settings.aspect, .res_mode = g_settings.res_mode, .res_auto = g_settings.res_auto};
+    pthread_mutex_unlock(&g_picture_lock);
+    return p;
+}
+
+void settings_picture_choose(SettingsPicture p) {
+    pthread_mutex_lock(&g_picture_lock);
+    g_picture = p, g_picture_held = true;
+    if (clock_s() >= g_still_until) picture_put();
+    pthread_mutex_unlock(&g_picture_lock);
+}
+
+void settings_picture_still(double seconds) {
+    pthread_mutex_lock(&g_picture_lock);
+    g_still_until = clock_s() + seconds;
+    pthread_mutex_unlock(&g_picture_lock);
+}
+
+bool settings_picture_apply(bool now) {
+    pthread_mutex_lock(&g_picture_lock);
+    if (g_picture_held && (now || clock_s() >= g_still_until)) {
+        picture_put();
+        LOG("[settings] the menu is closed: resolution %s, aspect ratio %s\n", res_name(g_settings.res_mode),
+            g_settings.aspect == ASPECT_ORIGINAL ? "16:9" : "unlocked");
+    }
+    bool held = g_picture_held;
+    pthread_mutex_unlock(&g_picture_lock);
+    return held;
+}
+
 
 static void write_settings(FILE *f) {
     fprintf(f, "# Ceus settings (change them in the game's settings screen or in Dittobyte Launcher)\n");
-    fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
+    SettingsPicture picture = settings_picture();  // (as chosen: it may not be in g_settings yet)
+    fprintf(f, "aspect = %s\n", picture.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "volume_v2 = 1\n");  // (the 300% default is in place: settings_load leaves 100% alone from now on)
@@ -486,7 +556,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpening = %s\n", sharpen_names[g_settings.sharpen >= 0 && g_settings.sharpen < SHARPEN_N ? g_settings.sharpen : 0]);
     fprintf(f, "temporal_aa = %s\n", g_settings.taa == 2 ? "fsr3" : g_settings.taa == 1 ? "fsr2" : "game");
-    fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
+    fprintf(f, "resolution = %s\n", picture.res_auto ? "auto" : res_name(picture.res_mode));
     fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "battle_abxy_position = %d\n", g_settings.battle_abxy_position);

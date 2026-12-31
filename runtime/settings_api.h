@@ -45,7 +45,7 @@ typedef struct CeusSetting {
     const char *tab;          // "video", "graphics", "audio", "controls", "game", "cheats" or your own.
                               // An unknown tab is made, titled after its id. NULL: a tab named after the id up to its first dot
     const char *label;        // the row's name
-    const char *description;  // the info box: short, 120 characters at most
+    const char *description;  // the info box: two lines of 48 characters (docs/settings-api.md)
     int type;                 // CEUS_SETTING_TOGGLE, ...
     unsigned flags;           // CEUS_SETTING_RESTART, ...
     int order;                // lower comes first; the same order: as added

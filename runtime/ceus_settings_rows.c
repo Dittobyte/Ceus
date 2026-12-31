@@ -1,6 +1,9 @@
 // Ceus's own settings in the game's settings screen, through the same API mods use (runtime/settings_api.h). The values
 // stay in g_settings / ceus.ini (runtime/settings.c): get and set below read and write them there, on_change applies
-// what doesn't follow by itself. Descriptions: 120 characters at most (the game's info box is small).
+// what doesn't follow by itself. Descriptions: two lines of 48 characters, with what the screen adds to them ("Not
+// available right now.", "Applies at the next start."): tools/test_settings_api.py checks every one in both languages.
+// "Restore Defaults" gives what a new player starts with: the values of the release's ceus-default.ini
+// (runtime/paths.c copies it for them), and .default_value for all of them only when that file isn't there.
 // Key and button bindings are not here (the F1 menu has them), nor 60 fps (off for everyone).
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -8,6 +11,7 @@
 #include <string.h>
 
 #include "input_bind.h"
+#include "paths.h"
 #include "settings.h"
 #include "settings_api.h"
 
@@ -20,6 +24,7 @@
 #define INT(field) .get = get_int, .set = set_int, .user = &g_settings.field
 #define VIA(name) .get = get_##name, .set = set_##name
 #define ADD(...) add((CeusSetting){.size = sizeof(CeusSetting), __VA_ARGS__})
+#define ADD_ELSEWHERE(...) ceus_settings_add(&(CeusSetting){.size = sizeof(CeusSetting), __VA_ARGS__})  // (its value isn't in g_settings)
 
 void menu_apply_fullscreen(void);         // runtime/ui/menu.mm
 void input_apply_background(void);        // runtime/hle/input.c
@@ -36,14 +41,26 @@ bool ceus_cheats_is_code(int i), ceus_cheats_is_master(int i), ceus_cheats_is_ba
 bool ceus_cheats_on(int i);
 void ceus_cheats_set(int i, bool on);
 
-static void add(CeusSetting s) { ceus_settings_add(&s); }
+static Settings g_defaults;
+static bool g_have_defaults;
+static _Thread_local const Settings *g_from = &g_settings;  // what the get_* below read: g_defaults for a moment in add
+
+static void add(CeusSetting s) {
+    if (g_have_defaults && s.get) {
+        g_from = &g_defaults;
+        s.default_value = s.get(s.user);
+        g_from = &g_settings;
+    }
+    ceus_settings_add(&s);
+}
 
 // (ceus.ini, written by settings_api.c's worker when the changes pause: never on the game's thread)
 static void save_later(void) { settings_later(SETTINGS_LATER_INI); }
 
-static double get_bool(void *u) { return *(bool *)u; }
+static const void *field(void *u) { return (const char *)g_from + ((char *)u - (char *)&g_settings); }
+static double get_bool(void *u) { return *(const bool *)field(u); }
 static void set_bool(double v, void *u) { *(bool *)u = v != 0; save_later(); }
-static double get_int(void *u) { return *(int *)u; }
+static double get_int(void *u) { return *(const int *)field(u); }
 static void set_int(double v, void *u) { *(int *)u = (int)v; save_later(); }
 
 static int nearest(const int *list, int n, int v) {
@@ -54,7 +71,7 @@ static int nearest(const int *list, int n, int v) {
 // A number that only takes the values of a list: the entry is the place in it
 #define LISTED(name, field, ...)                                                                       \
     static const int k_##name[] = {__VA_ARGS__};                                                       \
-    static double get_##name(void *u) { return nearest(k_##name, LEN(k_##name), g_settings.field); }  \
+    static double get_##name(void *u) { return nearest(k_##name, LEN(k_##name), g_from->field); }     \
     static void set_##name(double v, void *u) { g_settings.field = k_##name[(int)v]; save_later(); }
 
 // ------------------------------------------------------------------ video
@@ -62,14 +79,26 @@ static void on_fullscreen(const char *id, double v, void *u) { menu_apply_fullsc
 
 static const int k_res[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, RES_720, 1, RES_X15, 2, 3, 4};
 static double get_res(void *u) {
-    for (int i = 0; i < LEN(k_res); i++) if (k_res[i] == g_settings.res_mode) return i;
+    int mode = g_from == &g_settings ? settings_picture().res_mode : g_from->res_mode;
+    for (int i = 0; i < LEN(k_res); i++) if (k_res[i] == mode) return i;
     return 3;  // (Match display)
 }
-static void set_res(double v, void *u) { g_settings.res_mode = k_res[(int)v], g_settings.res_auto = false; save_later(); }
+// (these two change the size of the picture: not before the menu is closed, settings.h)
+static void set_res(double v, void *u) {
+    SettingsPicture p = settings_picture();
+    p.res_mode = k_res[(int)v], p.res_auto = false;
+    settings_picture_choose(p), save_later();
+}
+static double get_aspect(void *u) { return g_from == &g_settings ? settings_picture().aspect : g_from->aspect; }
+static void set_aspect(double v, void *u) {
+    SettingsPicture p = settings_picture();
+    p.aspect = (int)v;
+    settings_picture_choose(p), save_later();
+}
 static bool own_modes(void *u) { return g_za_frame_hook; }
 
 #ifndef __APPLE__
-static double get_vsync(void *u) { return g_settings.vsync; }
+static double get_vsync(void *u) { return g_from->vsync; }
 static void set_vsync(double v, void *u) { g_settings.vsync = (int)v, g_settings.present_fifo = v == 1; save_later(); }
 static bool hdr_can(void *u) { return vk_hdr_state() > 0 || g_settings.hdr; }  // (on: it can always be turned off)
 static bool hdr_on(void *u) { return g_settings.hdr; }
@@ -82,16 +111,16 @@ static void video(void) {
         .description = TR("Fills the screen. F11 and Alt+Enter do the same.", "Ocupa a tela toda. F11 e Alt+Enter fazem o mesmo."),
         .on_change = on_fullscreen);
     const char *aspects[] = {TR("Unlocked (ultrawide)", "Livre (ultrawide)"), TR("Original 16:9", "16:9 original")};
-    ADD(.id = "ceus.aspect", .tab = "video", .label = TR("Aspect ratio", "Proporção"), CHOICES(aspects), INT(aspect),
-        .description = TR("Unlocked fills the window and shows more of the world (experimental). Original adds bars.",
-                          "Livre ocupa a janela e mostra mais do mundo (experimental). Original usa barras."),
+    ADD(.id = "ceus.aspect", .tab = "video", .label = TR("Aspect ratio", "Proporção"), CHOICES(aspects), VIA(aspect),
+        .description = TR("Unlocked fills the window (experimental). Original adds bars. Set when the menu closes.",
+                          "Livre ocupa a janela (experimental). Original usa barras. Vale ao fechar o menu."),
         .default_value = ASPECT_UNLOCKED);
     // (the order shown, not RES_*'s; up to 4x: 7680 x 4320, more only ran out of GPU memory)
     const char *res[] = {"25%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"),
                          TR("720p (Switch handheld)", "720p (Switch portátil)"), "1x", "1.5x (experimental)", "2x", "3x", "4x"};
     ADD(.id = "ceus.resolution", .tab = "video", .label = TR("Internal resolution", "Resolução interna"), CHOICES(res), VIA(res),
-        .description = TR("How sharp the 3D image is. 1x is the Switch's 1080p. Percentages are a share of your screen.",
-                          "A nitidez da imagem 3D. 1x é o 1080p do Switch. As porcentagens são uma parte da tela."),
+        .description = TR("How sharp the 3D image is: 1x is 1080p, % is of your screen. Applies when the menu closes.",
+                          "A nitidez da imagem 3D: 1x é 1080p, % é da sua tela. Vale ao fechar o menu."),
         .default_value = 3);
 #ifndef __APPLE__
     const char *vs[] = {TR("Off (Mailbox)", "Desligado (Mailbox)"), TR("On (FIFO)", "Ligado (FIFO)"),
@@ -100,8 +129,8 @@ static void video(void) {
         .description = TR("Mailbox shows the newest frame. FIFO shows every frame in order. Immediate may tear.",
                           "Mailbox mostra o quadro mais novo. FIFO mostra todos em ordem. Imediato pode cortar a imagem."));
     ADD(.id = "ceus.hdr", .tab = "video", .label = "HDR", TOGGLE, BOOL(hdr), .enabled = hdr_can,
-        .description = TR("Brighter highlights. Needs an HDR display with HDR turned on in the system.",
-                          "Pontos claros mais brilhantes. Precisa de uma tela HDR com o HDR ligado no sistema."));
+        .description = TR("Brighter highlights. Needs HDR turned on in the system.",
+                          "Pontos claros mais brilhantes. Precisa do HDR ligado no sistema."));
     const char *peaks[] = {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits"},
                *papers[] = {"100 nits", "150 nits", "200 nits", "250 nits", "300 nits"};
     ADD(.id = "ceus.hdr_peak", .tab = "video", .label = TR("HDR peak brightness", "Brilho máximo do HDR"), CHOICES(peaks),
@@ -121,8 +150,8 @@ static void video(void) {
     const char *modes[] = {"Auto", TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
     ADD(.id = "ceus.operation_mode", .tab = "video", .label = TR("Game mode", "Modo do jogo"), CHOICES(modes), INT(opmode),
         .flags = CEUS_SETTING_RESTART, .visible = own_modes,
-        .description = TR("The mode the game thinks it runs in. Handheld is lighter. Auto: handheld on a Steam Deck.",
-                          "O modo em que o jogo acha que está. Portátil é mais leve. Auto: portátil no Steam Deck."));
+        .description = TR("The mode the game runs in. Auto: handheld on a Steam Deck.",
+                          "O modo em que o jogo acha que está. Auto: portátil no Steam Deck."));
     ADD(.id = "ceus.show_fps", .tab = "video", .label = TR("Show FPS", "Mostrar FPS"), TOGGLE, BOOL(show_fps),
         .description = TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
 }
@@ -135,11 +164,11 @@ static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_METALFX};
 #else
 static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_FSR1, UPSCALE_XESS};
 static bool xess_on(void *u) { return g_settings.upscaler == UPSCALE_XESS; }
-static double get_taa(void *u) { return g_settings.taa; }
+static double get_taa(void *u) { return g_from->taa; }
 static void set_taa(double v, void *u) { g_settings.taa = (uint8_t)v; save_later(); }
 #endif
 static double get_ups(void *u) {  // (Auto: this GPU's default, settings_resolve_defaults)
-    for (int i = 1; i < LEN(k_ups); i++) if (!g_settings.upscaler_auto && k_ups[i] == g_settings.upscaler) return i;
+    for (int i = 1; i < LEN(k_ups); i++) if (!g_from->upscaler_auto && k_ups[i] == g_from->upscaler) return i;
     return 0;
 }
 static void set_ups(double v, void *u) {
@@ -147,7 +176,7 @@ static void set_ups(double v, void *u) {
     g_settings.upscaler = v == 0 ? g_default_upscaler : k_ups[(int)v];
     save_later();
 }
-static bool scaled(void *u) { return g_settings.res_mode != RES_MATCH; }  // (Match display: nothing to scale up)
+static bool scaled(void *u) { return settings_picture().res_mode != RES_MATCH; }  // (Match display: nothing to scale up)
 
 LISTED(shadow_res, shadow_res, 1, 2, 3, 4)
 LISTED(shadow_sharp, shadow_sharp, 1, 2, 3, 4)
@@ -186,12 +215,12 @@ static void graphics(void) {
     const char *sizes[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
     ADD(.id = "ceus.shadow_resolution", .tab = "graphics", .label = TR("Shadow resolution", "Resolução das sombras"),
         CHOICES(sizes), VIA(shadow_res), .flags = CEUS_SETTING_RESTART,
-        .description = TR("Higher gives smoother shadow edges and uses more GPU memory (4x: about 240 MB).",
-                          "Maior deixa as bordas das sombras mais lisas e usa mais memória da GPU (4x: uns 240 MB)."));
+        .description = TR("Smoother shadow edges, more GPU memory (4x: about 240 MB).",
+                          "Bordas mais lisas, mais memória da GPU (4x: uns 240 MB)."));
     ADD(.id = "ceus.shadow_sharpness", .tab = "graphics", .label = TR("Shadow sharpness", "Nitidez das sombras"), CHOICES(sizes),
         VIA(shadow_sharp), .enabled = shadow_big,
-        .description = TR("How sharp shadow edges are, up to the shadow resolution, which must be 2x or more.",
-                          "A nitidez das bordas das sombras, até a resolução das sombras, que deve ser 2x ou mais."));
+        .description = TR("How sharp the edges are. Needs Shadow resolution at 2x or more.",
+                          "A nitidez das bordas. Precisa da Resolução das sombras em 2x ou mais."));
     const char *levels[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
     ADD(.id = "ceus.ambient_occlusion", .tab = "graphics", .label = TR("Ambient occlusion", "Oclusão ambiente"), CHOICES(levels),
         INT(gtao), .default_value = 1,
@@ -218,8 +247,8 @@ static void graphics(void) {
     const char *ups[] = {"Auto", "Bilinear", "AMD FSR 1", "Intel XeSS"};
 #endif
     ADD(.id = "ceus.upscaler", .tab = "graphics", .label = "Upscaler", CHOICES(ups), VIA(ups), .enabled = scaled,
-        .description = TR("How a lower internal resolution fills the window. Not used with Match display.",
-                          "Como uma resolução interna menor preenche a janela. Não é usado em Igual à tela."));
+        .description = TR("How a lower resolution fills the window. Unused with Match display.",
+                          "Como uma resolução menor preenche a janela. Sem uso em Igual à tela."));
 #ifndef __APPLE__
     const char *xq[] = {TR("Ultra Performance", "Ultra Desempenho"), TR("Performance", "Desempenho"), TR("Balanced", "Equilibrado"),
                         TR("Quality", "Qualidade"), TR("Ultra Quality", "Ultra Qualidade"), TR("Native AA", "AA Nativo")};
@@ -263,16 +292,16 @@ static void graphics(void) {
         ADD(.id = compat[i].id, .tab = "graphics", .label = compat[i].label, .flags = CEUS_SETTING_RESTART, .order = 100,
             .type = CEUS_SETTING_CHOICE, .choices = prep ? loading : onoff, .choice_count = 3, INT(gpu_compat[compat[i].feature]),
             .default_value = GPU_AUTO,
-            .description = prep ? TR("Quick Play loads shaders as you play. Preload all prepares them first, for less stutter.",
-                                     "Jogo rápido carrega shaders ao jogar. Pré-carregar tudo prepara antes e trava menos.")
-                                : TR("For graphics driver crashes: turn these off one at a time. Auto fits your GPU.",
-                                     "Para travamentos do driver de vídeo: desligue um de cada vez. Auto combina com a sua GPU."));
+            .description = prep ? TR("Quick Play loads shaders as you play. Preload all stutters less.",
+                                     "Jogo rápido carrega ao jogar. Pré-carregar tudo trava menos.")
+                                : TR("For graphics driver crashes: turn these off one at a time.",
+                                     "Para travamentos do driver de vídeo: desligue um de cada vez."));
     }
 #endif
 }
 
 // ------------------------------------------------------------------ audio
-static double get_volume(void *u) { return round(g_settings.volume * 100.0); }
+static double get_volume(void *u) { return round(g_from->volume * 100.0); }
 static void set_volume(double v, void *u) { g_settings.volume = (float)(v / 100); save_later(); }
 
 static void audio(void) {
@@ -291,7 +320,7 @@ static void audio(void) {
 static void on_prompts(const char *id, double v, void *u) { settings_later(SETTINGS_LATER_PROMPTS); }
 static void on_background(const char *id, double v, void *u) { input_apply_background(); }
 static bool rumble_on(void *u) { return g_settings.rumble; }
-static double get_sens(void *u) { return g_settings.mouse_sens; }
+static double get_sens(void *u) { return g_from->mouse_sens; }
 static void set_sens(double v, void *u) { g_settings.mouse_sens = (float)v; save_later(); }
 LISTED(rumble_strength, rumble_strength, 25, 50, 75, 100)
 LISTED(rstick_snap, rstick_snap, 0, 10, 15, 20, 25)
@@ -323,12 +352,12 @@ static void controls(void) {
                           "Os ícones de botões que o jogo mostra. Auto segue o seu controle."));
     ADD(.id = "ceus.battle_abxy_position", .tab = "controls", .label = TR("Battle moves by position", "Golpes por posição"), TOGGLE,
         BOOL(battle_abxy_position),
-        .description = TR("While ZL is held, A / B / X / Y work by position, so each move is where the game draws it.",
-                          "Com ZL segurado, A / B / X / Y valem pela posição: cada golpe fica onde o jogo desenha."));
+        .description = TR("While ZL is held, A / B / X / Y work by position, as the game draws the moves.",
+                          "Com ZL segurado, A / B / X / Y valem pela posição, como o jogo desenha os golpes."));
     ADD(.id = "ceus.xbox_attack_layout", .tab = "controls", .label = TR("Xbox attack layout", "Layout de golpes Xbox"), TOGGLE,
         BOOL(xbox_attack_layout), .flags = CEUS_SETTING_RESTART,
-        .description = TR("Draws battle moves where your controller has their buttons. Leave moves by position off.",
-                          "Mostra os golpes onde o seu controle tem os botões. Deixe Golpes por posição desligado."));
+        .description = TR("Shows moves as on your pad. Keep Battle moves by position off.",
+                          "Golpes como no seu controle. Deixe Golpes por posição desligado."));
     const char *confirm[] = {TR("Game layout", "Layout do jogo"), TR("Controller convention", "Padrão do controle")};
     ADD(.id = "ceus.menu_confirm", .tab = "controls", .label = TR("Confirm button", "Botão de confirmar"), CHOICES(confirm),
         INT(menu_confirm), .default_value = MENU_CONFIRM_CONTROLLER,
@@ -363,10 +392,10 @@ static void controls(void) {
         {"ceus.mouse_x1", TR("Mouse: back button", "Mouse: botão voltar")},
         {"ceus.mouse_x2", TR("Mouse: forward button", "Mouse: botão avançar")}};
     for (int m = 0; m < MOUSEB_COUNT; m++)
-        ADD(.id = mouse[m].id, .tab = "controls", .label = mouse[m].label, CHOICES(buttons), .get = get_mouse, .set = set_mouse,
+        ADD_ELSEWHERE(.id = mouse[m].id, .tab = "controls", .label = mouse[m].label, CHOICES(buttons), .get = get_mouse, .set = set_mouse,
             .user = &g_bind_mouse[m], .enabled = mouse_plays, .default_value = mouse_at(bind_mouse_default(m)),
             .description = TR("The game button it presses. Needs Mouse camera on Always.",
-                              "O botão do jogo que ele aperta. Precisa da Câmera com o mouse em Sempre."));
+                              "O botão que ele aperta. Precisa da Câmera com o mouse em Sempre."));
     ADD(.id = "ceus.mouse_reset", .tab = "controls", .label = TR("Reset mouse buttons", "Voltar os botões do mouse ao padrão"),
         .type = CEUS_SETTING_ACTION, .on_change = on_mouse_reset, .visible = mouse_changed,
         .description = TR("Left presses ZR, right presses ZL, the others nothing.", "O esquerdo aperta ZR, o direito ZL, os outros nada."));
@@ -426,21 +455,21 @@ static void cheats(void) {
     if (!n)
         ADD(.id = "ceus.cheats_none", .tab = "cheats", .label = TR("No cheats found", "Nenhum cheat encontrado"),
             .type = CEUS_SETTING_ACTION, .on_change = no_action, .enabled = never,
-            .description = TR("Put a cheat file for game version 1.1.1 in the cheats folder of your Ceus data, then restart.",
-                              "Coloque um arquivo de cheats da versão 1.1.1 na pasta cheats dos dados do Ceus e reinicie."));
+            .description = TR("Put a file for version 1.1.1 in the cheats folder, then restart.",
+                              "Ponha um arquivo da versão 1.1.1 na pasta cheats e reinicie."));
     for (int i = 0; i < n; i++) {
         if (ceus_cheats_is_master(i)) continue;  // (on with any code cheat)
         bool code = ceus_cheats_is_code(i);
         char id[32];
         snprintf(id, sizeof id, "ceus.cheat.%d", i);
-        ADD(.id = id, .tab = "cheats", .label = ceus_cheats_name(i), TOGGLE, .get = get_cheat, .set = set_cheat,
+        ADD_ELSEWHERE(.id = id, .tab = "cheats", .label = ceus_cheats_name(i), TOGGLE, .get = get_cheat, .set = set_cheat,
             .user = (void *)(intptr_t)i, .enabled = cheat_can, .visible = cheat_listed,
             .flags = code ? CEUS_SETTING_RESTART : 0, .order = code,  // (the ones that work at once first)
             .description = ceus_cheats_is_bad(i) ? TR("Ceus can't run this cheat yet.", "O Ceus ainda não roda este cheat.")
-                : ceus_cheats_is_incompatible(i) ? TR("Not available: it conflicts with Ceus's own changes to the game.",
-                                                      "Indisponível: conflita com as mudanças do próprio Ceus no jogo.")
-                : code ? TR("Experimental, back up your save. The next start rebuilds the game, which may take a while.",
-                            "Experimental, faça backup do save. O próximo início recompila o jogo, o que pode demorar.")
+                : ceus_cheats_is_incompatible(i) ? TR("It conflicts with Ceus's own changes to the game.",
+                                                      "Conflita com as mudanças do próprio Ceus no jogo.")
+                : code ? TR("Experimental, back up your save. Rebuilding may take a while.",
+                            "Experimental, faça backup do save. Recompilar pode demorar.")
                        : TR("Experimental, back up your save. Works at once.", "Experimental, faça backup do save. Funciona na hora."));
     }
 }
@@ -456,5 +485,8 @@ void ceus_settings_rows_init(void) {
         ceus_settings_add_tab(tabs[i].id, tabs[i].title);
         ceus_settings_tab_order(tabs[i].id, i - LEN(tabs));  // (before every mod's)
     }
+    char path[1100];
+    bool there = rt_resource("ceus-default.ini", "tools/ceus/ceus-default.ini", path, sizeof path);
+    g_have_defaults = settings_defaults(there ? path : NULL, &g_defaults);
     video(), graphics(), audio(), controls(), game(), cheats();
 }
