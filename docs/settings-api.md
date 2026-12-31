@@ -9,6 +9,16 @@ Ceus has one list of settings. It feeds the game's own settings screen, and Ceus
 
 The calls are in [`runtime/settings_api.h`](../runtime/settings_api.h). They work from C and C++, and the Ceus program exports them.
 
+The Graphics slider `ceus.remaster_water_vibrance` adjusts [painted water](remaster/water.md)
+from 0% to 200% in steps of 5%. It defaults to 70% and updates live when
+both `ceus.remaster` and `ceus.remaster_water` are on.
+
+The Graphics tab includes [painted grass controls](remaster/grass.md#player-controls).
+Their IDs are `ceus.remaster_grass_wind`, `ceus.remaster_grass_gust`,
+`ceus.remaster_grass_speed`, `ceus.remaster_grass_distance`,
+`ceus.remaster_grass_height` and `ceus.remaster_grass_ground`.
+They are enabled when both `ceus.remaster` and `ceus.remaster_grass` are on.
+
 ## Example
 
 A graphics choice, a slider and a toggle:

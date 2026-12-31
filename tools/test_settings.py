@@ -93,6 +93,30 @@ with tempfile.TemporaryDirectory() as directory:
         assert f'frame_rate = {expected}\n' in saved, (lines, saved)
         assert 'fps60 = 0\nfps60_lock = 0\nframegen = 0\n' in saved, (lines, saved)
         count += 1
+    # Painted grass uses the new default only when no height was saved.
+    ini = directory / 'test.ini'
+    env = {k: v for k, v in os.environ.items() if not k.startswith('CEUS_')}
+    env['CEUS_SETTINGS'] = str(ini)
+    for value, expected in [('nan', 70), ('-10', 0), ('203', 200), ('147', 145), ('150', 150)]:
+        ini.write_text(f'remaster_water_vibrance = {value}\n')
+        subprocess.run([str(exe), 'grass'], cwd=directory, env=env, capture_output=True, check=True, timeout=15)
+        assert f'remaster_water_vibrance = {expected}' in ini.read_text().splitlines()
+        count += 1
+    keys = ('wind', 'gust', 'speed', 'distance', 'height', 'ground')
+    for raw, expected in [
+        ([], ['0.3', '1750', '72', '32', '225', '1']),
+        (['0.3', '1750', '72', '32', '100'], ['0.3', '1750', '72', '32', '100', '1']),
+        (['-4', '2050', '-1', '80', '501', '-1'], ['0', '2000', '0', '36', '500', '0']),
+        (['3', '-1', '350', '0', '1', '4'], ['2', '300', '300', '8', '50', '1']),
+        (['nan', 'bad', 'inf', '30m', '125', '0'], ['0.3', '1750', '72', '32', '125', '0']),
+        (['0.36', '1524', '87', '29', '146', '1'], ['0.35', '1500', '88', '29', '145', '1']),
+    ]:
+        ini.write_text(''.join(f'remaster_grass_{k} = {v}\n' for k, v in zip(keys, raw)))
+        subprocess.run([str(exe), 'grass'], cwd=directory, env=env, capture_output=True, check=True, timeout=15)
+        saved = ini.read_text().splitlines()
+        for key, value in zip(keys, expected):
+            assert f'remaster_grass_{key} = {value}' in saved, (key, value)
+        count += 1
     # settings_save: whole when several threads save at once, and a failed save leaves the old file and no leftovers
     ini = directory / 'test.ini'
     ini.write_text('volume = 2\nrando_seed = threads\n')

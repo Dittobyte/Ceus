@@ -28,6 +28,14 @@
 - [Smoothness analysis](testing/smoothness.md) — measuring 60 FPS frame motion and visual artifacts (`smoothness.py`)
 - [Playtest tools reference](testing/tools.md) — `offline.py`, `compare.py`, `coverage.py`, `bridge.py`, and `game.py`
 
+## Graphics remaster
+
+- [Remaster overview](remaster/README.md) — graphics remaster index
+- [Painted grass](remaster/grass.md) — mesh replacement, area palettes, leaf packing and offline tests
+- [Water](remaster/water.md) — water remaster notes
+- [Areas](remaster/areas.md) — area remaster notes
+- [Shots](remaster/shots.md) — water and grass comparisons, capture routes and running clips
+
 ## Older notes
 
 - [Arceus port notes (EN)](ARCEUS.md) — early Arceus port notes in English

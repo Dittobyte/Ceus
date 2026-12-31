@@ -96,7 +96,7 @@ if [ ! -f "$SRC_FF" ]; then
     done
 fi
 bash tools/build_deps_windows.sh
-make -j"$(nproc)" B=$B DEPS="$PWD/build/deps-win" RELEASE=1 GENARCH="$GENARCH" GENOPT="$GENOPT" $B/Ceus.exe $B/modloader/ceus-modloader.dll
+make -j"$(nproc)" B=$B DEPS="$PWD/build/deps-win" RELEASE=1 GENARCH="$GENARCH" GENOPT="$GENOPT" $B/Ceus.exe $B/modloader/ceus-modloader.dll remaster-check
 if nm "$B/Ceus.exe" | grep ' f_70' >/dev/null; then
     echo "dist: game code linked into the app" >&2; exit 1
 fi

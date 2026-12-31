@@ -173,6 +173,12 @@ static void on_draw_distance(const char *id, double v, void *u) { settings_later
 static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_METALFX};
 #else
 static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_FSR1, UPSCALE_XESS};
+static void on_remaster(const char *id, double v, void *u) { settings_remaster_publish(); }
+static bool remaster_enabled(void *u) { return g_settings.remaster; }
+static bool water_enabled(void *u) { return g_settings.remaster && g_settings.remaster_water; }
+static bool grass_enabled(void *u) { return g_settings.remaster && g_settings.remaster_grass; }
+static double get_wind(void *u) { return g_from->painted_grass.wind; }
+static void set_wind(double v, void *u) { g_settings.painted_grass.wind = v; save_later(); }
 static bool xess_on(void *u) { return g_settings.upscaler == UPSCALE_XESS; }
 static double get_taa(void *u) { return g_from->taa; }
 static void set_taa(double v, void *u) { g_settings.taa = (uint8_t)v; save_later(); }
@@ -285,6 +291,51 @@ static void graphics(void) {
         .description = TR("Keeps the interface separate from the 3D scene.", "Mantém a interface separada da cena 3D."));
 
 #ifndef __APPLE__
+    ADD(.id = "ceus.remaster", .tab = "graphics", .label = TR("Graphics remaster", "Remasterização gráfica"),
+        TOGGLE, BOOL(remaster), .on_change = on_remaster,
+        .description = TR("This new feature may cause visual glitches.", "Esta novidade pode ter falhas visuais."));
+    const char *painted[] = {"Original", TR("Painted", "Pintada")};
+    ADD(.id = "ceus.remaster_water", .tab = "graphics", .label = TR("Water", "Água"), CHOICES(painted),
+        BOOL(remaster_water), .on_change = on_remaster,
+        .default_value = 1, .enabled = remaster_enabled,
+        .description = TR("Foam and rings around characters may need a restart.",
+                          "Espuma e ondas ao redor dos personagens podem exigir reinício."));
+
+    ADD(.id = "ceus.remaster_water_vibrance", .tab = "graphics", .label = TR("Water vibrance", "Vivacidade da água"),
+        .type = CEUS_SETTING_SLIDER, .min = 0, .max = 200, .step = 5, .format = "%d%%", .default_value = 70,
+        INT(remaster_water_vibrance), .enabled = water_enabled, .on_change = on_remaster,
+        .description = TR("Changes the intensity of the water colors.", "Ajusta a intensidade das cores da água."));
+
+    ADD(.id = "ceus.remaster_grass", .tab = "graphics", .label = TR("Grass", "Grama"), CHOICES(painted),
+        BOOL(remaster_grass), .on_change = on_remaster,
+        .default_value = 1, .enabled = remaster_enabled,
+        .description = TR("Changes the grass and ground colors. Hiding places stay the same.",
+                          "Muda a grama e as cores do chão. Mantém os esconderijos."));
+
+    ADD(.id = "ceus.remaster_grass_wind", .tab = "graphics", .label = TR("Wind", "Vento"),
+        .type = CEUS_SETTING_SLIDER, .min = 0, .max = 2, .step = .05, .format = "%gx", .default_value = .3,
+        VIA(wind), .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Sets how much the grass bends in the wind.", "Ajusta quanto a grama se curva ao vento."));
+    ADD(.id = "ceus.remaster_grass_gust", .tab = "graphics", .label = TR("Gust size", "Tamanho da rajada"),
+        .type = CEUS_SETTING_SLIDER, .min = 300, .max = 2000, .step = 50, .format = "%d cm", .default_value = 1750,
+        INT(painted_grass.gust), .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Sets the width of each gust.", "Ajusta a largura de cada rajada."));
+    ADD(.id = "ceus.remaster_grass_speed", .tab = "graphics", .label = TR("Gust speed", "Velocidade da rajada"),
+        .type = CEUS_SETTING_SLIDER, .min = 0, .max = 300, .step = 2, .format = "%d cm/s", .default_value = 72,
+        INT(painted_grass.speed), .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Sets how fast gusts cross the grass.", "Ajusta a velocidade das rajadas na grama."));
+    ADD(.id = "ceus.remaster_grass_distance", .tab = "graphics", .label = TR("Grass distance", "Distância da grama"),
+        .type = CEUS_SETTING_SLIDER, .min = 8, .max = 36, .step = 1, .format = "%d m", .default_value = 32,
+        INT(painted_grass.distance), .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Sets how far away blades disappear.", "Ajusta a distância em que a grama desaparece."));
+    ADD(.id = "ceus.remaster_grass_height", .tab = "graphics", .label = TR("Grass height", "Altura da grama"),
+        .type = CEUS_SETTING_SLIDER, .min = 50, .max = 500, .step = 5, .format = "%d%%", .default_value = 225,
+        INT(painted_grass.height), .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Changes only the height of short grass.", "Altera apenas a altura da grama baixa."));
+    ADD(.id = "ceus.remaster_grass_ground", .tab = "graphics", .label = TR("Painted ground", "Chão pintado"),
+        TOGGLE, BOOL(painted_grass.ground), .default_value = 1, .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Matches the ground to the painted grass.", "Combina o chão com a grama pintada."));
+
     // Compatibility (settings.h GPU_*), last on the page: for crashes only
     const char *loading[] = {"Auto", TR("Preload all", "Pré-carregar tudo"), TR("Quick Play", "Jogo rápido")},
                *onoff[] = {"Auto", TR("On", "Ligado"), TR("Off", "Desligado")};
