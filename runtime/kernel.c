@@ -6,6 +6,7 @@
 
 #include "hle.h"
 #include "kernel.h"
+#include "lab.h"
 #ifdef _WIN32
 #include "platform/windows_threads.h"
 #endif
@@ -28,6 +29,9 @@
 #define WAITERS_BIT 0x40000000u
 
 pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
+const LabHooks *g_kernel_lab;  // (runtime/lab.c; NULL without --lab)
+const LabClock *g_lab_clock;   // (runtime/lab_full.c; NULL but for the full lab)
+static bool lab_gave_up(void) { return g_kernel_lab && g_kernel_lab->abandoned(); }
 static __thread KThread *t_cur;
 
 // ------------------------------------------------------------------ handle table
@@ -68,7 +72,7 @@ static void handle_close(uint32_t h) {
 // Threads blocked in WaitSynchronization; object signals wake only these (caller holds g_klock).
 static KThread *g_syncwaiters;
 
-static void wake(KThread *t) { pthread_cond_signal(&t->cond); }
+static void wake(KThread *t) { if (g_lab_clock) g_lab_clock->wake(t); else pthread_cond_signal(&t->cond); }
 
 void kernel_signal(KObject *o) {
     // caller holds g_klock
@@ -80,7 +84,7 @@ void kernel_signal(KObject *o) {
 
 uint64_t rt_ticks(void) {
     // 19.2 MHz system tick
-    uint64_t ns = plat_now_ns();
+    uint64_t ns = g_lab_clock ? g_lab_clock->now() : plat_now_ns();
     static double scale = -1;
     if (scale < 0) scale = getenv("CEUS_TICK_SCALE") ? atof(getenv("CEUS_TICK_SCALE")) : 1.0;
     if (scale != 1.0) ns = (uint64_t)(ns * scale);
@@ -88,7 +92,9 @@ uint64_t rt_ticks(void) {
 }
 
 static void deadline(struct timespec *ts, int64_t timeout_ns) {
-    clock_gettime(CLOCK_REALTIME, ts);
+    uint64_t lab = g_lab_clock ? g_lab_clock->now() : 0;
+    if (lab) *ts = (struct timespec){(time_t)(lab / 1000000000), (long)(lab % 1000000000)};
+    else clock_gettime(CLOCK_REALTIME, ts);
     ts->tv_sec += timeout_ns / 1000000000;
     ts->tv_nsec += timeout_ns % 1000000000;
     if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
@@ -101,6 +107,7 @@ static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
 __thread uint64_t g_blocked_ns;
 
 static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
+    if (g_lab_clock && t_cur) return g_lab_clock->wait(t_cur, timeout_ns < 0 ? ~0ull : (uint64_t)ts->tv_sec * 1000000000ull + (uint64_t)ts->tv_nsec);
     pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
     uint64_t t0 = plat_now_ns();
     bool r = true;
@@ -156,7 +163,8 @@ int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) {
 
 static void region_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm) {
     if (nregions == 1024) FATAL("too many regions\n");
-    plat_commit(addr, size);  // back it before the OS writes there (Windows: file reads into the heap)
+    if (g_kernel_lab) g_kernel_lab->region(addr, size, true);  // (the lab backs only what is touched)
+    else plat_commit(addr, size);  // back it before the OS writes there (Windows: file reads into the heap)
     int i = nregions++;
     while (i > 0 && regions[i - 1].addr > addr) { regions[i] = regions[i - 1]; i--; }
     regions[i] = (Region){addr, size, type, perm};
@@ -165,6 +173,7 @@ static void region_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t per
 static void region_remove(uint64_t addr) {
     for (int i = 0; i < nregions; i++) {
         if (regions[i].addr == addr) {
+            if (g_kernel_lab) g_kernel_lab->region(addr, regions[i].size, false);
             memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Region));
             nregions--;
             return;
@@ -284,6 +293,7 @@ static KThread *g_threads;  // every thread of this boot (g_klock)
 
 void rt_unwind_point(void) {
     if (__builtin_expect(g_rt_unwind, 0) && t_cur) longjmp(t_cur->unwind, 1);
+    if (__builtin_expect(g_kernel_lab != NULL, 0)) g_kernel_lab->unwind();
 }
 
 static void *thread_main(void *arg) {
@@ -293,10 +303,12 @@ static void *thread_main(void *arg) {
     if (t->is_main) plat_thread_perf_core(PLAT_PERF_GAME);  // (the game's frame runs here)
     crash_handler_install();
     rt_set_fpcr(0);
+    if (g_lab_clock) g_lab_clock->enter(t);
     if (!setjmp(t->unwind)) guest_call(&t->cpu, t->entry);
     pthread_mutex_lock(&g_klock);
     t->finished = true;
     kernel_signal(&t->obj);
+    if (g_lab_clock) g_lab_clock->leave();
     pthread_mutex_unlock(&g_klock);
     t_cur = NULL;
     return NULL;
@@ -328,6 +340,7 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
 }
 
 static void thread_start(KThread *t) {
+    if (g_lab_clock) g_lab_clock->start(t);
 #ifdef _WIN32
     t->host = guest_thread_create(thread_main, t, 256u << 20);
     if (!t->host) FATAL("Could not create a game thread.\n");
@@ -376,6 +389,29 @@ int kernel_live_threads(void) {  // (the "[mem]" log line: guest threads started
     for (KThread *t = g_threads; t; t = t->anext) n += t->started && !t->finished;
     pthread_mutex_unlock(&g_klock);
     return n;
+}
+
+// (runtime/lab.c) true when every other game thread waits in the kernel. *mark: which threads there are, where each
+// waits, and the memory map - equal marks mean guest memory of the one time fits the threads of the other.
+bool kernel_lab_quiet(uint64_t *mark) {
+    bool quiet = true;
+    uint64_t h = 0xcbf29ce484222645ull;
+#define MIX(v) h = (h ^ (uint64_t)(v)) * 0x100000001b3ull
+    pthread_mutex_lock(&g_klock);
+    for (KThread *t = g_threads; t; t = t->anext) {
+        if (t == t_cur || !t->started || t->finished) continue;
+        if (t->wait_kind == WAIT_NONE && !t->in_sync_wait) quiet = false;
+        MIX(t->id); MIX(t->cpu.sp); MIX(t->cpu.x[30]); MIX(t->wait_kind);
+        MIX(t->wait_kind != WAIT_NONE ? t->wait_addr : t->in_sync_wait ? t->sync_handles : 0);
+    }
+    MIX(next_thread_id);
+    pthread_mutex_unlock(&g_klock);
+    pthread_mutex_lock(&g_mlock);
+    for (int i = 0; i < nregions; i++) { MIX(regions[i].addr); MIX(regions[i].size); }
+    pthread_mutex_unlock(&g_mlock);
+#undef MIX
+    *mark = h;
+    return quiet;
 }
 
 uint32_t kernel_current_thread_handle(void) { return t_cur ? t_cur->handle : 0; }
@@ -455,7 +491,7 @@ static uint32_t block_current(int64_t timeout_ns) {
     t->wait_since = plat_now_ns();
     waitlist_add(t);
     while (t->wait_kind != WAIT_NONE) {
-        if (g_rt_unwind) {  // reboot: give up the wait (the thread unwinds when its svc returns)
+        if (g_rt_unwind || lab_gave_up()) {  // reboot: give up the wait (the thread unwinds when its svc returns)
             t->wait_kind = WAIT_NONE;
             t->wait_result = R_CANCELLED;
             break;
@@ -689,7 +725,7 @@ static uint32_t svc_wait_synchronization(uint64_t handles_ptr, int32_t count, in
         }
         if (timeout == 0) { r = R_TIMEOUT; goto out; }  // (before the cancel: a poll leaves it for the next real wait)
         if (t->cancel) { t->cancel = false; r = R_CANCELLED; goto out; }
-        if (g_rt_unwind) { r = R_CANCELLED; goto out; }
+        if (g_rt_unwind || lab_gave_up()) { r = R_CANCELLED; goto out; }
         t->in_sync_wait = true;
         t->wait_since = plat_now_ns();
         t->sync_handles = handles_ptr, t->sync_count = count;
@@ -786,6 +822,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     }
     case 0x02: case 0x03: x[0] = R_OK; break;  // SetMemoryPermission / SetMemoryAttribute
     case 0x04:  // MapMemory(dst, src, size): src is inaccessible while mapped, so copying is equivalent
+        if (g_kernel_lab) g_kernel_lab->region(x[0], x[2], true);  // (before the copy: the lab only lets mapped memory be touched)
         memcpy((void *)x[0], (void *)x[1], x[2]);
         pthread_mutex_lock(&g_mlock);
         region_add(x[0], x[2], 0xB, 3);
@@ -825,8 +862,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x0A: longjmp(t_cur->unwind, 1);  // ExitThread: back to thread_main, which signals the thread object
     case 0x0B: {  // SleepThread (in slices of at most 50 ms: a reboot doesn't wait out a long sleep)
         int64_t ns = (int64_t)x[0];
+        if (g_lab_clock) { g_lab_clock->sleep(ns); break; }
         if (ns <= 0) { sched_yield(); break; }
-        for (uint64_t end = plat_now_ns() + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
+        for (uint64_t end = plat_now_ns() + (uint64_t)ns, now; !g_rt_unwind && !lab_gave_up() && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             nanosleep(&ts, NULL);
@@ -977,7 +1015,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 7: case 22: v = used_memory(); break;
         case 8: v = 0; break;
         case 9: v = 0; break;
-        case 11: v = ((uint64_t)arc4random() << 32) | arc4random(); break;
+        case 11: v = g_lab_clock ? g_lab_clock->random() : ((uint64_t)arc4random() << 32) | arc4random(); break;
         case 12: v = GUEST_LO; break;
         case 13: v = GUEST_HI - GUEST_LO; break;
         case 14: v = STACK_BASE; break;
@@ -1269,3 +1307,5 @@ KSharedMem *kernel_create_shared_memory(uint64_t size, void (*on_map)(KSharedMem
     *handle = kernel_new_handle(&s->obj);
     return s;
 }
+
+#include "lab_kernel.h"  // (runtime/lab_freeze.c: this file's own state for a frozen world)

@@ -1,0 +1,17 @@
+# Bulk table: read base species data for every National Dex slot (1..905) in one batch.
+# Species absent from Legends: Arceus have present=false and hp=0; records all 905 rows for compare.py.
+name code/species_catalog
+description Base species lookup across all 905 National Dex slots via data.species
+level code
+tags bulk, data, species
+batch on
+
+table species = 1..905
+
+do data.species {species}
+expect ok
+expect species == {species}
+expect present exists
+expect hp >= 0
+expect catch_rate >= 0
+record sp_{species}

@@ -1,0 +1,14 @@
+# Bulk table: species evolution table lookups at level code.
+name code/evolutions
+description Species evolution lookups
+level code
+tags bulk, species, evolutions
+batch on
+
+table species = [25, 133, 155, 396, 399, 403, 443, 447, 501, 722]
+
+do evolution.check {species}
+expect ok
+expect species == {species}
+expect evolutions exists
+record evo_{species}

@@ -1,0 +1,18 @@
+# Full-level table: open every page of the settings screen and close cleanly.
+name full/settings_pages
+description Open every page of the in-game settings screen and close it
+level full
+tags ui, settings, full
+batch off
+reset off
+
+table page = 0..5
+
+do options.open {page}
+expect ok
+expect page == {page}
+do lab.step 10
+expect ok
+do options.close
+expect ok
+record page_{page}

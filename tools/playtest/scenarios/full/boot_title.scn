@@ -1,0 +1,14 @@
+# Full-level scenario: boot headless game and verify state advances past boot.
+name full/boot_title
+description Boot the game headlessly and advance ticks to verify liveness
+level full
+tags boot, full
+batch off
+
+do lab.step 60
+expect ok
+do state
+expect ok
+expect phase exists
+expect tick >= 60
+record boot_state

@@ -1,0 +1,18 @@
+# Full-level scenario: stand in the field, push the left stick, and confirm player position moved.
+name full/field_walk
+description Walk in the field via virtual stick and verify position changes
+level full
+tags field, movement, full
+batch off
+
+do player.pos
+expect ok
+save-var x0 x
+save-var z0 z
+
+do input.stick 0 1 60
+expect ok
+do player.pos
+expect ok
+expect z != {z0}
+record pos_after_walk

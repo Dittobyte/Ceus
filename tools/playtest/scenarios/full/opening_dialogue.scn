@@ -1,0 +1,13 @@
+# Full-level scenario: press A repeatedly through opening dialogue and verify ticks advance cleanly.
+name full/opening_dialogue
+description Advance through opening dialogue using virtual controller presses
+level full
+tags boot, dialog, full
+batch off
+
+repeat 5 input.press A 35
+expect ok
+do state
+expect ok
+expect phase exists
+record opening_state

@@ -2,10 +2,12 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../lab.h"
 
 static uint64_t nvn_proc(const char *name) {
     if (!name || !*name) return 0;
-    return hle_register(name, hle_lookup_impl(name));
+    HostFn none = g_lab_clock ? g_lab_clock->gpu(name) : NULL;  // (--lab: no GPU)
+    return hle_register(name, none ? none : hle_lookup_impl(name));
 }
 
 HLE_FUNC("nvnBootstrapLoader", nvn_bootstrap_loader) {

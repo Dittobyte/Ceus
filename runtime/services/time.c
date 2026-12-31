@@ -5,11 +5,12 @@
 
 #include "../hle.h"
 #include "../ipc.h"
+#include "../lab.h"
 
 static const uint8_t clock_uuid[16] = {0x4c, 0x41, 0x52, 0x65, 0x63, 0x6f, 0x6d, 0x70, 1, 2, 3, 4, 5, 6, 7, 8};
 
 static int64_t steady_seconds(void) { return (int64_t)(rt_ticks() / 19200000ull); }
-static int64_t unix_now(void) { return (int64_t)time(NULL); }
+static int64_t unix_now(void) { return g_lab_clock ? g_lab_clock->date() : (int64_t)time(NULL); }
 
 static void write_system_context(uint8_t *p) {  // SystemClockContext (0x20)
     int64_t steady = steady_seconds();

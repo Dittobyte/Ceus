@@ -1,0 +1,18 @@
+# Full-level scenario: start a quest and advance it through the game's quest commands.
+name full/quest_progress
+description Start and advance a quest and verify its state changes
+level full
+tags quest, full
+batch off
+
+do quest.start 1
+expect ok
+expect state == active
+do lab.step 30
+expect ok
+do quest.advance 1
+expect ok
+do quest.state 1
+expect ok
+expect state == complete
+record quest_final

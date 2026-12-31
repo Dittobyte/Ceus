@@ -6,6 +6,7 @@
 
 #include "../hle.h"
 #include "../ipc.h"
+#include "../lab.h"
 #include "../platform.h"
 
 static void ok_logger(Service *s, IpcReq *req, IpcResp *resp) {
@@ -146,7 +147,7 @@ SERVICE("csrng", csrng) {
     if (!b) { LOG("[csrng] cmd %u (ok)\n", req->cmd); return; }
     uint8_t *p = (uint8_t *)(uintptr_t)b->addr;
     for (uint64_t i = 0; i < b->size; i += 4) {
-        uint32_t r = arc4random();
+        uint32_t r = g_lab_clock ? (uint32_t)g_lab_clock->random() : arc4random();
         memcpy(p + i, &r, b->size - i < 4 ? b->size - i : 4);
     }
 }

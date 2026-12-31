@@ -1,0 +1,20 @@
+name code/texts_load
+description Check localized names in six game tables
+level code
+tags bulk, text
+batch on
+
+table:
+  bank     | id
+  item     | 28
+  move     | 33
+  type     | 12
+  ability  | 9
+  nature   | 5
+  species  | 25
+
+do text.get {bank} {id}
+expect ok
+expect loaded true
+expect length >= 1
+record name_{bank}_{id}

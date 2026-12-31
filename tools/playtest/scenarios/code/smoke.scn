@@ -1,0 +1,14 @@
+# Basic bridge smoke test at level code (cheapest possible sanity check)
+name code/smoke
+description Ping, state, help, and lab.info at level code
+level code
+tags smoke, core
+
+do ping
+expect ok
+do state
+expect ok
+expect phase exists
+do help
+expect ok
+expect result nonempty

@@ -1,0 +1,17 @@
+name code/pokemon_make
+description Roll a temporary record and read it with a fresh accessor
+level code
+tags bulk, species
+batch on
+
+table species = [25, 133, 396, 399, 403, 445, 493, 722]
+table level = [5, 50, 100]
+table seed = [1, 123]
+
+do pokemon.make {species} {level} {seed}
+expect ok
+expect species == {species}
+expect nature >= 0
+expect nature <= 24
+expect exp >= 1
+record made_{species}_{level}_{seed}

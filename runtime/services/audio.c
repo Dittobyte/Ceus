@@ -11,6 +11,7 @@
 #include "../settings.h"
 #include "../ipc.h"
 #include "../audio_output.h"
+#include "../lab.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater; MIT, Ryujinx Team and Contributors,
@@ -92,6 +93,7 @@ typedef struct {
     uint32_t wav_bytes;
     pthread_t thread;
     volatile bool quit;  // reboot (audio_reset)
+    volatile bool ended;  // (--lab: audio_thread_ends)
 } Renderer;
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -628,7 +630,23 @@ static void wav_header(FILE *f, uint32_t bytes) {
     fseek(f, 0, SEEK_END);
 }
 
+// (--lab) the two threads below take part in the lab's own time and turns (runtime/lab_full.c): they sleep in it, and
+// whoever waits for their end lets them have their turn first
+static void audio_sleep(uint64_t ns) {
+    struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
+    if (g_lab_clock) g_lab_clock->sleep((int64_t)ns);
+    else nanosleep(&ts, NULL);
+}
+static void audio_thread_ends(volatile bool *ended) {
+    *ended = true;
+    if (!g_lab_clock) return;
+    pthread_mutex_lock(&g_klock);
+    g_lab_clock->leave();
+    pthread_mutex_unlock(&g_klock);
+}
+
 static void *renderer_tick(void *arg) {
+    if (g_lab_clock) g_lab_clock->enter(NULL);
     Renderer *r = arg;
     float out[2 * 4096];
     AudioGain gain = {0};
@@ -653,7 +671,8 @@ static void *renderer_tick(void *arg) {
                 struct timespec ts = {0, 1000000};
                 nanosleep(&ts, NULL);
             }
-        } else {
+        } else if (g_lab_clock) audio_sleep((uint64_t)N * 1000000000ull / r->sample_rate);
+        else {
             clock_gettime(CLOCK_MONOTONIC, &now);
             uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
             if (!next) next = t;
@@ -681,6 +700,7 @@ static void *renderer_tick(void *arg) {
         kernel_signal(r->event);
         pthread_mutex_unlock(&g_klock);
     }
+    audio_thread_ends(&r->ended);
     return NULL;
 }
 
@@ -1034,6 +1054,7 @@ SERVICE("audren:u", audren_u) {
         r->fx = calloc(r->effects ? r->effects : 1, sizeof(Effect));
         renderer_open_output(r);
         r->event = kernel_create_event_pair(&r->event_w, &r->event_r);
+        if (g_lab_clock) g_lab_clock->start(NULL);
         pthread_create(&r->thread, NULL, renderer_tick, r);
         audio_track(r, NULL);
         LOG("[audren] renderer %u Hz, %u samples/frame, %u voices, %u mixes, %u mix buffers, %u splitters, %u effects\n",
@@ -1062,6 +1083,7 @@ typedef struct AudioOut {
     pthread_mutex_t lock;
     pthread_t thread;
     volatile bool quit;  // reboot (audio_reset)
+    volatile bool ended;  // (--lab: audio_thread_ends)
 } AudioOut;
 
 // Every renderer / audio out of this boot: a reboot stops their threads (they read guest memory and signal this
@@ -1080,6 +1102,7 @@ static void audio_track(Renderer *r, AudioOut *a) {
 
 static void audout_free(AudioOut *a) {
     a->quit = true;
+    while (g_lab_clock && !a->ended) g_lab_clock->sleep(0);
     pthread_join(a->thread, NULL);
     if (a->stream) SDL_DestroyAudioStream(a->stream);
     if (a->wav) fclose(a->wav);
@@ -1123,6 +1146,7 @@ RT_ON_RESET(audio_reset) {
 // Buffers are copied into an SDL stream and released once the stream has drained below its target, so the
 // stream plays the role of the hardware queue. Without a device, buffers are released in real time.
 static void *audout_thread(void *arg) {
+    if (g_lab_clock) g_lab_clock->enter(NULL);
     AudioOut *a = arg;
     uint32_t ch = a->channels ? a->channels : 2;
     int target = 0;
@@ -1149,8 +1173,7 @@ static void *audout_thread(void *arg) {
         pthread_mutex_lock(&a->lock);
         if (a->state != 0 || !a->queued) {
             pthread_mutex_unlock(&a->lock);
-            struct timespec ts = {0, 1000000};
-            nanosleep(&ts, NULL);
+            audio_sleep(1000000);
             continue;
         }
         if (flush_id != a->flush_id) {
@@ -1201,9 +1224,7 @@ static void *audout_thread(void *arg) {
                 nanosleep(&ts, NULL);
             }
         } else {
-            uint64_t ns = frames * 1000000000ull / (a->rate ? a->rate : 48000);
-            struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
-            nanosleep(&ts, NULL);
+            audio_sleep(frames * 1000000000ull / (a->rate ? a->rate : 48000));
         }
         pthread_mutex_lock(&a->lock);
         if (a->queued && a->flush_id == flush_id) {
@@ -1219,6 +1240,7 @@ static void *audout_thread(void *arg) {
         kernel_signal(a->event);
         pthread_mutex_unlock(&g_klock);
     }
+    audio_thread_ends(&a->ended);
     return NULL;
 }
 
@@ -1350,6 +1372,7 @@ SERVICE("audout:u", audout_u) {
                 SDL_ResumeAudioStreamDevice(a->stream);
             }
         }
+        if (g_lab_clock) g_lab_clock->start(NULL);
         pthread_create(&a->thread, NULL, audout_thread, a);
         audio_track(NULL, a);
         IpcBuf *b = out_buf(req, 0);

@@ -14,6 +14,8 @@
 #include <ctype.h>
 
 #include "../platform.h"
+#include "../lab.h"
+const LabHooks *g_platform_lab;  // (NULL without --lab, as in every tool that links this file)
 
 void rt_crash_explain(char *out, size_t n, const char *log_path);  // runtime/crash_explain.c
 
@@ -148,7 +150,7 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi) {
 }
 
 void plat_commit(uint64_t addr, uint64_t size) {
-    if (!size) return;
+    if (!size || (g_platform_lab && g_platform_lab->commit(addr, size))) return;
     uint64_t a = addr & ~0xFFFull, e = (addr + size + 0xFFF) & ~0xFFFull;
     if (!VirtualAlloc((void *)(uintptr_t)a, e - a, MEM_COMMIT, PAGE_READWRITE))
         fprintf(stderr, "[plat] commit %llx+%llx failed (%lu)\n", (unsigned long long)addr,

@@ -987,6 +987,8 @@ static void fill_state(Cpu *c) {
     int32_t mrx, mry;
     mouse_stick(&mrx, &mry);
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx + mrx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry + mry) + script_ry);
+    extern void console_pad_input(uint64_t *, int32_t *, int32_t *, int32_t *, int32_t *);
+    console_pad_input(&b, &lx, &ly, &rx, &ry);
     {
         extern uint64_t renderer_present_count(void);
         record_input(renderer_present_count(), b, (int32_t[4]){lx, ly, rx, ry});  // (before mirror mode swaps them)

@@ -12,6 +12,7 @@
 #include "hle.h"
 #include "frame_rate.h"
 #include "hook.h"
+#include "lab.h"
 #include "kernel.h"
 #include "rando.h"
 #include "platform.h"
@@ -69,7 +70,7 @@ static void log_system(void) {
     LOG("[system] Ceus %s | %s | CPU: %s (%d threads%s) | RAM %d GB\n", rt_version(), os, cpu,
         SDL_GetNumLogicalCPUCores(), feat, (SDL_GetSystemRAM() + 512) / 1024);
 #ifdef _WIN32
-    plat_run_begin();
+    if (!g_lab) plat_run_begin();
 #endif
 }
 
@@ -246,10 +247,13 @@ static void boot(const char *root) {
     if (!g_game_is_la) { extern void ceus_cheats_boot(void); ceus_cheats_boot(); }  // (runtime/ceus_cheats.c: code cheats' writes in the image)
     { extern void modloader_boot(void); modloader_boot(); }  // (runtime/modloader_host.c: mods, their code and hooks)
     if (!g_game_is_la) frame_rate_boot();  // (runtime/frame_rate.c: 60 FPS hooks, when chosen in the settings)
+    lab_boot();  // (runtime/lab.c: only with --lab)
+    if (!g_game_is_la) { extern void console_boot(void); console_boot(); }
     game_hooks_boot();  // (runtime/hook.c: before any guest thread runs)
-    { extern void discord_presence_start(void); discord_presence_start(); }  // (runtime/discord_presence.c: its own thread)
+    if (!g_lab) { extern void discord_presence_start(void); discord_presence_start(); }  // (runtime/discord_presence.c: its own thread)
     LOG("main thread: prio %d, stack 0x%x, program 0x%016llx\n", prio, stack_size, (unsigned long long)g_program_id);
 
+    if (g_lab == LAB_FROZEN) { lab_frozen_start(); return; }  // (runtime/lab_freeze.c: the game goes on from a file)
     // nn::init::Start(thread_handle, args_region, init_sdk, init_main); newer SDKs (19: Pokémon Legends Z-A) add a
     // third callback, run after nnMain returns (the modules' finalizers: nothing to do here)
     uint64_t start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_");
@@ -361,6 +365,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(arg, "--cancel-prepare")) mode = CANCEL;
         else if (!strcmp(arg, "--delete-game")) mode = DELETE_GAME;
         else if (!strcmp(arg, "--rebuild")) rebuild = true;
+        else if (lab_option(arg)) continue;
         else if (!strncmp(arg, "--game=", 7)) game = arg + 7;
         else if (!strncmp(arg, "--update=", 9)) update = arg + 9;
         else if (!strncmp(arg, "--keys=", 7)) keys = arg + 7;
@@ -388,7 +393,7 @@ int main(int argc, char **argv) {
 #endif
     // Dittobyte polls these commands during setup. Avoid writing configuration or refreshing prompt assets.
     const char *data = getenv("CEUS_DATA");
-    if ((mode == STATUS || mode == PARTY || mode == CANCEL) && data && *data) {
+    if ((mode == STATUS || mode == PARTY || mode == CANCEL || g_lab) && data && *data) {
         if (chdir(data) != 0) return 1;
     } else rt_paths_init();
     if (mode == STATUS) {
@@ -411,12 +416,13 @@ int main(int argc, char **argv) {
         if (rebuild) return launcher_prepare(root, NULL, NULL, NULL, NULL);
         return launcher_prepare(root, game, update, keys, title_keys);
     }
-    if (!getenv("CEUS_INPUT") && !getenv("CEUS_INPUT_LIVE") && !getenv("CEUS_HOST_INPUT")) {
+    if (!g_lab && !getenv("CEUS_INPUT") && !getenv("CEUS_INPUT_LIVE") && !getenv("CEUS_HOST_INPUT")) {
         extern void launcher_prompts_kick(const char *root);
         launcher_prompts_kick(root);
     }
     for (;;) {
         boot(root);
+        if (g_lab) return lab_main();
         settings_game_runs(true);
         int kind = ui_run();
         teardown();

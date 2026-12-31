@@ -1,0 +1,14 @@
+# Frozen-world table: give a range of items to the player bag and confirm bag count increases.
+name frozen/bag_give_items
+description Bulk bag.give across items on a frozen world with lab.reset between rows
+level frozen
+tags items, bag, frozen
+batch off
+reset on
+
+table item = [1, 2, 3, 4, 17, 23, 50]
+
+do bag.give {item} 2
+expect ok
+expect bag.count {item} >= 2
+record bag_{item}

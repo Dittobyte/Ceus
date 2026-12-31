@@ -1,0 +1,13 @@
+name code/shops_drops
+description Resolve the items in every field drop row
+level code
+tags bulk, drops
+batch on
+
+table row = 1..48
+
+do data.drop {row}
+expect ok
+expect row == {row}
+expect count >= 0
+record drop_{row}

@@ -4,6 +4,7 @@
 
 #include "../hle.h"
 #include "../kernel.h"
+#include "../lab.h"
 
 static uint32_t vsync_r, vsync_w;
 static KEvent *vsync_event;
@@ -11,6 +12,12 @@ uint32_t vi_vsync_handle(void) { return vsync_r; }
 volatile uint64_t g_vsync_count;  // vsyncs signalled so far (runtime/hle/framepace.c, runtime/nvn/pace.c)
 volatile uint64_t g_vsync_ns;     // plat_now_ns() of the latest (stored after the count: count >= the vsync it's from)
 uint64_t g_native_window;
+
+static void vsync_lab(void) {  // (--lab: a timer in the lab's own time; g_klock held)
+    __atomic_store_n(&g_vsync_ns, plat_now_ns(), __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_vsync_count, 1, __ATOMIC_RELEASE);
+    kernel_signal(vsync_event);
+}
 
 static void *vsync_thread(void *arg) {
     (void)arg;
@@ -75,7 +82,8 @@ HLE_FUNC("_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7Display
     if (!vsync_event) {
         vsync_event = kernel_create_event_pair(&vsync_w, &vsync_r);
         pthread_t t;
-        pthread_create(&t, NULL, vsync_thread, NULL);
+        if (g_lab_clock) g_lab_clock->timer(vsync_lab, 16666667);
+        else pthread_create(&t, NULL, vsync_thread, NULL);
     } else if (!vsync_r) {
         vsync_w = kernel_new_handle(vsync_event);
         vsync_r = kernel_new_handle(vsync_event);

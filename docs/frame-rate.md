@@ -116,6 +116,8 @@ The file begins with a header line and emits one row per presented frame from `p
 | `bone_x`, `bone_y`, `bone_z` | Drawn translation of the tracked player bone in model space (`CEUS_SMOOTH60_BONE`, default `10`). |
 | `vfx_cam_x`, `vfx_cam_y`, `vfx_cam_z` | Camera position copied into the primary particle/effect view. |
 
+Pass this CSV directly to `tools/playtest/smoothness.py --csv` (see [Smoothness analysis](testing/smoothness.md)).
+
 ## Reading `[smooth60]` and `[speed]` logs
 
 ### `[speed]` (on by default every 10 s)
@@ -161,7 +163,7 @@ Fallback transitions log explicitly:
    - `python tools/test_settings_api.py` — in-game settings row labels, descriptions, choices, and restart flag.
    - `python tools/test_hook.py` — runtime hook installation and chaining.
 2. **Smoothness verification on captured frames:**
-   - Record consecutive PNGs and a `CEUS_SMOOTH60_CSV` file during a steady walk and camera turn, then compare the steps per frame.
+   - Record consecutive PNGs and a `CEUS_SMOOTH60_CSV` file during a steady walk and camera turn, then run `tools/playtest/smoothness.py` (see [Smoothness analysis](testing/smoothness.md)).
    - Check that camera, player, bone, and VFX camera steps are approximately equal on T and I frames (`I/T` ratio near `1.0`) and that world speed (`[speed]` `1.00x`) and end positions match 30 FPS.
 
 ## Known limits
@@ -169,6 +171,7 @@ Fallback transitions log explicitly:
 - **World-placed UI icons:** the Investigate prompt, lock-on reticles, alert marks, speech bubbles, and overhead icons still update at 30 Hz and can lag slightly behind the smoothed camera during fast turns.
 - **Restart required:** switching between 30 and 60 applies on the next start. An in-place game reboot preserves the active mode and resets all smoothing caches cleanly.
 - **Platform and game version:** only supported on Windows and Linux x86-64 with game update 1.1.1. On macOS, non-x86-64 builds, or other build IDs, Ceus stays at 30 FPS and hides the setting.
+- **Deterministic lab mode:** `--lab` full mode forces `CEUS_SMOOTH60=0` so runs stay reproducible.
 
 ## Adding a new hook
 

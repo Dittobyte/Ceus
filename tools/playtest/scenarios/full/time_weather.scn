@@ -1,0 +1,24 @@
+# Full-level scenario: cycle day/night hours and weather conditions and step ticks under each.
+name full/time_weather
+description Cycle day, night, and weather states while advancing ticks
+level full
+tags world, time, weather, full
+batch off
+reset off
+
+table:
+  hour | weather | expect_night
+  10.0 | sunny   | false
+  22.5 | rain    | true
+  6.5  | fog     | false
+  2.0  | snow    | true
+
+do world.time {hour}
+expect ok
+expect night == {expect_night}
+do world.weather {weather}
+expect ok
+expect weather == {weather}
+do lab.step 30
+expect ok
+record env_{weather}

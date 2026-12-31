@@ -1,0 +1,15 @@
+name code/moves_catalog
+description Check every move slot, including unused entries
+level code
+tags bulk, moves
+batch on
+
+table move = 1..850
+
+do data.move {move}
+expect ok
+expect move == {move}
+expect power >= 0
+expect accuracy >= 0
+expect pp >= 0
+record move_{move}
