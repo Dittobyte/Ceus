@@ -397,9 +397,15 @@ void modloader_boot(void) {
     if (done) return;  // (an in-place reboot: the mods' code is loaded and their hooks are in place)
     done = true;
     const char *e = getenv("CEUS_MODLOADER"), *dir = modloader_mods_dir();
-    if ((e && !strcmp(e, "0")) || g_game_is_la || !(any_mods(dir) || getenv("CEUS_MODS_SHOW"))) return;
+    if (g_game_is_la || !(any_mods(dir) || getenv("CEUS_MODS_SHOW"))) return;
+    if (e && !strcmp(e, "0")) {
+        LOG("[loader] mod loader disabled (CEUS_MODLOADER=0): starting without mods\n");
+        LOG("[mods] on: none\n");
+        return;
+    }
     if (!(g_api = lib_find())) {
-        LOG("[loader] no mod loader: only folders with romfs/ work, without merging\n");
+        LOG("[loader] mod loader missing or unusable: starting without mods\n");
+        LOG("[mods] on: none\n");
         return;
     }
     static char build[24], name[64];
@@ -426,7 +432,10 @@ void modloader_boot(void) {
     };
     int n = g_api->start(&host);
     g_active = n > 0 || (!n && getenv("CEUS_MODS_SHOW"));
-    if (n < 0) LOG("[loader] the mod loader could not start\n");
+    if (n < 0) {
+        LOG("[loader] the mod loader could not start: starting without mods\n");
+        LOG("[mods] on: none\n");
+    }
     if (!g_active) return;
     // (one line, copied into a bug report's system.txt: runtime/crash_report.c)
     char on[1200] = "", off[700] = "";

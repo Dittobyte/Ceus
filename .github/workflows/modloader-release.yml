@@ -1,0 +1,262 @@
+name: Build and release Ceus Mod Loader
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a modloader-v<version> release from main (not Latest)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r\n ' < modloader/VERSION)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid modloader/VERSION: $version"
+            exit 1
+          fi
+          tag="modloader-v$version"
+          if [[ "$PUBLISH" == true ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "::error::Manual publication requires main"
+              exit 1
+            fi
+            existing=$(git ls-remote --tags origin "refs/tags/$tag")
+            if [[ -n "$existing" ]]; then
+              echo "::error::Tag $tag already exists. Bump modloader/VERSION before publishing."
+              exit 1
+            fi
+            bash tools/ceus/modloader-release-notes.sh "$version" > /dev/null
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    name: Windows x64 Mod Loader
+    runs-on: windows-2022
+    steps:
+      - name: Configure Git Line Endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64 Toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          location: 'C:\msys64'
+          msystem: UCRT64
+          update: false
+          path-type: inherit
+          install: make tar git
+
+      - name: Install MSYS2 UCRT64 Packages
+        shell: msys2 {0}
+        run: |
+          sed -i 's/#DisableDownloadTimeout/DisableDownloadTimeout/g' /etc/pacman.conf || true
+          grep -q "DisableDownloadTimeout" /etc/pacman.conf || echo "DisableDownloadTimeout" >> /etc/pacman.conf
+          sed -i 's/#ParallelDownloads = 5/ParallelDownloads = 5/g' /etc/pacman.conf || true
+          for i in 1 2 3 4 5; do
+            echo "Pacman install attempt $i..."
+            if pacman -S --needed --noconfirm --disable-download-timeout \
+              mingw-w64-ucrt-x86_64-clang \
+              mingw-w64-ucrt-x86_64-lld \
+              mingw-w64-ucrt-x86_64-binutils \
+              mingw-w64-ucrt-x86_64-sdl3; then
+              exit 0
+            fi
+            echo "Attempt $i failed, retrying in 5s..."
+            sleep 5
+          done
+          echo "All pacman install attempts failed!"
+          exit 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build, package, and test Windows mod loader
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          unset INCLUDE LIB LIBPATH
+          bash tools/ceus/dist-modloader.sh
+          python tools/test_modloader_merge.py
+          python tools/test_modloader.py
+
+      - name: Upload Windows mod loader package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ceus-modloader-windows
+          path: build/dist/ceus-modloader-${{ needs.version.outputs.version }}-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    needs: version
+    name: Linux x64 Mod Loader
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    steps:
+      - name: Install build and test tools
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git make clang lld llvm binutils python3 tar gzip
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build, package, and test Linux mod loader
+        run: |
+          set -euo pipefail
+          bash tools/ceus/dist-modloader.sh
+          python3 tools/test_modloader_merge.py
+          # test_modloader.py compiles runtime/modloader_host.c, which needs SDL3 headers only (no SDL3 link).
+          curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+            -o /tmp/SDL3-3.4.16.tar.gz \
+            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz
+          echo "7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68  /tmp/SDL3-3.4.16.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/sdl3
+          tar -xzf /tmp/SDL3-3.4.16.tar.gz -C /tmp/sdl3 --strip-components=1 SDL3-3.4.16/include
+          CFLAGS="-I/tmp/sdl3/include" python3 tools/test_modloader.py
+
+      - name: Upload Linux mod loader package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ceus-modloader-linux
+          path: build/dist/ceus-modloader-${{ needs.version.outputs.version }}-linux-x64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: [version, windows, linux]
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: ceus-modloader-release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ceus-modloader-*
+          merge-multiple: true
+          path: dist-release
+
+      - name: Verify archives, prepare checksums and notes
+        run: |
+          set -euo pipefail
+          cd dist-release
+          windows="ceus-modloader-$VERSION-windows-x64.zip"
+          linux="ceus-modloader-$VERSION-linux-x64.tar.gz"
+          for file in "$windows" "$linux"; do
+            test -s "$file"
+          done
+          python3 - "$VERSION" "$windows" "$linux" <<'PY'
+          import os, sys, tarfile, tempfile, zipfile
+
+          version, win_zip, lin_tgz = sys.argv[1:4]
+
+          def check_unpacked(root, lib_name):
+              entries = os.listdir(root)
+              assert len(entries) == 1 and os.path.isdir(os.path.join(root, entries[0])), f"Expected single top folder, got {entries}"
+              top = os.path.join(root, entries[0])
+              files = sorted(os.listdir(top))
+              want = sorted([lib_name, "VERSION", "LICENSE-modtopia.txt"])
+              assert files == want, f"Expected {want}, got {files}"
+              for name in want:
+                  p = os.path.join(top, name)
+                  assert os.path.isfile(p) and not os.path.islink(p), f"Not a plain file: {name}"
+                  assert os.path.getsize(p) > 0, f"Empty file: {name}"
+              got_ver = open(os.path.join(top, "VERSION"), encoding="utf-8").read().strip()
+              assert got_ver == version, f"VERSION mismatch: {got_ver!r} != {version!r}"
+
+          with tempfile.TemporaryDirectory() as td:
+              wdir = os.path.join(td, "win")
+              with zipfile.ZipFile(win_zip) as zf:
+                  zf.extractall(wdir)
+              check_unpacked(wdir, "ceus-modloader.dll")
+
+              ldir = os.path.join(td, "lin")
+              with tarfile.open(lin_tgz, "r:gz") as tf:
+                  tf.extractall(ldir)
+              check_unpacked(ldir, "libceus-modloader.so")
+          print("Archive layout verified for Windows and Linux.")
+          PY
+          sha256sum -b "$windows" "$linux" > SHA256SUMS.txt
+          # Ensure no extra files exist in dist-release before uploading.
+          printf '%s\n' "$windows" "$linux" "SHA256SUMS.txt" | sort > ../want-files.txt
+          ls -1 | sort > ../have-files.txt
+          diff -u ../want-files.txt ../have-files.txt
+          bash ../tools/ceus/modloader-release-notes.sh "$VERSION" > ../notes.md
+
+      # Draft first, verify every asset's size and GitHub sha256 digest, then publish with --latest=false.
+      - name: Upload and verify draft before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Manual publication requires main"
+            exit 1
+          fi
+          existing=$(git ls-remote --tags origin "refs/tags/$TAG")
+          if [[ -n "$existing" ]]; then
+            echo "::error::Tag $TAG already exists. Bump modloader/VERSION before publishing."
+            exit 1
+          fi
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            [[ "$(gh release view "$TAG" --json isDraft -q .isDraft)" == true ]] || { echo "::error::$TAG is already public"; exit 1; }
+            gh release edit "$TAG" --latest=false --target "$GITHUB_SHA" --title "Ceus Mod Loader $VERSION" --notes-file notes.md
+          else
+            gh release create "$TAG" --draft --latest=false --target "$GITHUB_SHA" --title "Ceus Mod Loader $VERSION" --notes-file notes.md
+          fi
+          gh release upload "$TAG" dist-release/* --clobber
+          # The launcher's GitHub component updater requires a sha256: digest on each asset.
+          release_id=$(gh release view "$TAG" --json databaseId -q .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+            --jq '.assets[] | [.name, .size, .digest] | @tsv' | sort > uploaded.tsv
+          (
+            cd dist-release
+            { cat SHA256SUMS.txt; sha256sum -b SHA256SUMS.txt; } |
+              while read -r sum file; do
+                name=${file#\*}
+                printf '%s\t%s\tsha256:%s\n' "$name" "$(stat -c %s "$name")" "$sum"
+              done
+          ) | sort > expected.tsv
+          diff -u expected.tsv uploaded.tsv
+          gh release edit "$TAG" --draft=false --latest=false
+
+          # Verify after publishing that this release is public and did NOT become "Latest".
+          is_draft=$(gh release view "$TAG" --json isDraft -q .isDraft)
+          latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [[ "$is_draft" != false || "$latest_tag" == "$TAG" ]]; then
+            echo "::error::Unexpected release state after publishing $TAG (isDraft=$is_draft latest=$latest_tag)"
+            exit 1
+          fi
+          echo "Published $TAG (repository latest remains ${latest_tag:-none})."

@@ -27,7 +27,7 @@ extra = {'macos': ['-framework', 'CoreFoundation'], 'linux': ['-pthread', '-ldl'
          'windows': ['-D_FILE_OFFSET_BITS=64', '-D_POSIX_THREAD_SAFE_FUNCTIONS', '-D_CRT_RAND_S',
                      '-DWIN32_LEAN_AND_MEAN', '-DNOMINMAX', '-lwinmm', '-lole32', '-lshell32', '-lcomdlg32', '-luuid', '-ladvapi32']}[plat]
 NOTES = ('.ceus_move_to', '.ceus_move_from', '.ceus_incomplete')
-ENTRIES = ('save', 'rando', 'ceus.ini', 'fonts', 'cache', 'extracted')
+ENTRIES = ('save', 'rando', 'ceus.ini', 'fonts', 'cache', 'extracted', 'mods', 'config', 'modloader')
 
 
 def populate(d: Path):
@@ -46,6 +46,10 @@ def populate(d: Path):
         put(f'extracted/romfs/Data/file{i:02}.bin', 400_000)
     put('extracted/exefs/main', 1_000_000)
     put('extracted/.gamebuild/obj/a.o', 200_000)
+    put('mods/mods.toml', 64)
+    put('mods/example/mod.toml', 128)
+    put('config/example.toml', 64)
+    put('modloader/VERSION', 8)
     if os.name != 'nt':
         os.symlink('romfs/Data', d / 'extracted/data_link')
 

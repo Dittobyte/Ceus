@@ -220,19 +220,24 @@ def test_library(new, lib, odd):
         assert pc.files() == base and 'ACTIVE 0' in pc.out and '[loader]' not in pc.log and '[fs] mod' not in pc.log
     shutil.rmtree(pc.dir / 'mods')
     assert pc.files() == base and '[loader]' not in pc.log
-    # no library that works: folders with romfs/ as before, without merging
+    # no library that works: game starts without mods and the log says so clearly
     pc.put('a/romfs/top.bin', 'a')
     pc.put('b/romfs/top.bin', 'b')
     pc.put('b/romfs/bin/new/x.bin', 'x')
-    differ(pc.files(), {'top.bin': b'a', 'bin/new/x.bin': b'x'})
-    pc.said("is not used: it can't be loaded", 'no mod loader: only folders', '[mods] on: a, b')
-    differ(pc.files(CEUS_MODLOADER='0'), {'top.bin': b'a', 'bin/new/x.bin': b'x'})
-    assert '[loader]' not in pc.log
+    assert pc.files() == base and 'ACTIVE 0' in pc.out
+    pc.said("is not used: it can't be loaded", 'mod loader missing or unusable: starting without mods', '[mods] on: none')
+    assert pc.files(CEUS_MODLOADER='0') == base and 'ACTIVE 0' in pc.out
+    pc.said('mod loader disabled (CEUS_MODLOADER=0): starting without mods', '[mods] on: none')
+    # Ceus's own internal overlays still work even without the mod loader
+    seed = pc.dir / 'seed'
+    pc.put('../seed/romfs/top.bin', 'seed')
+    differ(pc.files(CEUS_MODLOADER='0', TEST_SEED=str(seed)), {'top.bin': b'seed'})
+    shutil.rmtree(seed)
     # the newer version is used; the same version: Ceus's own; one that doesn't work: the other one
     pc.library('program/modloader', lib, '1.9.0')
     for version, mine in ('1.10.0', True), ('1.9.0', False), ('1.8.9', False), ('2', True), ('nonsense', False):
         pc.library('modloader', lib, version)
-        differ(pc.files(), {'top.bin': b'a', 'bin/new/x.bin': b'x'})   # (no order chosen: the first name wins, as before)
+        differ(pc.files(), {'top.bin': b'b', 'bin/new/x.bin': b'x'})
         pc.said(f'Ceus Mod Loader {VERSION} ({"from the data folder" if mine else "the one that came with Ceus"})')
         assert str(pc.dir) not in pc.log and str(lib.parent) not in pc.log
     for bad, why in (b'MZ broken', "it can't be loaded"), (odd, 'it is made for another version of Ceus'):
@@ -244,7 +249,7 @@ def test_library(new, lib, odd):
     pc.run().said('(from the data folder)')
     pc.run(CEUS_MODLOADER=str(lib)).said(f'({LIB})')
     assert str(lib.parent) not in pc.log
-    pc.run(CEUS_MODLOADER=str(pc.dir / 'nope' / 'nothing.dll')).said("nothing.dll: it can't be loaded", 'no mod loader')
+    pc.run(CEUS_MODLOADER=str(pc.dir / 'nope' / 'nothing.dll')).said("nothing.dll: it can't be loaded", 'mod loader missing or unusable: starting without mods', '[mods] on: none')
     assert str(pc.dir) not in pc.log
     # loader messages shorten host paths to start at the mods / config folder
     pc.put('mods.toml', 'broken = [\n')
@@ -357,17 +362,30 @@ def test_files(new, lib):
 
 
 def test_order(new, lib):
-    # ceus.ini's order (the first wins) and switches are taken over, once; later changes on either side count
+    # Legacy ceus.ini mods_order (first wins) and mods_off are imported once into mods/mods.toml when mods.toml does
+    # not exist yet; subsequent starts keep mods/mods.toml even when ceus.ini no longer has or changes those keys.
     pc = new(lib)
     for m in 'abc':
         pc.put(f'{m}/romfs/top.bin', m)
     top = lambda **env: pc.files(**env)['top.bin'].decode()
-    assert top() == 'a' and top(TEST_ORDER='b|a|c') == 'b' and top(TEST_ORDER='b|a|c', TEST_OFF='b') == 'a'
-    pc.said('[mods] on: c, a | off: b')
-    assert top(TEST_ORDER='b|a|c') == 'b'
-    pc.run('rows', 'set=mods.on.fs-b=0', TEST_ORDER='b|a|c')                # switched off in the game
-    assert pc.rows['mods.on.fs-b'][4] == '1' and top(TEST_ORDER='b|a|c') == 'a' and top(TEST_ORDER='c|a|b') == 'c'
+    assert top(TEST_ORDER='b|a|c', TEST_OFF='b') == 'a'
+    pc.said('imported legacy mod order and switches from ceus.ini into mods/mods.toml', '[mods] on: c, a | off: b')
     assert 'disabled = ["fs-b"]' in pc.text('mods/mods.toml')
+    # Next start after ceus.ini drops mods_order/mods_off: imported order and disabled list stay intact
+    assert top() == 'a'
+    assert 'imported legacy' not in pc.log
+    # Next start with different legacy ceus.ini values: ignored because mods/mods.toml already exists
+    assert top(TEST_ORDER='c|a|b', TEST_OFF='a') == 'a'
+    # Re-enabling fs-b in the Mods tab updates mods/mods.toml and makes b win (imported at the end of order)
+    pc.run('rows', 'set=mods.on.fs-b=1')
+    assert pc.rows['mods.on.fs-b'][3] == '0' and top() == 'b'
+    assert 'disabled = []' in pc.text('mods/mods.toml')
+    # Legacy mods_off alone (empty mods_order) also imports once
+    pc = new(lib)
+    for m in 'ab':
+        pc.put(f'{m}/romfs/top.bin', m)
+    assert pc.files(TEST_OFF='a')['top.bin'].decode() == 'b'
+    assert 'disabled = ["fs-a"]' in pc.text('mods/mods.toml')
 
 
 def test_draw(new, lib):

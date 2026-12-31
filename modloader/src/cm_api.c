@@ -9,9 +9,10 @@ static MtLoader *L;
 static CmHostApi H;
 static bool g_patched;
 
-// ------------------------------------------------------------------ the launcher's choices
-// ceus.ini's mods_order and mods_off are what the launcher knows. They are brought into mods/mods.toml when they differ from
-// the last time (mods/.loader/launcher.txt), so a change in the launcher counts and so does one made in the game.
+// ------------------------------------------------------------------ one-time legacy import
+// Players upgrading from before the Ceus Mod Loader may have mods_order and mods_off in ceus.ini. When mods/mods.toml
+// does not exist yet and either legacy setting is non-empty, import them once into mods/mods.toml so players keep their
+// order and disabled mods. Once mods/mods.toml exists, it is the sole source of truth.
 static bool in_list(const char *list, const char *name, int *at) {
     size_t k = strlen(name);
     int i = 0;
@@ -31,33 +32,29 @@ static int legacy_cmp(const void *a, const void *b) {  // the last one wins now,
     in_list(g_sort_order, x->source, &i), in_list(g_sort_order, y->source, &j);
     return i != j ? (i < j ? 1 : -1) : strcmp(y->source, x->source);
 }
-static void launcher_choices(MtLoader *l, void *user) {
+static void import_legacy_mods(MtLoader *l, void *user) {
     const char *order = H.launcher_order ? H.launcher_order : "", *off = H.launcher_off ? H.launcher_off : "";
-    char *file = mt_path_join(l->cache_dir, "launcher.txt"), *now = mt_fmt("%s\n%s\n", order, off), *was = mt_read_file(file, NULL);
     (void)user;
-    if (!was || strcmp(was, now)) {
-        char *old_order = was ? was : mt_strdup("\n\n"), *old_off = strchr(old_order, '\n');
-        old_off = old_off ? (*old_off = 0, old_off + 1) : old_order + strlen(old_order);
-        old_off[strcspn(old_off, "\n")] = 0;
-        was = old_order;
-        int n = mt_loader_count(l);
-        const MtModInfo **m = mt_alloc(sizeof *m * (size_t)(n + 1));
-        const char **ids = mt_alloc(sizeof *ids * (size_t)(n + 1));
-        for (int i = 0; i < n; i++) m[i] = mt_loader_info(l, i);
-        if (strcmp(old_order, order) || !l->player_order.n) {
-            g_sort_order = order;
-            qsort(m, (size_t)n, sizeof *m, legacy_cmp);
-            for (int i = 0; i < n; i++) ids[i] = m[i]->id;
-            mt_loader_set_order(l, ids, n);
-        }
-        for (int i = 0; i < n; i++) {
-            bool is = in_list(off, m[i]->source, NULL);
-            if (is != in_list(old_off, m[i]->source, NULL)) mt_loader_set_enabled(l, m[i]->id, !is);
-        }
-        if (n) mt_loader_save_list(l), mt_mkdirs(l->cache_dir), mt_write_file(file, now, strlen(now));
-        free(m), free(ids);
+    if (!order[0] && !off[0]) return;
+    char *toml = mt_path_join(l->mods_dir, "mods.toml");
+    bool exists = mt_is_file(toml);
+    free(toml);
+    if (exists) return;
+    int n = mt_loader_count(l);
+    if (!n) return;
+    const MtModInfo **m = mt_alloc(sizeof *m * (size_t)(n + 1));
+    const char **ids = mt_alloc(sizeof *ids * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) m[i] = mt_loader_info(l, i);
+    g_sort_order = order;
+    qsort(m, (size_t)n, sizeof *m, legacy_cmp);
+    for (int i = 0; i < n; i++) ids[i] = m[i]->id;
+    mt_loader_set_order(l, ids, n);
+    for (int i = 0; i < n; i++) {
+        if (in_list(off, m[i]->source, NULL)) mt_loader_set_enabled(l, m[i]->id, 0);
     }
-    free(file), free(now), free(was);
+    mt_loader_save_list(l);
+    mt_log(l, MT_LOG_INFO, "imported legacy mod order and switches from ceus.ini into mods/mods.toml");
+    free(m), free(ids);
 }
 
 // ------------------------------------------------------------------ start
@@ -79,7 +76,7 @@ static int start(const CmHostApi *host) {
     be.game_has_file = cm_original_has;
     be.game_file_size = cm_original_size;
     be.game_read = cm_original_read;
-    MtOptions opt = {.mods_dir = H.mods_dir, .config_dir = H.config_dir, .allowed_code_only = 1, .found = launcher_choices};
+    MtOptions opt = {.mods_dir = H.mods_dir, .config_dir = H.config_dir, .allowed_code_only = 1, .found = import_legacy_mods};
     L = mt_loader_new(&opt, &be);
     H.backend = &L->be;
     cm_files_init(L, &H);

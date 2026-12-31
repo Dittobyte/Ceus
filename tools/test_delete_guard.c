@@ -132,7 +132,11 @@ int main(int argc, char **argv) {
     CHECK(!rt_remove_game_files("via/extracted"));
     CHECK(there("../outside/extracted/romfs.bin") && there("../outside/extracted/romfs/data.bin"));
 
-    // 5. a plain setup (no links): its own game files are deleted as before; anything else in there stays
+    // 5. a plain setup (no links): its own game files are deleted as before; anything else in there and sibling data
+    // folders (mods, config, modloader) stay untouched
+    dir("mods"), put("mods/mods.toml");
+    dir("config"), put("config/mod.toml");
+    dir("modloader"), put("modloader/VERSION");
     fake_game_files("extracted");
     put("extracted/mine.txt");
     CHECK(rt_remove_game_file("extracted", "romfs.bin"));
@@ -144,6 +148,7 @@ int main(int argc, char **argv) {
     fake_game_files("extracted");
     CHECK(rt_remove_game_files("extracted"));
     CHECK(!there("extracted"));  // (emptied, so the folder goes too)
+    CHECK(there("mods/mods.toml") && there("config/mod.toml") && there("modloader/VERSION"));
 
     // nothing outside root/ was touched
     CHECK(there("../other/romfs.bin") && there("../other/romfs/data.bin") && there("../other/exefs/main") &&

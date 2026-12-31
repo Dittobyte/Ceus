@@ -148,7 +148,7 @@ bool rt_dev_mode(void) { return g_dev; }
 #define MARK_PARTIAL ".ceus_incomplete"    // in a move's destination until its copy was checked
 // What a data folder holds (and a move takes along). Logs stay where they are.
 static const char *const DATA_ENTRIES[] = {"save", "rando", "ceus.ini", "fonts", "gamecontrollerdb.txt", "cache",
-                                           "extracted"};
+                                           "extracted", "mods", "config", "modloader"};
 #define N_ENTRIES (sizeof DATA_ENTRIES / sizeof *DATA_ENTRIES)
 static char g_home[1024];  // the platform's folder (where POINTER_FILE lives)
 

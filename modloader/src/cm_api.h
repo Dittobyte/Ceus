@@ -25,7 +25,7 @@ typedef struct {
     uint32_t size, interface_version;                     // sizeof(CmHostApi), CM_INTERFACE as the host was built
     const MtBackend *backend;                     // copied. hook_built_in, game_has_file, game_file_size and game_read are the library's
     const char *mods_dir, *config_dir;            // config_dir NULL: config/ beside the mods folder
-    const char *launcher_order, *launcher_off;    // ceus.ini's mods_order and mods_off: folder names, '|' between them, the first wins
+    const char *launcher_order, *launcher_off;    // legacy ceus.ini mods_order and mods_off for one-time import into mods/mods.toml
 
     // The game's own files, by number. Callbacks get backend->user.
     int (*file_count)(void *user);

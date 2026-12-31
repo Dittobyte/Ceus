@@ -1,6 +1,6 @@
 // Ceus's side of the Ceus Mod Loader (modloader/): finds and loads its library, gives it the game (memory, registers,
-// calls, hooks, files) and puts its mods in the game's settings. Without the library, or without mods, all of this does
-// nothing and mod folders with romfs/ work through runtime/services/fs.c alone.
+// calls, hooks, files) and puts its mods in the game's settings. Without the library, or when it fails to start, the
+// game starts without mods (Ceus's own internal overlays in runtime/services/fs.c still work).
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
