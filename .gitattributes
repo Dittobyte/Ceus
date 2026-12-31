@@ -11,5 +11,6 @@ Containerfile text eol=lf
 *.dll binary
 *.lib binary
 *.bin binary
+*.r8 binary
 *.tar.xz binary
 *.tar.gz binary

@@ -198,22 +198,22 @@ static FILE *open_shader(const char *name) {
     return fopen(path, "rb");
 }
 
-// Optional raw R8 mip chain, developer folder only. Read once per boot.
+// Raw R8 mip chain. A developer folder can replace the built-in one. Read once per boot.
 void *remaster_grass_leaf(size_t bytes) {
     const char *root = getenv("CEUS_REMASTER_DIR"), *dev = getenv("CEUS_DEV");
     char path[1200];
     if (root && *root) {
-        if (snprintf(path, sizeof path, "%s/grass_leaf.r8", root) >= (int)sizeof path) return NULL;
+        if (snprintf(path, sizeof path, "%s/grass_leaf.r8", root) >= (int)sizeof path) return remaster_grass_leaf_built_in(bytes);
     } else if (!dev || strcmp(dev, "1") ||
                (!rt_resource(NULL, "runtime/remaster/grass_leaf.r8", path, sizeof path) &&
-                !rt_resource(NULL, "../runtime/remaster/grass_leaf.r8", path, sizeof path))) return NULL;
+                !rt_resource(NULL, "../runtime/remaster/grass_leaf.r8", path, sizeof path))) return remaster_grass_leaf_built_in(bytes);
     FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
+    if (!f) return remaster_grass_leaf_built_in(bytes);
     void *data = malloc(bytes);
     if (!data || fread(data, 1, bytes, f) != bytes || fgetc(f) != EOF || ferror(f)) {
         free(data);
-        data = NULL;
-        LOG("[remaster] cannot read grass_leaf.r8, using procedural leaves\n");
+        data = remaster_grass_leaf_built_in(bytes);
+        LOG("[remaster] cannot read grass_leaf.r8, using the built-in leaves\n");
     }
     fclose(f);
     return data;

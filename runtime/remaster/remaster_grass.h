@@ -30,7 +30,8 @@ void remaster_grass_boot(void);
 void remaster_grass_scene_fill(RemasterGrass *g);
 void remaster_grass_config_fill(RemasterGrass *g, int area);
 bool remaster_grass_frame(RemasterGrass *g);
-void *remaster_grass_leaf(size_t bytes);
+void *remaster_grass_leaf(size_t bytes);      // the caller frees it
+void *remaster_grass_leaf_built_in(size_t bytes);
 
 typedef struct {
     uint64_t vs, fs;

@@ -89,10 +89,11 @@ nearby shrub to confirm it still moves at zero.
 Ground keeps its vertex shader. The fragment file can include
 `"original.glsl"` immediately after the version line. The loader supplies the
 current translation as `originalGround()` so the material blending and holes
-still apply. With a valid developer leaf file and enough sampler slots,
+still apply. With enough sampler slots,
 `REMASTER_LEAF` enables set 1 binding 25. Otherwise the shader uses procedural
-leaves. The loader reads `grass_leaf.r8` from the developer root once per boot.
-Restart after changing it. The optional file is separate from the executable.
+leaves. The leaves are built into the executable. In developer mode the loader
+reads `grass_leaf.r8` from the developer root instead, once per boot, so restart
+after changing it.
 
 ## Scene data and contacts
 
@@ -259,11 +260,12 @@ keeps its own normals and material flags. Switching off layer 6 clears shadow
 reception where grass covers most of a pixel. The game lights both surfaces,
 so a slope can receive different light from an upright blade.
 
-The optional leaf painting repeats every four metres. Developer mode reads
+The leaf painting repeats every four metres. `make` builds
+`runtime/remaster/grass_leaf.r8` into the executable. Developer mode reads
 `grass_leaf.r8` once at startup from the same folder as `grass.ini`. Restart
 after replacing it and look for `[remaster] grass_leaf.r8 ready` in the log.
-The painting is not bundled in the executable. Without it the shader
-draws small fans by formula, or uses their average brightness at low quality.
+If the graphics card has too few texture slots, the shader draws small fans by
+formula, or uses their average brightness at low quality.
 To pack your own 1024 × 1024 greyscale image, install Python 3 and Pillow
 9.1 or newer, then run from the checkout root
 

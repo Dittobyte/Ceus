@@ -190,6 +190,10 @@ $(B)/inc/remaster_areas.inc: runtime/remaster/areas.ini tools/file_to_c_string.p
 	$(PYTHON) tools/file_to_c_string.py variants $< $@
 $(B)/inc/remaster_grass.inc: runtime/remaster/grass.ini tools/file_to_c_string.py
 	$(PYTHON) tools/file_to_c_string.py variants $< $@
+$(B)/inc/remaster_leaf.inc: runtime/remaster/grass_leaf.r8 tools/file_to_c_string.py
+	$(PYTHON) tools/file_to_c_string.py words $< $@
+$(B)/rt/remaster/remaster_leaf.o: $(B)/inc/remaster_leaf.inc
+$(B)/rt/remaster/remaster_leaf.o: RTFLAGS += -I$(B)/inc
 $(B)/rt/remaster/remaster_shaders.o: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc/remaster_shaders.inc
 $(B)/rt/remaster/remaster_shaders.o: RTFLAGS += -I$(B)/inc
 $(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/main.o $(B)/rt/nvn/vulkan/exec.o $(B)/rt/nvn/vulkan/shaders.o: runtime/remaster/remaster.h runtime/remaster/remaster_grass.h
@@ -197,7 +201,8 @@ $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/grass_tuft.h
 
 # Packaging scripts check for missing assets even on an incremental build.
 .PHONY: remaster-check
-remaster-check: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc/remaster_shaders.inc
+remaster-check: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc/remaster_shaders.inc $(B)/inc/remaster_leaf.inc
+	@test -s $(B)/inc/remaster_leaf.inc
 	@grep -Fq '[default]' $(B)/inc/remaster_grass.inc
 	@grep -Fq '[default]' $(B)/inc/remaster_areas.inc
 	@grep -Fq '"common.glsl"' $(B)/inc/remaster_shaders.inc
