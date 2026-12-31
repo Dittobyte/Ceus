@@ -283,7 +283,7 @@ static bool read_settings(const char *path, Settings *s) {
             strlcpy(s->rando_seed, val, sizeof s->rando_seed);
             continue;
         }
-        // (the start screen's keys: an empty value is valid - no mods off, no order)
+        // Legacy keys from older ceus.ini files: read once for one-time import into mods/mods.toml, no longer written back.
         if (!strcmp(key, "mods_order")) { strlcpy(s->mods_order, val, sizeof s->mods_order); continue; }
         if (!strcmp(key, "mods_off")) { strlcpy(s->mods_off, val, sizeof s->mods_off); continue; }
         if (!strcmp(key, "launcher_language")) {
@@ -616,7 +616,6 @@ static void write_settings(FILE *f) {
     if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
     static const char *const ui_lang[] = {"auto", "en", "pt"};
     fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_PT ? g_settings.ui_lang : 0]);
-    fprintf(f, "mods_order = %s\nmods_off = %s\n", g_settings.mods_order, g_settings.mods_off);
 }
 
 #ifdef _WIN32

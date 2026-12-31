@@ -59,16 +59,16 @@ order = ["lucky_charm", "fs-old-texture-mod"]
 disabled = ["better_screens"]
 ```
 
-A mod without `mod.toml` has the name of its folder with `fs-` in front. A change in the launcher and a change in this file both count: the last one you
-made is used. New mods go to the end.
+A mod without `mod.toml` has the name of its folder with `fs-` in front. Both Dittobyte Launcher and the in-game Mods tab update `mods/mods.toml` directly. If you upgraded from an older Ceus version, your previous mod order and disabled mods from `ceus.ini` are imported into `mods/mods.toml` automatically once. New mods go to the end.
 
 ## When something doesn't work
 
 - **The log** has a line for every mod and every conflict: `logs/Ceus.log` in the data folder. The lines start with `[loader]`.
+- **If the mod loader is missing or fails to start**, Ceus still starts without mods and says so clearly in `logs/Ceus.log`. Reinstall Ceus or update the mod loader in Dittobyte Launcher to restore mods.
 - **"none of its files is one of the game's"**: the folders in the mod are one level too deep or not deep enough. `romfs` (or `assets`) must be directly
   in the mod's folder, and have `bin` in it.
 - **To switch off one mod**, use the Mods tab, or put `_` before its folder's name.
-- **To play without any mods**, start Ceus with the environment variable `CEUS_MODLOADER=0`. Folders with `romfs` still work then, without merging.
+- **To play without any mods**, start Ceus with the environment variable `CEUS_MODLOADER=0`.
 - Mods for other versions of the game than 1.1.1 may not work.
 
 ## Make your own

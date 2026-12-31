@@ -252,15 +252,14 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
     for (int i = n - 1; i >= 0; i--) { strlcat(out, parts[i], cap); strlcat(out, "/", cap); }
 }
 
-// ---- layered files: with mods, the mod loader makes the list of files (runtime/modloader_host.h), with the layers of our
-// own on top. Without its library: a randomizer seed's romfs/ folder, then each mods/<name>/romfs folder in the start screen's order
-// (settings mods_order; the rest by name; a folder in mods_off, or whose name starts with '_' or '.', is off); the
-// first layer with a file wins. A file the game's RomFS has is replaced (rom_index: its file-meta entry pointed at data
+// ---- layered files: Ceus's own internal overlays (button prompts, optional Xbox battle layout, randomizer seed).
+// User mods are handled exclusively by the Ceus Mod Loader (runtime/modloader_host.h), which places these internal
+// layers on top of every mod. A file the game's RomFS has is replaced (rom_index: its file-meta entry pointed at data
 // past the image's end); a new one is added (add_new_files), with any directories it needs.
 // Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[32][1100];  // seed + prompt overlay + optional Xbox presentation + 15 user mods
+static char layer_root[32][1100];  // prompt overlay + optional Xbox presentation + randomizer seed
 static const char *layer_name[32];  // (our own ones: what the player is told)
 static int nlayers = -1;
 static void own_layer(const char *name, const char *root) {
@@ -316,24 +315,6 @@ static bool xbox_layer_prepare(void) {
     return true;
 }
 
-static int name_cmp(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
-// mods_order's place (unlisted: after every listed one), then the name
-static int mod_rank(const char *name) {
-    int i = 0;
-    for (const char *p = g_settings.mods_order; *p; i++) {
-        const char *bar = strchr(p, '|');
-        size_t k = bar ? (size_t)(bar - p) : strlen(p);
-        if (k == strlen(name) && !strncmp(p, name, k)) return i;
-        if (!bar) break;
-        p = bar + 1;
-    }
-    return 1 << 20;
-}
-static int mod_cmp(const void *a, const void *b) {
-    int ra = mod_rank((const char *)a), rb = mod_rank((const char *)b);
-    return ra != rb ? (ra < rb ? -1 : 1) : name_cmp(a, b);
-}
-
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
@@ -365,38 +346,6 @@ static void layer_init(void) {
         snprintf(root, sizeof root, "%s/romfs", seed);
         own_layer("the randomizer seed", root);
     }
-    if (modloader_active()) return;  // (it knows the mods)
-    const char *mods = modloader_mods_dir();
-    DIR *d = opendir(mods);
-    if (!d) return;
-    char names[15][256];
-    int n = 0;
-    settings_load();  // (the start screen's Mods page: mods_off, mods_order)
-    char off_list[512] = "";  // (the summary line below: bug reports show at once which mods were on)
-    for (struct dirent *e; (e = readdir(d)) && n < 15;) {
-        if (e->d_name[0] == '.' || e->d_name[0] == '_') continue;
-        if (settings_list_has(g_settings.mods_off, e->d_name)) {
-            LOG("[fs] mod %s: off\n", e->d_name);
-            size_t l = strlen(off_list);
-            snprintf(off_list + l, sizeof off_list - l, "%s%s", l ? ", " : "", e->d_name);
-            continue;
-        }
-        char p[1100];
-        struct stat sb;
-        snprintf(p, sizeof p, "%s/%s/romfs", mods, e->d_name);
-        if (!stat(p, &sb) && S_ISDIR(sb.st_mode)) strlcpy(names[n++], e->d_name, sizeof *names);
-    }
-    closedir(d);
-    qsort(names, n, sizeof *names, mod_cmp);
-    char on_list[1024] = "";
-    for (int i = 0; i < n; i++) {
-        snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/%s/romfs", mods, names[i]);
-        LOG("[fs] mod: %s\n", names[i]);
-        size_t l = strlen(on_list);
-        snprintf(on_list + l, sizeof on_list - l, "%s%s", l ? ", " : "", names[i]);
-    }
-    // (one line, copied into a bug report's system.txt: runtime/crash_report.c)
-    LOG("[mods] on: %s%s%s\n", n ? on_list : "none", off_list[0] ? " | off: " : "", off_list);
 }
 
 static bool layer_file(const char *path, char *out, size_t cap) {
