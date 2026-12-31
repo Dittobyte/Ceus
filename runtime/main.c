@@ -339,7 +339,7 @@ static int open_launcher(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 1 && !getenv("DITTOBYTE_LAUNCHER") && !getenv("CEUS_INPUT") &&
+    if (argc == 1 && !getenv("DITTOBYTE_LAUNCHER") && !getenv("CEUS_INPUT") && !getenv("CEUS_INPUT_LIVE") &&
         !getenv("CEUS_HOST_INPUT") && !getenv("CEUS_NO_LAUNCHER")) return open_launcher();
 
     // The launcher reads JSON or progress from stdout. Do not redirect those commands to the session log.
@@ -406,7 +406,7 @@ int main(int argc, char **argv) {
         if (rebuild) return launcher_prepare(root, NULL, NULL, NULL, NULL);
         return launcher_prepare(root, game, update, keys, title_keys);
     }
-    if (!getenv("CEUS_INPUT") && !getenv("CEUS_HOST_INPUT")) {
+    if (!getenv("CEUS_INPUT") && !getenv("CEUS_INPUT_LIVE") && !getenv("CEUS_HOST_INPUT")) {
         extern void launcher_prompts_kick(const char *root);
         launcher_prompts_kick(root);
     }

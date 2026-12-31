@@ -57,7 +57,9 @@ See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
 - `tools/ceus/perf-win.sh`: a scripted run on a scratch copy (never touches the player's save, settings or caches).
   Takes `GAME=`, `EXE=`, `IN=@<recorded input>`, `SAVE=`, `INI=`, `T=`. Settings and data paths must be absolute
   Windows paths, or the run silently uses defaults.
-- Record input: `CEUS_RECORD_INPUT=<file>`. Replay: `CEUS_INPUT=@<file>`.
+- Record input: `CEUS_RECORD_INPUT=<file>`. Replay: `CEUS_INPUT=@<file>`. Steer a running game: `CEUS_INPUT_LIVE=<file>` (runtime/hle/input.c).
+- `CEUS_SCREENSHOT_DIR=<existing folder>`: where `CEUS_SCREENSHOT_EVERY=<n>` writes its pictures (default
+  `<data root>/build`, which runs at the same time would share).
 - `GAME=<install> tools/ceus/watch-log.sh`: follows `logs/Ceus.log` live (hitches, errors, crashes, `[shot]`).
 - Profiling:
   - `CEUS_VK_PROF=1`: ms per second by category in the fps line (recorder, set reuse, key memo stats too).
@@ -74,12 +76,14 @@ See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
 - In game: F1 opens the small menu, F9 dumps the next frame's passes, F10 cycles the performance overlay, F12 saves a
   screenshot to `screenshots/`.
 - Kill switches for recent changes, to bisect visual bugs:
-  - `CEUS_VK_GMEM_FAST=0`, `CEUS_VK_GFAST_MERGE=0`, `CEUS_IB_GUARD=0`, `CEUS_VK_CLAMP_COLOR=1`,
+  - `CEUS_VK_GMEM_FAST=0`, `CEUS_VK_GMEM_FAST_GFX=0`, `CEUS_VK_GFAST_MERGE=0`, `CEUS_IB_GUARD=0`, `CEUS_VK_CLAMP_COLOR=1`,
     `CEUS_WARP_EMU=0`
   - `CEUS_VK_SUBMIT_EACH=1`, `CEUS_VK_BATCH_DRAWS=<n>`
   - `CEUS_RENDER_THREAD=0` (translate on the game thread), `CEUS_VK_RECORDER=0`, `CEUS_VK_NO_SET_REUSE=1`,
     `CEUS_VK_NO_KEY_MEMO=1`, `CEUS_VK_NO_CBUF_LEAN=1`
   - `CEUS_VK_PAGES_OUTSIDE=0`, `CEUS_VK_NO_SLOT_MEMO=1`
+  - `CEUS_OPTIONS_SCREEN=0` (the game's settings screen without our pages). `CEUS_OPTIONS_LOG=1` logs its pages, rows and
+    changes, `CEUS_OPTIONS_TABS=<y>` moves the row of tab names
 - Unit and fuzz tests exist (`tools/test_translate.sh`, `test_vk_pipelines.sh`, `test_lift.py`, `test_simd.py`,
   `test_flagfuse.py`, `test_regpromote.py`, `test_widescreen_proj.py`: the ultrawide camera math and its generator
   patch) and complement in-game checks.

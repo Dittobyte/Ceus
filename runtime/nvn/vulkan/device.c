@@ -2144,13 +2144,25 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         renderer_save_texture_tex(b, path);
         LOG("[shot] frame %llu -> %s\n", (unsigned long long)frame, path);
     }
+    extern bool input_live_shot(uint64_t frame);  // CEUS_INPUT_LIVE "N:SHOT" (runtime/hle/input.c)
+    if (input_live_shot(frame)) {
+        char path[256];
+        mkdir("build", 0755);
+        snprintf(path, sizeof path, "build/live_%llu.png", (unsigned long long)frame);
+        renderer_save_texture_tex(b, path);  // (logs "[vk] saved <path>")
+    }
     static long shot_from = -1;
     if (shot_from < 0) { const char *e = getenv("CEUS_SCREENSHOT_FROM"); shot_from = e ? atol(e) : 0; }
     if (shot_every && frame % shot_every == 0 && (long)frame >= shot_from) {
-        char path[256];
-        if (shot_from) mkdir("build/frames", 0755);
-        snprintf(path, sizeof path, shot_from ? "build/frames/frame_%05llu.png" : "build/frame_%05llu.png",
-                 (unsigned long long)frame);
+        char path[1024];
+        // CEUS_SCREENSHOT_DIR=<existing folder>: the series goes there (two test runs that share a data folder)
+        const char *dir = getenv("CEUS_SCREENSHOT_DIR");
+        if (dir && *dir) snprintf(path, sizeof path, "%s/frame_%05llu.png", dir, (unsigned long long)frame);
+        else {
+            if (shot_from) mkdir("build/frames", 0755);
+            snprintf(path, sizeof path, shot_from ? "build/frames/frame_%05llu.png" : "build/frame_%05llu.png",
+                     (unsigned long long)frame);
+        }
         renderer_save_texture_tex(b, path);
         // a series (SCREENSHOT_FROM) runs on until CEUS_WINDOW_SHOT exits
         if (getenv("CEUS_EXIT_AFTER_SHOT") && !shot_from) exit_after_shot();
@@ -2396,7 +2408,7 @@ void ui_window_init(void) {
     {   // scripted test runs (user input ignored: runtime/hle/input.c input_user_blocked) open without taking the
         // keyboard focus from whatever the player is doing
         const char *v = ENV("CEUS_NO_USER_INPUT");
-        bool scripted = v ? atoi(v) != 0 : (ENV("CEUS_INPUT") || ENV("CEUS_DOORJUMP_TEST") || ENV("CEUS_PLACE") ||
+        bool scripted = v ? atoi(v) != 0 : (ENV("CEUS_INPUT") || ENV("CEUS_INPUT_LIVE") || ENV("CEUS_DOORJUMP_TEST") || ENV("CEUS_PLACE") ||
                                             ENV("CEUS_HOST_INPUT") || ENV("CEUS_BIND_TEST"));
         if (scripted) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     }
