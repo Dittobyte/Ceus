@@ -11,6 +11,9 @@ For visual problems, include a screenshot, window size and aspect ratio. Review 
 Start a branch from `main` and target `main` with your pull request. Keep each change focused and describe how you tested it.
 Match the surrounding code and explain non-obvious behavior in comments. Keep paths and personal information out of commits.
 
+**Document what you make, in the same pull request.** Every new feature, tool, setting and file format gets a page in `docs/` and a line in
+[docs/README.md](docs/README.md): what it is for, an example that works, its options and its limits. Update the page when behaviour changes.
+
 **Never commit or attach game files, console keys, extracted assets, saves or generated game code.**
 Use your own copy of the game with update **1.1.1** for local testing. See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
 

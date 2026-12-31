@@ -12,6 +12,8 @@
 
 The picture runs at 60 while the game world keeps its original speed. Camera, characters, objects and effects are drawn smoothly in between. On a PC that cannot hold 60, Ceus changes to an even 30 for a few seconds and then tries again. If something looks wrong, switch back to 30 and [report it](https://github.com/Dittobyte/Ceus/issues). On slower devices, set **Internal resolution** to **Dynamic**.
 
+Known: small icons placed in the world, such as the **Investigate** prompt, still move at 30 while you turn the camera quickly.
+
 ### In-game settings
 
 Open the game's settings menu to change Ceus options while you play. Changes are saved by themselves. Resolution and aspect ratio apply when the menu closes. **F1** is now a small menu for key bindings, shortcuts and live information.

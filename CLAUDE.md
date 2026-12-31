@@ -77,7 +77,7 @@ See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
   - `CEUS_LOG_READS=<file>`: every RomFS read with its time and duration.
 - Windows: never `VirtualQuery` inside the guest window on a hot path. It measures the run of like pages, GBs here,
   ~15 ms a call (it made every file read 3 ms and every first touch of guest memory slow until 2026-10-27).
-- Test runs read an ini with `fps60 = 0`: pass `CEUS_FPS=60`, or the fps line shows 30.
+- Frame rate defaults to 30 (`frame_rate = 30` in `ceus.ini`; legacy `fps60` and `CEUS_FPS` are no longer used). Pass `CEUS_SMOOTH60=1` to test 60 FPS mode (see [docs/frame-rate.md](docs/frame-rate.md)).
 - In game: F1 opens the small menu, F9 dumps the next frame's passes, F10 cycles the performance overlay, F12 saves a
   screenshot to `screenshots/`.
 - Kill switches for recent changes, to bisect visual bugs:
@@ -98,6 +98,9 @@ See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
 
 ## Rules
 
+- **Document what you make, in the same change.** Every new feature, tool, test, `CEUS_` switch, setting and file format gets a page in
+  `docs/` (or its place in an existing page) and a line in `docs/README.md`: what it is for, an example that works, every option, what
+  comes out, its limits. When behaviour changes, the page changes too. Without it the work is not finished, and it is not merged.
 - Never commit or attach Nintendo files: game files, `extracted/`, `generated/`, fonts, textures, saves.
 - Mods from GameBanana etc. are not ours to bundle. They go in the player's `mods/` folder only.
 - Comments follow the existing style: dense, explaining *why*, with parenthetical asides and the env var that
