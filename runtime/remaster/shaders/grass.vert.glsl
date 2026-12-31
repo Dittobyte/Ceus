@@ -198,8 +198,9 @@ void main() {
         vec2 foot = root - source.xy + rotation * base * (.014 * width);
         float rim = smoothstep(.22, .43, length(foot));
         blade.xz = base * 1.4 + (blade.xz - base) * reach;
-        // Keep short grass below the cover plants even at the maximum slider.
-        height = min(.54 / .486, height * scale * (1.08 - .47 * rim) * grass.shade.w);
+        // Keep the 54 cm cap through 200%, then scale it with the slider.
+        float cap = (.54 / .486) * max(1., .5 * grass.shade.w);
+        height = min(cap, height * scale * (1.08 - .47 * rim) * grass.shade.w);
         m.lowCut *= min(scale, 1.);
     }
     vec2 flatPos = root + rotation * blade.xz * (.01 * width);

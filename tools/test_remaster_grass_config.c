@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static GrassSettings player = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 100, .ground = true};
+static GrassSettings player = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 200, .ground = true};
 GrassSettings settings_grass(void) { return player; }
 
 bool rt_resource(const char *name, const char *dev, char *out, size_t n) {

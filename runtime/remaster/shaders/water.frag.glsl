@@ -110,18 +110,77 @@ Water waterLight() {
     return w;
 }
 
-// The depth copy is smaller than the viewport. Gather once and measure all
-// four depths from the water plane at their own texel centres. A sloping
-// beach then gives the same gradient at native and scaled resolutions.
-float bedDepth(vec2 screen, float surfaceZ, float height, float px, out float gap, out float steep) {
+// Pick the four neighbours once, in texel space. At a texel centre the
+// sampler can round a coordinate up while fract() still sees the old cell.
+// Gathering halfway between the centres keeps the footprint unambiguous.
+vec4 gatherBed(vec2 texel, vec2 invSize, out vec2 f) {
+    vec2 base = floor(texel-.5);
+    f = texel-.5-base;
+    return textureGather(sceneDepth,(base+1.)*invSize).wzxy;
+}
+
+float bankSample(vec2 texel, vec2 invSize) {
+    vec2 f;
+    vec4 z = gatherBed(texel,invSize,f);
+    return mix(mix(z.x,z.y,f.x),mix(z.z,z.w,f.x),f.y);
+}
+
+// A centimetre on the water can be a tiny fraction of a world coordinate.
+// Differentiate the camera ray on the local water plane, before adding
+// the camera position. Keep the wave height supplied by the vertex shader.
+struct WaterPixel {
+    vec2 texel, perTexel, dx, dy, dz;
+    vec3 toEye;
+    float z;
+};
+
+WaterPixel waterPixel(vec2 screen, float surfaceZ) {
+    WaterPixel v;
     vec2 st = sampleUV(screen, 3);
-    vec2 texel = st * vec2(textureSize(sceneDepth, 0));
-    vec2 f = fract(texel - .5);
-    vec2 stepXY = vec2(dFdx(texel.x), dFdy(texel.y));
-    vec2 perTexel = sign(stepXY) / max(abs(stepXY), vec2(1e-6));
-    vec2 dz = perTexel * vec2(dFdx(surfaceZ), dFdy(surfaceZ));
+    vec2 size = vec2(textureSize(sceneDepth,0));
+    v.texel = st * size;
+    v.z = surfaceZ;
+    v.toEye = camera[19].xyz-world.xyz;
+    vec2 stepXY = vec2(dFdx(v.texel.x),dFdy(v.texel.y));
+    v.perTexel = sign(stepXY)/max(abs(stepXY),vec2(1e-6));
+    v.dx = dFdx(world.xz);
+    v.dy = dFdy(world.xz);
+    v.dz = vec2(dFdx(surfaceZ),dFdy(surfaceZ));
+    // Preserve the game's projection for scaled copies and offset viewports.
+    if (all(lessThan(abs(v.texel-gl_FragCoord.xy),vec2(.02)))) {
+        v.texel = gl_FragCoord.xy;
+        v.perTexel = vec2(1.);
+        v.z = gl_FragCoord.z;
+        vec3 right = vec3(camera[0].x,camera[1].x,camera[2].x);
+        vec3 up = vec3(camera[0].y,camera[1].y,camera[2].y);
+        vec3 forward = vec3(camera[0].w,camera[1].w,camera[2].w);
+        vec2 extent = size*scale[4].zw;
+        vec3 rx = right * (2./(extent.x*max(dot(right,right),1e-8)));
+        vec3 ry = up * (-2./(extent.y*max(dot(up,up),1e-8)));
+        vec2 offset = v.texel-.5*extent;
+        vec3 ray = forward + rx*offset.x + ry*offset.y;
+        if (ray.y < -.01 && v.toEye.y > .05) {
+            float distance = -v.toEye.y/ray.y;
+            vec2 slope = ray.xz/ray.y;
+            v.toEye.xz = -ray.xz*distance;
+            v.dx = (rx.xz-slope*rx.y)*distance;
+            v.dy = (ry.xz-slope*ry.y)*distance;
+            v.dz = vec2(rx.y,ry.y)*(-camera[11].z/v.toEye.y);
+        }
+    }
+    return v;
+}
+
+// Measure all four depths from the water plane at their own texel centres.
+float bedDepth(WaterPixel v, float px, out float gap, out float steep, out vec2 wave) {
+    vec2 invSize = 1./vec2(textureSize(sceneDepth,0));
+    vec2 texel = v.texel, st = texel*invSize;
+    float surfaceZ = v.z, height = v.toEye.y;
+    vec2 perTexel = v.perTexel;
+    vec2 dz = perTexel*v.dz;
+    vec2 f;
+    vec4 z = gatherBed(texel,invSize,f);
     vec4 waterZ = surfaceZ - dot(f, dz) + vec4(0., dz.x, dz.y, dz.x + dz.y);
-    vec4 z = textureGather(sceneDepth, st).wzxy;
     vec4 d = (waterZ - z) * height / max(z + camera[10].z, vec4(1e-8));
     d = mix(d, vec4(50.), lessThanEqual(z, vec4(0.)));
     vec4 spatial = vec4(1.-f.x, f.x, 1.-f.x, f.x) * vec4(1.-f.y, 1.-f.y, f.y, f.y);
@@ -160,11 +219,40 @@ float bedDepth(vec2 screen, float surfaceZ, float height, float px, out float ga
         if (all(lessThan(abs(bank-depth), vec4(.12))))
             delta = mix((bank.yw-bank.xz)/6., delta, smoothstep(.09, .2, depth));
     }
-    gap = shoreGap(max(depth, 0.), dFdx(world.xz)*perTexel.x, dFdy(world.xz)*perTexel.y, delta, steep);
+    vec2 a = v.dx*perTexel.x, b = v.dy*perTexel.y;
+    gap = shoreGap(max(depth, 0.), a, b, delta, steep);
+    wave = vec2(1e6,0.);
     if (silhouette) gap = 1e6;
     if (max(best.y, other.y) < .001) {
         gap = 1e6;
         return 0.;
+    }
+    // A ripple a metre from land magnifies any error in the short slope.
+    // Measure a wider stretch of sand and reject steps and silhouettes.
+    if (LAYER(2) && !silhouette && frame.ambient.w > 0. && px < .075 &&
+        depth > .001 && depth < frame.sun.w*.26) {
+        vec2 span = clamp(.32 / max(vec2(length(a),length(b)),vec2(.001)), 2.,64.);
+        vec4 bankZ = vec4(bankSample(texel-vec2(span.x,0.),invSize),
+                          bankSample(texel+vec2(span.x,0.),invSize),
+                          bankSample(texel-vec2(0.,span.y),invSize),
+                          bankSample(texel+vec2(0.,span.y),invSize));
+        vec2 shift = dz*span;
+        vec4 plane = surfaceZ + vec4(-shift.x,shift.x,-shift.y,shift.y);
+        vec4 bank = (plane-bankZ)*height / max(bankZ+camera[10].z,vec4(1e-8));
+        vec2 gradient = (bank.yw-bank.xz)/(2.*span);
+        // Opposite samples cancel the slope on a flat beach. Only trust
+        // that estimate when the centre and both pairs describe one bank.
+        float mean = dot(bank,vec4(.25));
+        float sand = mix(depth,mean,.55);
+        float cliff;
+        float wideGap = shoreGap(max(sand,0.),a,b,gradient,cliff);
+        vec2 error = abs(.5*(bank.xz+bank.yw)-depth);
+        wave.x = wideGap;
+        wave.y = (1.-cliff)*(1.-smoothstep(.025,.095,max(error.x,error.y)));
+        // The short slope can read a one-pixel height change as a cliff.
+        float noisy = wave.y*smoothstep(.004,.015,abs(depth-mean)+.02*steep);
+        gap = mix(gap,wideGap,noisy);
+        steep = mix(steep,cliff,wave.y);
     }
     return max(depth, 0.);
 }
@@ -274,21 +362,31 @@ float sunAtBed(vec3 bed, vec3 sunDir) {
 
 vec3 bedGlow(Water w, vec3 toEye, float depth, float t, float px) {
     if (!LAYER(7) || depth >= 2.1 || toEye.y <= .001 || px >= .16) return vec3(0.);
-    vec3 bed = world.xyz - toEye * (depth / toEye.y);
+    vec3 bed = camera[19].xyz - toEye * (1. + depth / toEye.y);
     float fade = smoothstep(0., .09, depth) * (1. - smoothstep(.35, 2.1, depth));
     fade *= (1. - smoothstep(.04, .16, px)) * smoothstep(0., .45, w.sunDir.y);
     float pattern = bedLight(bed.xz + depth*w.sunDir.xz, t, frame.look2.y);
     return w.sun * (frame.look.w * pattern * fade * sunAtBed(bed, w.sunDir));
 }
 
-float bodyGap(vec2 p) {
+float bodyGap(vec2 p, vec2 drift, out float wake, out float arc) {
     float gap = 1e6;
+    wake = 1e6;
+    arc = 0.;
     if (frame.time.w > 0.) {
         for (int i = 0; i < frame.body.length(); ++i) {
             vec4 b = frame.body[i];
             if (b.z <= 0.) break; // Contacts are packed nearest first.
-            if (abs(world.y - b.w) < .5)
-                gap = min(gap, abs(length(p - b.xy) - b.z));
+            if (abs(world.y - b.w) < .5) {
+                vec2 r = p-b.xy;
+                float radius = length(r);
+                if (abs(radius-b.z) < gap) {
+                    gap = abs(radius-b.z);
+                    arc = smoothstep(-.1,.55,dot(r,drift)/max(radius,.001)) * step(b.z,radius);
+                }
+                float along = clamp(dot(r,drift), 0., .52);
+                wake = min(wake, abs(length(r-drift*along)-b.z) + .39*along);
+            }
         }
     }
     return gap;
@@ -296,23 +394,26 @@ float bodyGap(vec2 p) {
 
 void main() {
     int debug = int(frame.look2.z);
-    vec2 p = world.xz;
-    vec3 toEye = camera[19].xyz - world.xyz;
-    vec3 eye = normalize(toEye);
     vec3 ndc = clip.xyz / clip.w;
     vec2 screen = ndc.xy * vec2(.5, -.5) + .5;
-    float px = max(.0001, .5 * length(fwidth(p)));
+    WaterPixel v = waterPixel(screen,ndc.z);
+    vec3 toEye = v.toEye;
+    vec2 p = camera[19].xz-toEye.xz;
+    vec3 eye = normalize(toEye);
+    float px = max(.0001, .5 * length(abs(v.dx)+abs(v.dy)));
     float gap, steep;
-    float depth = bedDepth(screen, ndc.z, toEye.y, px, gap, steep);
-    float contact = 1e6;
-    if (LAYER(2) || debug == 4) {
-        contact = bodyGap(p);
-        // A visible steep contact can still be a rock or an untracked leg.
-        contact = min(contact, gap + (1.-steep) * 2. * frame.foam.w);
-    }
-    float t = 4096. - abs(4096. - frame.time.x);
+    vec2 wave;
+    float depth = bedDepth(v, px, gap, steep, wave);
     Water w = waterLight();
     w.flow = current();
+    float contact = 1e6, wake = 1e6, body = 1e6, arc = 0.;
+    if (LAYER(2) || debug == 4) {
+        vec2 drift = dot(w.flow,w.flow) > .0001 ? normalize(w.flow) : vec2(.8,-.6);
+        body = bodyGap(p, drift, wake, arc);
+        // A visible steep contact can still be a rock or an untracked leg.
+        contact = min(body, gap + (1.-steep) * 2. * frame.foam.w);
+    }
+    float t = 4096. - abs(4096. - frame.time.x);
     // Keep strokes from filling the foreground at close camera distances.
     w.shimmer *= smoothstep(3., 10., length(toEye));
     vec3 ring = vec3(0.);
@@ -341,14 +442,36 @@ void main() {
 
     float pigment = pigmentDepth(ndc, toEye.y, depth, w.halfDepth);
     float shoreFade = smoothstep(0., .01, depth);
-    vec4 painted = paintWater(w, p, eye, pigment, gap, contact, ring, mirrored, t, px, shoreFade);
+    float outer = 0., bedVisible = 1.;
+    if (LAYER(2) && frame.sun.w > 0. && frame.ambient.w > 0.) {
+        // Keep the same clear buffer between the foam and the lit bed,
+        // including the gaps between the incoming lines.
+        float reach = min(depth/.23, min(wake,contact)*2.5) / frame.sun.w;
+        if (gap >= 1e6 && wake >= 1e6) reach = 2.;
+        if (reach < 1.12) {
+            if (body < .32) wave = vec2(body,1.);
+            else if (steep > .5) {
+                wave = vec2(gap,.72*smoothstep(.5,1.,steep));
+                arc = 1.;
+            } else {
+                wave.y *= 1.-smoothstep(0.,.5,steep);
+                arc = -1.;
+            }
+            outer = outerFoam(p,t,px,wave.x,arc)*wave.y;
+            outer *= smoothstep(.004,.023,depth)*(1.-smoothstep(.85,1.12,reach));
+        }
+        bedVisible = smoothstep(1.12,1.48,reach);
+    }
+    if (LAYER(2)) bedVisible *= smoothstep(1.5,2.2,min(gap,contact)/w.foamWidth);
+    vec4 painted = paintWater(w, p, eye, pigment, gap, contact, ring, mirrored, t, px, shoreFade, outer);
     // Ease open water back into the material's far tint before the vista.
     float farSea = smoothstep(120., 450., length(toEye.xz)) * .25;
     vec3 sea = surface[44].rgb * surface[7].rgb * (.62*w.sun + .75*w.ambient);
     painted.rgb = mix(painted.rgb, sea, farSea);
     float fog = sceneFog(toEye);
     painted.rgb = mix(painted.rgb, light[63].rgb, fog);
-    vec3 glow = bedGlow(w, toEye, depth, t, px) * (1.-fog);
+    vec3 glow = vec3(0.);
+    if (bedVisible > 0.) glow = bedGlow(w, toEye, depth, t, px) * ((1.-fog)*bedVisible);
     glow *= 1. - smoothstep(.25, .75, pigment-depth);
 #ifdef SCENE
     vec3 scene = textureLod(sceneColor, sampleUV(screen, SCENE), 0.).rgb;
@@ -361,7 +484,7 @@ void main() {
         scene *= mix(vec3(.97, 1.04, 1.10), vec3(1.), smoothstep(0., .11, depth));
     }
     // Add the lit crest after the bed tint so it stays pale in the shallows.
-    scene += .26*mix(caustic, vec3(dot(caustic, vec3(.299,.587,.114))), .75);
+    scene += .42*vec3(1.12,1.02,.81)*mix(caustic, vec3(dot(caustic, vec3(.299,.587,.114))), .85);
     painted = vec4(mix(scene, painted.rgb, painted.a), 1.);
 #else
     // Without a scene copy hardware blends the bed later. Compensate for

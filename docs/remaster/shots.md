@@ -23,6 +23,7 @@ Repeat with the second settings file and `--out build/shots/painted`. Enable bot
 - `--slots` holds the exclusive `game-slot` directory. A `game-slot-release` marker takes priority. The runner requires 8 GiB free memory, hides the window, disables sound and user input, and stops its own process after 290 seconds.
 - `--route` gives the UTF-8 route file. `--follow` reads appended lines until `end` or timeout.
 - `--out` receives named PNG files, JSON sidecars and a filtered pipelines.txt log.
+- `--still pier 630` requests the game's screen-filtered frame 630 as `pier.png` through `CEUS_SHOT_AT`. Repeat with distinct names and keep the route running past the last requested frame. Use frames outside the clip. The clip already supplies its first frame as `first.png`. Live route shots bypass the screen filter, so use the same capture method on both sides of a comparison.
 - `--camera` writes camera.csv. `--scene-log` adds remaster observations to the pipeline log.
 - `--trace 900 990` saves short fragment hashes in draw order for these frames in draws.txt. These differ from full stage hashes. `--skip-fs` omits one short hexadecimal fragment hash for diagnosis.
 - `--clip 1100 240 30` requests 240 consecutive images starting at drawn frame 1100 and encodes at 30 FPS. Choose 2–600 frames and 30 or 60 FPS matching the settings. At 60 FPS this requests every intermediate frame, even when slow. Include `record` in the route. Use `--input "1110:rs:-9500/0:95,1220:ls:-32000/5000:88"` to schedule a turn then a walk by drawn frame. Each entry gives start frame, stick, signed X/Y values from −32767 to 32767 and duration.
@@ -100,8 +101,21 @@ test, all three runs reached frame 900 with the same recorded player and
 camera pose. The earlier build and the build with the master switch off
 differed at 309,456 pixels, with a mean absolute RGB difference of 0.575
 on the 0–255 scale. Two runs of the disabled build differed at 125,346 pixels,
-with a mean of 0.063. The largest visible differences were on moving leaves,
-cloud edges and the quest marker. This comparison did not prove pixel identity.
+with a mean of 0.063. The same 99 vertex and fragment shader pairs appeared
+with the same counts across 131 first pipeline visits. With the switch off,
+the draw path skips the replacement code. The path and rock samples differed
+by 0.077 and 0.072, within the repeat run's 0.152 and 0.091. Moving leaves,
+cloud edges and the quest marker differed more. Capturing every frame from
+896 to 904 slowed the game and changed the character animation. No frame
+in that sequence matched the earlier image. Pixel equality remains unproven.
+
+After moving, let the light and camera settle. Check two stills a second
+apart. Use the same capture method throughout a colour comparison. On
+Vulkan, live shots and bursts omit the screen filter and crop. Scheduled
+frames from `--clip` include both, so use `first.png` to match the movie.
+With the Hisui Vibrant filter at the beach, a sky patch averaged RGB
+(185, 214, 216) in two live stills and (187, 222, 223) in the scheduled
+frame. A longer wait cannot compensate for this difference.
 
 Keep screenshots and video recording outside the timing interval. For the
 30 FPS beach test, use the position beside the log in [Painted grass](grass.md#settings-and-testing).

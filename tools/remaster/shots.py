@@ -55,13 +55,24 @@ def session(args):
                 env["CEUS_REMASTER_DEPTH"] = "1"
             elif getattr(args, "quarter_depth", False):
                 env["CEUS_REMASTER_DEPTH"] = "0"
+            fixed = {}
+            for name, number in getattr(args, "still", None) or []:
+                frame = int(number)
+                if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or frame < 1 or name in fixed:
+                    raise ValueError("Use unique still names and positive frame numbers")
+                fixed[name] = frame
+            requested = set(fixed.values())
             if getattr(args, "clip", None):
                 start, count, fps = args.clip
                 if start < 1 or count < 2 or count > 600 or fps not in (30, 60):
                     raise ValueError("Use a positive start, 2 to 600 frames and 30 or 60 FPS")
                 if fps == 60:
                     env["CEUS_SMOOTH60_NO_DROP"] = "1"
-                env["CEUS_SHOT_AT"] = ",".join(map(str, range(start, start + count)))
+                if any(start <= n < start + count for n in requested) or "first" in fixed:
+                    raise ValueError("Keep stills outside the clip and reserve first.png for record")
+                requested.update(range(start, start + count))
+            if requested:
+                env["CEUS_SHOT_AT"] = ",".join(map(str, sorted(requested)))
             if getattr(args, "input", None):
                 env["CEUS_INPUT"] = args.input
             if args.trace:
@@ -101,6 +112,12 @@ def session(args):
                 bridge = game.start()
                 try:
                     yield game, bridge, live
+                    for name, frame in fixed.items():
+                        src = game.run_dir / "build" / "frames" / f"frame_{frame:05d}.png"
+                        with Image.open(src) as image:
+                            image.verify()
+                        shutil.copyfile(src, args.out / f"{name}.png")
+                        (args.out / f"{name}.json").write_text(json.dumps({"frame": frame, "source": "CEUS_SHOT_AT"}))
                 finally:
                     save_evidence(game, args)
             finally:
@@ -392,7 +409,7 @@ def compare(args):
         elif args.look:
             ref = "05" if "wild" in path.stem else "03" if "above" in path.stem else "04" if "level" in path.stem else "02"
             pair.append(next(args.look.glob(ref + "*")))
-            labels.append("ProjectC")
+            labels.append("Reference")
         images = [Image.open(p).convert("RGB") for p in pair]
         if images[0].size != images[1].size:
             raise ValueError(f"Resolution mismatch for {path.name}")
@@ -433,6 +450,7 @@ if __name__ == "__main__":
     depth.add_argument("--full-depth", action="store_true")
     depth.add_argument("--quarter-depth", action="store_true")
     play.add_argument("--clip", type=int, nargs=3, metavar=("START", "COUNT", "FPS"))
+    play.add_argument("--still", nargs=2, action="append", metavar=("NAME", "FRAME"))
     play.add_argument("--input")
     play.set_defaults(func=run)
     meadow = sub.add_parser("grass", parents=[common])

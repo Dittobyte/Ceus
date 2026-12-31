@@ -45,6 +45,8 @@ typedef struct {
     float height;
 } RemasterSpecies;
 const RemasterSpecies *remaster_species(uint64_t hash);
+bool remaster_flower_pair(uint64_t vs, uint64_t fs);
+bool remaster_flower_texture(uint64_t hash, const RemasterSpecies *card);
 char *remaster_grass_marker(const RemasterPlant *plant, int mode, const char *original);
 uint64_t remaster_grass_revision(void);
 char *remaster_grass_source(const RemasterPlant *plant, bool vertex, const char *original,

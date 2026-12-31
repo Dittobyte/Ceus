@@ -16,7 +16,7 @@ them before starting the game. Use numbers without units in the file.
 | Gust size | `remaster_grass_gust` | 1750 cm | 300–2000 by 50 | Sets the width of each gust. |
 | Gust speed | `remaster_grass_speed` | 72 cm/s | 0–300 by 2 | Sets how fast gusts cross the grass. |
 | Grass distance | `remaster_grass_distance` | 32 m | 8–36 by 1 | Sets where blades finish fading. |
-| Grass height | `remaster_grass_height` | 100% | 50–200 by 5 | Scales short grass while leaving hiding grass alone. |
+| Grass height | `remaster_grass_height` | 225% | 50–500 by 5 | Scales short grass while leaving hiding grass alone. |
 | Painted ground | `remaster_grass_ground` | 1 | 0 or 1 | Turn this off to keep the original ground under painted blades. |
 
 Fade starts at 67% of the chosen distance. At 32 m that is 21.44 m.
@@ -61,6 +61,31 @@ frame with all observed mesh pipelines ready before switching. Replaced grass
 is skipped in the square D32 floating-point shadow cascade array. A depth-only
 draw against the main scene still draws the blades.
 
+### Flower movement
+
+In painted areas, **Wind** also scales the sway of identified flowers,
+ferns and other small plants. Zero removes wind motion, 0.3 applies 30%
+of the game's wind amplitude, and values of 1 or more keep the full game
+wind. The plants keep their own gust timing and direction. Gust speed
+and size control the painted blades.
+
+The renderer checks the shader pair and first fragment texture in the
+colour and shadow passes. It binds a private copy of the vertex constants
+with only the wind amplitude changed. The original mesh, shading and foot
+pressure stay in use. Trees, shrubs and unknown textures keep their own
+wind. To check the selection, set `CEUS_COPY_TRACE` to a frame number and
+look for `[ct] flower` lines with the vertex and texture hashes and the
+amplitude before and after scaling.
+
+For a motion check, stand beside the fallen log in Prelude and let the
+lighting settle. Record six seconds from a stationary camera at Wind 0,
+0.3 and 1. Track a single flower head against the log. At zero the stem
+should stay still. At 0.3 its travel should be smaller than at 1. Check the
+same albedo in the shadow and colour draws for equal gain, and watch a
+nearby shrub to confirm it still moves at zero.
+
+### Ground shader
+
 Ground keeps its vertex shader. The fragment file can include
 `"original.glsl"` immediately after the version line. The loader supplies the
 current translation as `originalGround()` so the material blending and holes
@@ -99,7 +124,9 @@ in a 16 m square with three tufts per cell give about 15.2 tufts per square
 metre at full coverage. The game still selects which cells grow grass.
 The shader samples the height map at each tuft and blade vertex. The
 per-tuft width factor is 0.91–1.40. Short blades vary by 0.41–1.78 times
-the scale derived from visible plant height. Short plants spread their
+the scale derived from visible plant height. The short blade cap is 54 cm
+through 200% and rises proportionally to 135 cm at 500%.
+The default is 225%. Short plants spread their
 roots wider and taper the outer blades from 22 to 43 cm from the plant
 centre. This softens isolated plants along paths. The vertex shader has
 no path mask. Tall grass has a cooler
@@ -285,3 +312,46 @@ For a repeatable path edge on the early beach tutorial save, start at
 Wait four seconds. In the test run the player stopped at (431.350, 60.666, 639.998).
 The patch beside the fallen log at (441, 60.796, 642) has short grass and flowers.
 The colour test marked the grass cyan and left the flowers unchanged.
+
+At 12:30 with weather 2, compare heights of 100%, 150% and 200% beside the
+log and at the path. Keep the camera fixed and the painted ground enabled.
+Then turn off the painted ground at the same height. The three heights
+raised the visible tips around the ankles and flowers. The centre of the
+path stayed clear in all three views. In the running test the camera
+switched to a story scene near (459.507, 60.435, 636.991). Stop before
+that point when checking the grass for sudden changes.
+
+### Beach measurements
+
+At 1920 by 1080 on a Radeon RX 9060 XT, the test used the log viewpoint
+above, water off, 200% blade height and the painted ground enabled. The
+original runs switched only grass off. Each row covers one run after loading.
+GPU time covers the whole game frame. The memory figures are process working
+sets, not video memory.
+
+| FPS | Grass | GPU ms/frame | Mean frame gap (ms) | 95th percentile (ms) | Median working set (MiB) | Largest gap in first second of grass (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 30 | Original | 3.48 | 33.332 | 34 | 4304.3 | 35 |
+| 30 | Painted | 4.15 | 33.332 | 34 | 4302.3 | 35 |
+| 60 | Original | 3.44 | 16.668 | 17 | 4277.4 | 18 |
+| 60 | Painted | 3.70 | 16.668 | 17 | 4280.2 | 27 |
+
+Each run included four full GPU reporting intervals and 280 or 560 steady
+frame gaps. At 60 FPS the profiler counted zero window frames, so divide
+each reported GPU total by the 120 game frames between reports. The 30 FPS
+painted run logged a shader source reload in the last interval. The first
+second starts at the first grass pipeline visit. Other loading work can
+also cause gaps. These are short grass measurements. They do not establish
+the cost of dense hiding grass.
+
+In the 60 FPS runs, frames 1802 and 1803 had the same camera and player
+positions. The mean absolute RGB change across the pair was 2.08 on a
+0 to 255 scale with original grass and 0.65 with painted grass. In a
+420 by 90 grass patch at (175, 640), the changes were 8.89 and 0.94.
+This checks one pair with a stationary camera.
+
+At wind 0.30 the nearest yellow flower moved a median of 0.64 pixels per
+frame over six seconds, down from 2.14 before the wind adjustment.
+At zero wind the median movement was zero over two seconds. In two
+uncompressed images 20 frames apart, the yellow centre stayed fixed and
+both sampled patches of short grass matched exactly.

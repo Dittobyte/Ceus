@@ -68,8 +68,9 @@ Settings g_settings = {
     .frame_rate = 30,
     .remaster = false,
     .remaster_water = true,
+    .remaster_water_vibrance = 70,
     .remaster_grass = true,
-    .painted_grass = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 100, .ground = true},
+    .painted_grass = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 225, .ground = true},
     .hud_decoupling = true,
     .tex_hd = true,
     .screen_filter = 4,       // Hisui Vibrant (Recommended)
@@ -274,7 +275,7 @@ bool settings_video_matches_recommended(void) {
 }
 
 // Use the same bounds and steps as the Graphics sliders.
-static double grass_value(const char *text, double fallback, double lo, double hi, double step) {
+static double slider_value(const char *text, double fallback, double lo, double hi, double step) {
     char *end;
     double x = strtod(text, &end);
     if (end == text || !isfinite(x)) return fallback;
@@ -342,13 +343,14 @@ static bool read_settings(const char *path, Settings *s) {
         }
         else if (!strcmp(key, "remaster")) s->remaster = atoi(val) != 0;
         else if (!strcmp(key, "remaster_water")) s->remaster_water = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_water_vibrance")) s->remaster_water_vibrance = slider_value(val, s->remaster_water_vibrance, 0, 200, 5);
         else if (!strcmp(key, "remaster_grass")) s->remaster_grass = atoi(val) != 0;
-        else if (!strcmp(key, "remaster_grass_wind")) s->painted_grass.wind = grass_value(val, s->painted_grass.wind, 0, 2, .05);
-        else if (!strcmp(key, "remaster_grass_gust")) s->painted_grass.gust = grass_value(val, s->painted_grass.gust, 300, 2000, 50);
-        else if (!strcmp(key, "remaster_grass_speed")) s->painted_grass.speed = grass_value(val, s->painted_grass.speed, 0, 300, 2);
-        else if (!strcmp(key, "remaster_grass_distance")) s->painted_grass.distance = grass_value(val, s->painted_grass.distance, 8, 36, 1);
-        else if (!strcmp(key, "remaster_grass_height")) s->painted_grass.height = grass_value(val, s->painted_grass.height, 50, 200, 5);
-        else if (!strcmp(key, "remaster_grass_ground")) s->painted_grass.ground = grass_value(val, s->painted_grass.ground, 0, 1, 1) != 0;
+        else if (!strcmp(key, "remaster_grass_wind")) s->painted_grass.wind = slider_value(val, s->painted_grass.wind, 0, 2, .05);
+        else if (!strcmp(key, "remaster_grass_gust")) s->painted_grass.gust = slider_value(val, s->painted_grass.gust, 300, 2000, 50);
+        else if (!strcmp(key, "remaster_grass_speed")) s->painted_grass.speed = slider_value(val, s->painted_grass.speed, 0, 300, 2);
+        else if (!strcmp(key, "remaster_grass_distance")) s->painted_grass.distance = slider_value(val, s->painted_grass.distance, 8, 36, 1);
+        else if (!strcmp(key, "remaster_grass_height")) s->painted_grass.height = slider_value(val, s->painted_grass.height, 50, 500, 5);
+        else if (!strcmp(key, "remaster_grass_ground")) s->painted_grass.ground = slider_value(val, s->painted_grass.ground, 0, 1, 1) != 0;
         else if (!strcmp(key, "aniso16")) s->aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "operation_mode")) s->opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
         else if (!strcmp(key, "dynamic_res")) s->game_drs = !strcmp(val, "game");
@@ -474,6 +476,7 @@ static Settings g_builtin;  // g_settings before the file
 
 // Render and shader compilation threads must see the two switches together.
 static _Atomic bool water_enabled;
+static _Atomic int water_vibrance = 70;
 static _Atomic bool grass_enabled;
 static pthread_mutex_t grass_lock = PTHREAD_MUTEX_INITIALIZER;
 static GrassSettings grass_snapshot;
@@ -486,6 +489,7 @@ GrassSettings settings_grass(void) {
 }
 
 void settings_remaster_publish(void) {
+    water_vibrance = g_settings.remaster_water_vibrance;
     water_enabled = g_settings.remaster && g_settings.remaster_water;
     pthread_mutex_lock(&grass_lock);
     grass_snapshot = g_settings.painted_grass;
@@ -493,6 +497,7 @@ void settings_remaster_publish(void) {
     grass_enabled = g_settings.remaster && g_settings.remaster_grass;
 }
 
+int settings_water_vibrance(void) { return water_vibrance; }
 bool settings_remaster_water(void) { return water_enabled; }
 bool settings_remaster_grass(void) { return grass_enabled; }
 
@@ -582,6 +587,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "hud_decoupling = %d\n", g_settings.hud_decoupling);
     fprintf(f, "remaster = %d\n", g_settings.remaster);
     fprintf(f, "remaster_water = %d\n", g_settings.remaster_water);
+    fprintf(f, "remaster_water_vibrance = %d\n", g_settings.remaster_water_vibrance);
     fprintf(f, "remaster_grass = %d\n", g_settings.remaster_grass);
     fprintf(f, "remaster_grass_wind = %g\n", g_settings.painted_grass.wind);
     fprintf(f, "remaster_grass_gust = %d\n", g_settings.painted_grass.gust);

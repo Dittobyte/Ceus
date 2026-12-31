@@ -142,15 +142,77 @@ vec3 ringWave(vec4 ring, vec2 p, float t){
     return vec3(dot(power,k*k), d/r*dot(power,4.*q*k/w));
 }
 
-// 7. LIGHT ON THE BED. p = a point on the BED, not on the surface.
-// size = width of the pattern: 5.4 m in the games, 3.4 m in the small demo pond.
+// Distance to the two closest bubbles. The difference draws a connected
+// web, and the first distance rounds the corners where strands meet.
+vec2 cells(vec2 u){
+    vec2 base = floor(u), f = fract(u);
+#ifdef WATER_FAST
+    vec4 seed = hash(base);
+    vec4 x = f.x - vec4(0,1,0,1) + .54*(seed-.5);
+    vec4 y = f.y - vec4(0,0,1,1) + .54*(fract(seed*37.)-.5);
+    vec4 d = x*x+y*y;
+    vec2 lo = min(d.xy,d.zw), hi = max(d.xy,d.zw);
+    return sqrt(vec2(min(lo.x,lo.y), min(max(lo.x,lo.y), min(hi.x,hi.y))));
+#else
+    uvec2 seed = uvec2(ivec2(base));
+    uvec3 key = (seed.x + uvec3(-1,0,1))*0x9e3779b9u + (seed.y-1u)*0x85ebca6bu;
+    vec2 best = vec2(10.);
+    for (int row = -1; row <= 1; ++row) {
+        uvec3 h = (key ^ (key >> 16u))*0x7feb352du;
+        key += 0x85ebca6bu;
+        vec3 x = vec3(-1,0,1) + (.14-f.x) + vec3(h >> 16u)*(.72/65536.);
+        vec3 y = (float(row)+.14-f.y) + vec3(h & 65535u)*(.72/65536.);
+        vec3 d = x*x+y*y;
+        float lo = min(d.x,d.y), hi = max(d.x,d.y);
+        float first = min(lo,d.z), second = min(hi,max(lo,d.z));
+        best = vec2(min(first,best.x), min(min(second,best.y),max(first,best.x)));
+    }
+    return sqrt(best);
+#endif
+}
+
+// Two unevenly spaced crests approach the bank at 7.5 cm/s. Their phase
+// wraps evenly at 8192 s, so the long drift reversal never reverses the tide.
+float outerFoam(vec2 p, float t, float px, float gap, float arc){
+    float x = gap/frame.sun.w;
+    if (x >= 1. || px >= .10) return 0.;
+    float bend = sin(dot(p,vec2(1.37,.82))-.32*t);
+    float swell = wash(.38*p + vec2(.017,-.009)*t);
+    float streak = wash(.89*p + vec2(-.051,.028)*t);
+    float distance;
+    float width;
+    if (arc >= 0.) {
+        // Only one broken arc close to a post, rock or wading body.
+        distance = abs(gap - min(.18,frame.sun.w*.16)*(.84+.15*bend));
+        streak *= arc;
+        width = .045;
+    } else {
+        float phase = x + fract(frame.time.x/16.) + .42*swell + .022*bend;
+        vec2 crest = abs(fract(phase + vec2(.5,.055+.025*bend))-.5);
+        distance = min(crest.x,crest.y)*frame.sun.w;
+        width = mix(.047,.090,smoothstep(.01,.22,gap))*(1.-.55*x);
+        streak += .10*bend - .28*x;
+    }
+    float taper = smoothstep(.17,.52,streak);
+    float soft = .014+px;
+    width *= taper;
+    float line = 1.-smoothstep(width-soft,width+soft,distance);
+    return line*taper*frame.ambient.w*(1.-smoothstep(.66,1.,x))*(1.-smoothstep(.024,.075,px));
+}
+
+// 7. Light on the bed. Warp the network separately from the surface foam.
 float bedLight(vec2 p, float t, float size){
-    vec2  drift = vec2(.11,.08)*t;
-    vec2  u = p*5./size;
-    float a = wash(u+drift);
-    float b = wash(vec2(u.x+u.y,u.y-u.x)-.8*drift+.47*a);
-    float fold = abs(.54-.63*a-.37*b);
-    return (1.-smoothstep(.004,.031,fold))*smoothstep(.26,.62,b);
+    vec2 u = vec2(p.x-.34*p.y,p.y+.29*p.x)*17.2/size + vec2(.048,-.055)*t;
+    float patchLight = wash(p*.79 + vec2(.063,.049)*t);
+    u += .21*sin(1.86*u.yx+vec2(.28,-.23)*t) + .73*patchLight;
+#ifndef WATER_FAST
+    u += .09*sin(u*1.52 + u.yx*2.05 - .17*t);
+#endif
+    vec2 d = cells(u);
+    float knot = smoothstep(.44,.73,d.x);
+    float edge = d.y-d.x;
+    float beam = exp2(-78.*edge*edge);
+    return smoothstep(.24,.70,patchLight)*((.58+.65*knot)*beam+.49*knot);
 }
 
 // ---------- ALL LAYERS TOGETHER. Returns colour and opacity. ----------
@@ -169,7 +231,7 @@ struct Water {
 // ring     = sum of ringWave() for the active rings, or zero
 // mirrored = colour of the reflected scene or sky
 vec4 paintWater(Water w, vec2 p, vec3 eye, float depth, float gapBank, float gapBody,
-                vec3 ring, vec3 mirrored, float t, float px, float shoreFade){
+                vec3 ring, vec3 mirrored, float t, float px, float shoreFade, float outer){
     vec3  light   = .62*w.sun+.75*w.ambient;
     float density = LAYER(1) ? depthMix(depth,w.halfDepth) : .55;
     vec3  paint   = mix(w.shallow,w.deep,density)*light;
@@ -209,10 +271,15 @@ vec4 paintWater(Water w, vec2 p, vec3 eye, float depth, float gapBank, float gap
         paint += w.foam*crest*.7;
         alpha = mix(alpha,1.,min(1.,crest));
     }
+    if (outer > 0.) {
+        paint = mix(paint, w.foam*(light*.54+.17), outer);
+        alpha = mix(alpha, 1., outer);
+    }
     if (LAYER(2) && min(gapBank,gapBody) <= w.foamWidth*1.4+px && px < w.foamWidth*1.4) {
         float a = max(shoreFade*foamCover(gapBank,w.foamWidth,.05,p,t,px),
                       foamCover(gapBody,w.foamWidth,.55,p,t,px));
         a *= 1.-smoothstep(.5*w.foamWidth,1.4*w.foamWidth,px);
+        a *= 1.-.52*outer;
         paint = mix(paint, w.foam*(light+.35), a);
         alpha = mix(alpha,1.,a);
     }

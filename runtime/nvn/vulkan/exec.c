@@ -916,7 +916,7 @@ VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align) {
 
 // Per-draw constants that usually repeat the previous draw's (scale table, tint, driver constants): reuse that copy
 // while it's identical, within one submission. slot: one per kind of data.
-enum { DEDUPE_RSCALE_V, DEDUPE_RSCALE_F, DEDUPE_TINT, DEDUPE_SLOTS };  // (the driver constants: cbuf_info)
+enum { DEDUPE_RSCALE_V, DEDUPE_RSCALE_F, DEDUPE_TINT, DEDUPE_FLOWER, DEDUPE_SLOTS };  // (the driver constants: cbuf_info)
 static VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t align) {
     static struct { uint64_t seq, size; uint8_t data[0x800]; VkSpan span; } last[DEDUPE_SLOTS];
     uint64_t seq = vk_pending_seq();
@@ -4349,6 +4349,24 @@ static VkSpan drv_dedupe(int stage, uint64_t size) {
     return s;
 }
 
+// Both stem bend and leaf flutter use this amplitude. Keep the shared scene
+// buffer, gust coordinates, collision transform and fragment constants intact.
+static bool flower_ubo(Prog *pr, uint64_t hash, VkDescriptorBufferInfo *out) {
+    Range r = st.ubuf[0][0];
+    float scene[128][4];
+    if (!r.addr || r.size < 127 * 16 || pr->vi->cbuf_size[3] != sizeof scene ||
+        (pr->vi->cbuf_dynamic & (1u << 3))) return false;
+    size_t size = r.size < sizeof scene ? (size_t)r.size : sizeof scene;
+    memcpy(scene, (const void *)(uintptr_t)r.addr, size);
+    float amplitude = scene[121][0];
+    if (!isfinite(amplitude)) return false;
+    scene[121][0] *= grass_data.wind[1];
+    *out = ubo_span(copy_dedupe(DEDUPE_FLOWER, scene, size, 256), size);
+    if (ct_on()) LOG("[ct] flower vs %016llx albedo %016llx wind %.6g -> %.6g\n",
+                     (unsigned long long)pr->hash[0], (unsigned long long)hash, amplitude, scene[121][0]);
+    return true;
+}
+
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
@@ -6544,7 +6562,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; VkDesc
 // them); NULL for programs without dynamic buffers (compute).
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
-                                 uint32_t *dyn, uint32_t *ndyn) {
+                                 uint32_t *dyn, uint32_t *ndyn, uint64_t flower) {
     VkWriteDescriptorSet w[MAX_BIND];
     VkDescriptorBufferInfo bi[MAX_BIND];
     VkDescriptorImageInfo ii[MAX_BIND];
@@ -6608,7 +6626,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = ubo_span(remaster_span, sizeof remaster_data);
             w[n].pBufferInfo = &bi[n];
         } else if (is_ubo(b->type) && b->binding < 17) {
-            bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
+            if (!(flower && stage == 0 && b->binding == 3 && flower_ubo(p, flower, &bi[n])))
+                bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
             w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
             bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info()
@@ -7182,7 +7201,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     }
     gfast_stores = cp->si->uses_gmem_store;
     if (cp->si->uses_gmem_map) gfast_prepare(cb);
-    VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL);
+    VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL, 0);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
     if (gc_shift && cp->si->uses_gmem) gmem_chunk_bind(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, GMEM_CHUNK_SET(STAGE_COMPUTE), 1u << STAGE_COMPUTE);
@@ -7756,12 +7775,20 @@ static void draw_(CmdRec *r, bool indexed) {
     resolve_feedback(pr);
     const RemasterPlant *plant = grass_active ? remaster_plant(pr->hash[0], pr->hash[1]) : NULL;
     const RemasterSpecies *species = NULL;
-    if (plant && plant->tufts && pr->fi->ntex) {
+    uint64_t flower = 0;
+    bool card = plant && plant->tufts;
+    bool calm = grass_active && grass_data.time[3] && grass_data.time[2] != 4 && grass_data.time[2] != 5 &&
+                grass_data.wind[1] >= 0 && grass_data.wind[1] < 1 &&
+                (card || remaster_flower_pair(pr->hash[0], pr->hash[1]));
+    if ((card || calm) && pr->fi->ntex) {
         // Let the ordinary upload path resolve late arrivals and memory reuse
         // before opening the render pass. It caches the hash with the image.
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
         TexBackend *b = t && !is_attachment(t) ? vk_tex(t, false) : NULL;
-        if (b && b->uploaded && !b->gpu_owned) species = remaster_species(b->data_hash);
+        if (b && b->uploaded && !b->gpu_owned) {
+            if (card) species = remaster_species(b->data_hash);
+            if (calm && (!card || species) && remaster_flower_texture(b->data_hash, species)) flower = b->data_hash;
+        }
     }
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
@@ -8054,7 +8081,7 @@ static void draw_(CmdRec *r, bool indexed) {
     uint32_t dyn[2 * MAX_BIND], ndyn = 0;  // (set reuse: the sets' dynamic offsets, vertex then fragment)
     // (the gmap table and its copies were made before begin_pass: gfast_gfx_want / gfast_gfx_emit. stage_set below
     // copies the table into this draw's descriptor set.)
-    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
+    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn, flower);
     PROF_ADD(prof_sets);
     VkDescriptorImageInfo fii[64];
     uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;
@@ -8168,7 +8195,7 @@ static void draw_(CmdRec *r, bool indexed) {
     apply_scissor();
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
-    VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn);
+    VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn, 0);
     if (prof) prof_sets += SDL_GetTicksNS() - prof_t1_;
     VkDescriptorSet sets[2] = {vset, fset};
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, ndyn, ndyn ? dyn : NULL);
@@ -8364,7 +8391,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (run_gold[ri]) pot_gold_tint(rtint);
             else recolour_tint_draw(recol, rtint);
             uint32_t rdyn[MAX_BIND], nrdyn = 0;
-            VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, fii, rdyn, &nrdyn);
+            VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, fii, rdyn, &nrdyn, 0);
             rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &rset, nrdyn, nrdyn ? rdyn : NULL);
         }
         if (raster_discard) {  // (rasterizer discard: the vertex stage runs - transform feedback - and nothing is drawn)

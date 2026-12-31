@@ -19,8 +19,9 @@ static const char *const names[] = {
 };
 enum { AREAS = sizeof names / sizeof *names, FILE_LIMIT = 32768 };
 
-// In frame order, through look2.xy. A colour occupies three slots.
-typedef struct { float v[18]; } Look;
+// In frame order through look2.xy, followed by the two outer foam controls.
+enum { LOOK_VALUES = 20 };
+typedef struct { float v[LOOK_VALUES]; } Look;
 static Look looks[AREAS], fallback;
 static int mode, layers;
 static const struct {
@@ -32,6 +33,7 @@ static const struct {
     {"shore_opacity", 3, 0, 1}, {"deep_opacity", 7, 0, 1}, {"foam_width", 11, .001f, 100},
     {"half_depth", 12, .001f, 100}, {"glints", 13, 0, 4}, {"reflection", 14, 0, 1},
     {"bed_light", 15, 0, 4}, {"patch_size", 16, .001f, 100}, {"bed_pattern_size", 17, .001f, 100},
+    {"outer_foam_width", 18, 0, 100}, {"outer_foam_strength", 19, 0, 1},
 };
 enum { FIELDS = sizeof fields / sizeof *fields };
 
@@ -171,13 +173,33 @@ void remaster_config_fill(RemasterFrame *f, int area) {
     }
     last = f->time[3] ? area : -1;
     blend = last < 0 ? 1 : fminf(1, blend + dt * .5f);
-    for (int i = 0; i < 18; i++)
+    for (int i = 0; i < LOOK_VALUES; i++)
         current.v[i] = start.v[i] * (1 - blend) + looks[area].v[i] * blend;
     memcpy(f->shallow, current.v, sizeof f->shallow);
     memcpy(f->deep, current.v + 4, sizeof f->deep);
+    // Adjust only the blended linear RGB. Leave the original bytes and blend history intact at 100%.
+    int vibrance = settings_water_vibrance();
+    if (vibrance != 100) {
+        for (int i = 0; i < 2; i++) {
+            float *rgb = i ? f->deep : f->shallow;
+            float y = .2126f * rgb[0] + .7152f * rgb[1] + .0722f * rgb[2];
+            for (int j = 0; j < 3; j++)
+                rgb[j] = fminf(1, fmaxf(0, y + (rgb[j] - y) * (vibrance * .01f)));
+            // Restore luminance after clipping by mixing towards black or white.
+            float clipped = .2126f * rgb[0] + .7152f * rgb[1] + .0722f * rgb[2];
+            if (clipped > y) {
+                for (int j = 0; j < 3; j++) rgb[j] *= y / clipped;
+            } else if (clipped < y) {
+                for (int j = 0; j < 3; j++) rgb[j] += (1 - rgb[j]) * ((y - clipped) / (1 - clipped));
+            }
+        }
+    }
     memcpy(f->foam, current.v + 8, sizeof f->foam);
     memcpy(f->look, current.v + 12, sizeof f->look);
     memcpy(f->look2, current.v + 16, 2 * sizeof(float));
+    // The lighting vectors carry RGB only. Keep the frame layout unchanged.
+    f->sun[3] = current.v[18];
+    f->ambient[3] = current.v[19];
     f->look2[2] = mode;
     f->look2[3] = layers;
 }

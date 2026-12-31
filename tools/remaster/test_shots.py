@@ -48,6 +48,14 @@ class Shots(unittest.TestCase):
             with Image.open(outputs / f"frame_{number:06d}.png") as result:
                 self.assertEqual(result.getpixel((0, 0)), (number, 0, 0))
 
+    def test_fixed_stills(self):
+        for still in [[("bank", "12")], [("first", "5")], [("../escape", "5")]]:
+            args = SimpleNamespace(slots=self.root, out=self.root, still=still, clip=(12, 3, 30))
+            with self.assertRaises(ValueError):
+                with shots.session(args):
+                    self.fail("Conflicting or invalid still accepted")
+            self.assertFalse((self.root / "game-slot").exists())
+
     def test_delta(self):
         a, b = self.root / "a", self.root / "b"
         a.mkdir()

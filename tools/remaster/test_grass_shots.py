@@ -36,6 +36,21 @@ class FakeCapture(shots.CaptureGame):
 
 
 class GrassShots(unittest.TestCase):
+    def test_camera_mismatch_and_missing_row(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            header = "frame,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,player_x,player_y,player_z\n"
+            for label, frame, x in (("original", 22, 1), ("painted", 22, 3), ("pink", 23, 1)):
+                folder = root / label
+                folder.mkdir()
+                Image.new("RGB", (2, 2)).save(folder / "tall.png")
+                (folder / "tall.json").write_text(json.dumps({"frame": 22}))
+                (folder / "camera.csv").write_text(header + f"{frame},{x},0,0,1,0,0,2,0,0\n")
+            shots.check_grass_views(root)
+            report = json.loads((root / "framing.json").read_text())["tall"]
+            self.assertIsNone(report["pink"])
+            self.assertEqual(report["painted"], {"player_m": 0, "camera_m": 2, "direction_delta": 0})
+
     def test_replay(self):
         seen = []
 
@@ -46,6 +61,8 @@ class GrassShots(unittest.TestCase):
                 self.assertIn("remaster = 1", ini)
                 self.assertIn("remaster_water = 0", ini)
                 self.assertIn("frame_rate = 60", ini)
+                self.assertIn("remaster_grass_height = 200", ini)
+                self.assertIn("remaster_grass_wind = 0", ini)
                 seen.append(("remaster_grass = 1" in ini, game.extra_env["CEUS_GRASS_DEBUG"]))
                 csv = Path(game.extra_env["CEUS_SMOOTH60_CSV"])
                 csv.write_text("frame,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,player_x,player_y,player_z\n"
@@ -62,7 +79,8 @@ class GrassShots(unittest.TestCase):
                                       look=root, data=None, remaster=None, follow=False, trace=None,
                                       skip_fs=None, scene_log=False, fps=60)
             args.save.mkdir()
-            args.ini.write_text("remaster = 0\nremaster_grass = 0\nremaster_water = 0\nframe_rate = 30\n")
+            args.ini.write_text("remaster = 0\nremaster_grass = 0\nremaster_water = 0\nframe_rate = 30\n"
+                                "remaster_grass_height = 200\nremaster_grass_wind = 0\n")
             initial = args.ini.read_bytes()
             args.route.write_text("shot path\nend # stop here\ninvalid\n")
             for n in range(2, 6):

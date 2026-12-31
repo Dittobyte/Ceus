@@ -88,6 +88,47 @@ const RemasterPlant *remaster_plant(uint64_t vs, uint64_t fs) {
     return NULL;
 }
 
+// Standard detail plants and their alpha-tested shadows. Shrubs share these
+// programs, so a matching albedo in fragment texture zero is also required.
+bool remaster_flower_pair(uint64_t vs, uint64_t fs) {
+    switch (vs) {
+    case 0xa7e73766063e39b8ull: return fs == 0x950e8ee659dadf0eull || fs == 0x247db4338312dd9aull;
+    case 0x39b744f7310ac3c5ull: return fs == 0x950e8ee659dadf0eull || fs == 0xe0e5f39764c9b90bull;
+    case 0x6608f1abb699fcd7ull:
+    case 0x0e6062c3f6563cf7ull: return fs == 0xc8a1458b195c2276ull;
+    default: return false;
+    }
+}
+
+bool remaster_flower_texture(uint64_t hash, const RemasterSpecies *card) {
+    // Among the original detail cards, leave the two bushes alone.
+    if (card) return card->kind == 3 && card->full != 0xef9e8b87c3387f98ull && card->full != 0x4647651a85e5a4a3ull;
+    static const struct { uint64_t full, base; } flowers[] = {
+        {0xc25dd13d831c8844ull, 0x301b3d26bcaac3baull},
+        {0xdd782ea15b2bbdfdull, 0x61415e000cc7a88eull},
+        {0xf69aa5c90837aa31ull, 0x3cbc9aee5974fab6ull},
+        {0x801d364c659cb028ull, 0x1fd6e820f8448273ull},
+        {0xb205fa10f0073adbull, 0x2e0511b97ca1893full},
+        {0x36e0789bf2cc7e39ull, 0x4cc59d68c3cb867full},
+        {0x12f8df37a8f48064ull, 0xdbbcffc6e35f97e8ull},
+        {0x32477cfd40b0ed9bull, 0x7e860eeea7b6ebeaull},
+        {0x039ce52825601a5cull, 0xca17be197b2bfd80ull},
+        {0xbf13b4df3efcf325ull, 0x4e4d73d8ddd34f3eull},
+        {0xefc0a9427a35180bull, 0x6d4c6579aebd9a70ull},
+        {0x9234002969dbd0a1ull, 0x926d4d2b287ef0c4ull},
+        {0xc72f6d7b406557daull, 0x4e836da8f83ff7abull},
+        {0xcef193ea4db89bdfull, 0xece938a63921cb77ull},
+        {0x18f100a1e1fd987full, 0x113e6fe4a04f701bull},
+        {0xbaf2c1e9026ee583ull, 0xf44ed8a74af52fe0ull},
+        {0x86fc1669fea49b14ull, 0xc4bdd8d4b0f3f911ull},
+        {0x7c43a2093e293c9cull, 0x680ab5541665d73full},
+        {0x41e431d8e607b7dfull, 0x6223af316340d9baull},
+    };
+    for (size_t i = 0; i < sizeof flowers / sizeof *flowers; i++)
+        if (hash == flowers[i].full || hash == flowers[i].base) return true;
+    return false;
+}
+
 // Keep the original alpha test, holes, normal and material channels. Change
 // just the albedo after the translated shader finishes.
 char *remaster_grass_marker(const RemasterPlant *plant, int mode, const char *original) {

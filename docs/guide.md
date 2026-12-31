@@ -50,6 +50,8 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 
 - **HUD that follows the world in ultrawide** ([#15](https://github.com/Dittobyte/Ceus/issues/15)): the capture reticle, the "!" over a Pokémon that saw you, speech bubbles and map markers now sit on the Pokémon or place they mark at 21:9 / 32:9; the rest of the HUD stays in its 16:9 layout.
 
+- **Graphics remaster (off by default)**: **Settings > Graphics > Graphics remaster** draws painted water and grass in place of the original. Choose **Water** and **Grass** separately, and set the water's vibrance and the grass's height, distance and wind while you play. Hiding grass keeps its original height. See [Graphics remaster](remaster/README.md).
+
 - **Field of view slider**: **Settings > Graphics > Field of view** (45–90) widens the game's own camera. Scenery, particles, torch fire, Pokémon eyes and alert marks and the damage vignette all follow it, and the title screen keeps its framing.
 
 ### Cheats — 🧪 Experimental

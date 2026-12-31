@@ -16,6 +16,11 @@ static void *save_often(void *arg) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "grass")) {
+        settings_load();
+        settings_save();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "save-threads")) {  // saves from several threads: the file is always whole
         settings_load();
         pthread_t t[4];

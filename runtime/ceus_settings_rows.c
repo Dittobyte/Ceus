@@ -175,6 +175,7 @@ static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_METALFX};
 static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_FSR1, UPSCALE_XESS};
 static void on_remaster(const char *id, double v, void *u) { settings_remaster_publish(); }
 static bool remaster_enabled(void *u) { return g_settings.remaster; }
+static bool water_enabled(void *u) { return g_settings.remaster && g_settings.remaster_water; }
 static bool grass_enabled(void *u) { return g_settings.remaster && g_settings.remaster_grass; }
 static double get_wind(void *u) { return g_from->painted_grass.wind; }
 static void set_wind(double v, void *u) { g_settings.painted_grass.wind = v; save_later(); }
@@ -300,6 +301,11 @@ static void graphics(void) {
         .description = TR("Foam and rings around characters may need a restart.",
                           "Espuma e ondas ao redor dos personagens podem exigir reinício."));
 
+    ADD(.id = "ceus.remaster_water_vibrance", .tab = "graphics", .label = TR("Water vibrance", "Vivacidade da água"),
+        .type = CEUS_SETTING_SLIDER, .min = 0, .max = 200, .step = 5, .format = "%d%%", .default_value = 70,
+        INT(remaster_water_vibrance), .enabled = water_enabled, .on_change = on_remaster,
+        .description = TR("Changes the intensity of the water colors.", "Ajusta a intensidade das cores da água."));
+
     ADD(.id = "ceus.remaster_grass", .tab = "graphics", .label = TR("Grass", "Grama"), CHOICES(painted),
         BOOL(remaster_grass), .on_change = on_remaster,
         .default_value = 1, .enabled = remaster_enabled,
@@ -323,7 +329,7 @@ static void graphics(void) {
         INT(painted_grass.distance), .enabled = grass_enabled, .on_change = on_remaster,
         .description = TR("Sets how far away blades disappear.", "Ajusta a distância em que a grama desaparece."));
     ADD(.id = "ceus.remaster_grass_height", .tab = "graphics", .label = TR("Grass height", "Altura da grama"),
-        .type = CEUS_SETTING_SLIDER, .min = 50, .max = 200, .step = 5, .format = "%d%%", .default_value = 100,
+        .type = CEUS_SETTING_SLIDER, .min = 50, .max = 500, .step = 5, .format = "%d%%", .default_value = 225,
         INT(painted_grass.height), .enabled = grass_enabled, .on_change = on_remaster,
         .description = TR("Changes only the height of short grass.", "Altera apenas a altura da grama baixa."));
     ADD(.id = "ceus.remaster_grass_ground", .tab = "graphics", .label = TR("Painted ground", "Chão pintado"),
