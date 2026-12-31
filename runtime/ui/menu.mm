@@ -279,6 +279,9 @@ bool menu_handle_event(const SDL_Event *e) {
     }
 }
 
+// g_settings.fullscreen changed (runtime/ceus_settings_rows.c, any thread): the window follows on the main thread
+extern "C" void menu_apply_fullscreen(void) { g_want_fullscreen_apply.store(true); }
+
 extern "C" uint32_t g_window_resize_request;  // (test scripts: runtime/hle/input.c "resize")
 void menu_apply_window_requests(void *win) {
     SDL_Window *w = (SDL_Window *)win;
