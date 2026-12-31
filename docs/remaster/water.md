@@ -125,6 +125,8 @@ Start Ceus with `CEUS_REMASTER_DEPTH=0` to compare against the regular low-resol
 
 The sampler can round a coordinate to a texel centre while the shader still computes its weights from the previous pair of texels. A tiny change in camera angle can then move the depth lookup by a whole texel. Dividing that depth difference by the slope of a flat bank magnifies the error in the foam. To keep the two calculations in step, `gatherBed` chooses the neighbours and weights in texel space, then asks the GPU for the four values at their shared corner.
 
+For a matching full-resolution depth copy, use the actual fragment centre and depth. Reconstruct the surface point and pixel footprint from the camera ray at the height supplied by the wave mesh. This avoids subtracting two large interpolated world coordinates to find a tiny change in slope. Scaled copies and offset viewports keep the original projection and use the same rule for sampling neighbours. No previous frame is blended in.
+
 Run the [depth sampling test](../../tools/test_water_depth.py) from the checkout on a machine with Python, ModernGL and a standalone OpenGL 4.3 context.
 
 ```powershell
@@ -137,6 +139,8 @@ The test takes no options. It runs the shader's actual depth lookup on a sloped 
 
 At Prelude Beach on a Radeon RX 9060 XT, the interval covering the preceding depth pass and the two water draws averaged 0.568 ms with the 480 × 270 depth copy and 0.607 ms with the 1920 × 1080 copy. The increase averaged 0.040 ms across 16 paired frames. These timings compare the depth options during tuning. They include work outside the water shader and exclude the rest of the frame.
 
-In a separate 1080p test with full depth, the two water draws averaged 0.565 ms before adding the incoming foam lines and new bed pattern. With 1.2 m of outer foam, strength 0.6 and bed light 0.6, they averaged 0.740 ms. The increase was 0.175 ms over 16 samples from the same camera position. Water coverage, hardware and resolution affect the cost.
+In a separate 1080p test with full depth, the two water draws averaged 0.565 ms before adding the incoming foam lines and new bed pattern. With 1.2 m of outer foam, strength 0.6 and bed light 0.6, they averaged 0.740 ms before the sampling fix and 0.779 ms afterwards. Each figure covers 16 samples from the same camera position. Water coverage, hardware and resolution affect the cost.
+
+During a slow 30 FPS turn, the estimated frame-to-frame jitter in the worst measured foam patch fell from 2.53 to 0.31 pixels RMS. The two patches of light on the bed measured 0.09 and 0.12 pixels after the fix. Fast turns and thin banks can still show some movement. The estimates include changes in the shape of moving foam.
 
 All 11 shader variants passed offline Vulkan 1.3 compilation and SPIR-V validation at both quality levels. The game captures cover daytime at Prelude Beach, including a rain override. Evening and night lighting remain untested. The time override changed the direction of shadows but the scene stayed bright. Other water types and areas, including flowing rivers, have not been checked in the game. The current direction and reflection fallback were checked with synthetic inputs.

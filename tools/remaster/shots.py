@@ -44,6 +44,10 @@ def session(args):
         with TemporaryDirectory(dir=args.out) as temp:
             live = Path(temp).resolve() / "input"
             env = {"CEUS_DEV": "1", "CEUS_VK_PROF": "1", "CEUS_INPUT_LIVE": str(live)}
+            if getattr(args, "embedded", False):
+                if args.remaster:
+                    raise ValueError("--embedded conflicts with --remaster")
+                del env["CEUS_DEV"]
             if getattr(args, "gpu_frames", None):
                 env["CEUS_GPUPROF_AT"] = ",".join(map(str, args.gpu_frames))
             if getattr(args, "validation", False):
@@ -451,6 +455,7 @@ if __name__ == "__main__":
     depth.add_argument("--quarter-depth", action="store_true")
     play.add_argument("--clip", type=int, nargs=3, metavar=("START", "COUNT", "FPS"))
     play.add_argument("--still", nargs=2, action="append", metavar=("NAME", "FRAME"))
+    play.add_argument("--embedded", action="store_true", help="Use the executable's embedded shaders without CEUS_DEV")
     play.add_argument("--input")
     play.set_defaults(func=run)
     meadow = sub.add_parser("grass", parents=[common])

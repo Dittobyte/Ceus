@@ -19,6 +19,7 @@ python -B tools/remaster/shots.py run --exe build/remaster/Ceus.exe --ini build/
 Repeat with the second settings file and `--out build/shots/painted`. Enable both remaster and water settings in that file. Use a new output folder per run. Repeated names replace earlier pictures.
 
 - `--exe` selects the executable. `--data` overrides the installed data folder containing `extracted`.
+- `--embedded` tests the shaders shipped in that executable with developer mode unset. Omit `--remaster` for these runs. The runner still uses the test bridge, isolated settings, and the chosen capture options.
 - `--ini` and `--save` supply settings and a save folder containing `save_0` or its contents. The runner copies these into temporary storage and discards changes on exit.
 - `--slots` holds the exclusive `game-slot` directory. A `game-slot-release` marker takes priority. The runner requires 8 GiB free memory, hides the window, disables sound and user input, and stops its own process after 290 seconds.
 - `--route` gives the UTF-8 route file. `--follow` reads appended lines until `end` or timeout.
@@ -53,6 +54,19 @@ python -B tools/remaster/shots.py compare build/shots/original build/shots/paint
 The two positional folders must have matching PNG names and dimensions. The first folder determines the list. The required `--out` receives a labelled JPEG per view and `differences.json`. Numbers use full resolution RGB before resizing. They give the mean absolute channel difference and largest channel difference on a 0–255 scale, changed pixel count and total pixel count. Alpha is ignored.
 
 Omit `--look` for two panels. Otherwise it points to a folder of reference pictures named with prefixes 02 for play, 03 for names containing above, 04 for level and 05 for wild. References are visual guides. Pixel differences compare only the two game runs.
+
+## Shoreline motion
+
+Use the Prelude Beach story save just before the starter choice, the standard camera and 1920 × 1080 output. Set the same frame rate in the ini and the command. Keep weather, screen filter and water vibrance matched across builds. Use the normal capture command above with `--camera --embedded`, `--route tools/remaster/shore.txt` and the options for the chosen rate.
+
+| FPS | Capture options |
+| --- | --- |
+| 30 | `--clip 1100 182 30 --input "1110:rs:-9500/0:95,1220:rs:15400/0:20,1250:ls:-32000/5000:32"` |
+| 60 | `--clip 2200 364 60 --input "2220:rs:-9500/0:190,2440:rs:15400/0:40,2500:ls:-32000/5000:64"` |
+
+With SciPy installed, run `python -B tools/remaster/water_motion.py build/shots/original --fps 30` on the output folder, adjusting the rate as needed. The analyser uses the recorded camera to project small patches onto a horizontal reference plane. It estimates displacement along the dominant image gradient and measures deviation from the midpoint of neighbouring frames. The CSV gives the root mean square, 95th percentile and maximum in pixels. The still, slow turn, settled camera, fast return and walk are measured separately. The walk uses a second set of patches clear of the player.
+
+Inspect the three patch strips for occlusion, weak texture or highlights. Each row is a successive frame. Columns follow the region order in the CSV. Compare the water against sand and pier controls. Animation, compression and parallax can contribute to the result. With the effect off, the same coordinates may show different features. The tool assumes the exact route, resolution and 50-degree vertical field of view.
 
 ## Grass comparisons
 

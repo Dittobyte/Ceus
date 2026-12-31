@@ -177,11 +177,13 @@ void main() {
     float width = (.91 + .49 * hash(seed + 4.)) * grass.shape.w;
     float height = .41 + 1.37 * mix(hash(seed + 9.), hash(seed + 8.), .25);
     if (tall) {
-        // The highest blade ends at 48.6 cm. Preserve the game's cover height at
-        // the centre and taper the outer fans into the neighbouring short grass.
+        // The source height describes a band of cover, not one tallest tip.
+        // Lift the shorter blades toward the 48.6 cm tip and keep both outer
+        // tufts close to the centre. Scale every vertex of a blade together.
         float scale = grass.debug.w > 0. ? grass.debug.w / .486 : 1.65;
-        float rim = copyIndex == 0 ? 1. : .70;
-        height = mix(.82, 1.05, (height - .41) / 1.37) * scale * rim * grass.tall_shade.w;
+        float rim = copyIndex == 0 ? 1. : .98;
+        float fill = mix(1., 48.6 / tuft[vertex | 3].y, .55);
+        height = mix(1.04, 1.17, (height - .41) / 1.37) * scale * rim * fill * grass.tall_shade.w;
         m.lowCut *= .55;
     }
     height *= abs(source.z);
@@ -240,6 +242,14 @@ void main() {
         colour *= 1. + bank * smoothstep(0., .45, tip);
         colour *= mix(vec3(1.), vec3(.83, .92, .98), tint);
         colour *= 1. - .075 * max(glint, 0.) * tip;
+        if (tall) {
+            // Taller neighbours shade the lower fold. Use one value for all
+            // four vertices so the darker blades stay fixed as the wind turns.
+            float light = hash(seed + tuft[vertex & ~3].xz);
+            float lower = mix(.38, 1., smoothstep(.2, 1., tip));
+            float shade = mix(.56, 1., smoothstep(.02, .58, light));
+            colour *= mix(lower * shade, 1., .72 * farField);
+        }
     }
     normalCode = vec4(127., 255., 254., LAYER(6) ? 67. : 65.);
     if (!LAYER(3)) {

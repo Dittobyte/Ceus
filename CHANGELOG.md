@@ -5,11 +5,25 @@
 - **Graphics remaster:** painted water and painted grass in place of the original. It is off by default. Turn it on with **Settings → Graphics → Graphics remaster**, in the game or in Dittobyte Launcher.
 - **Water:** new colours, light patterns on the bed, and foam that follows the shore. **Water vibrance** sets how strong the colours are.
 - **Grass:** new blades, matching ground and gusts of wind. Set the height from 50 to 500 %, how far away it is drawn, and the wind.
-- Water and grass can be switched separately, and every slider changes the picture while you play.
+- Water and grass can be switched separately. New values show as soon as you close the menu, without a restart.
 
-### Graphics remaster
+### Water
 
-Hiding grass keeps its height, so you can still see where you can hide. Foam and rings around characters may need a restart after you turn the water on. If something looks wrong, switch the effect back to **Original** and [report it](https://github.com/Dittobyte/Ceus/issues).
+![Original and painted water side by side](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-water.jpg)
+
+**[Watch the video: water before and after](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-water.mp4)**
+
+### Grass
+
+![Original and painted grass side by side](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-grass.jpg)
+
+**[Watch the video: grass before and after](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-grass.mp4)**
+
+### Settings
+
+![Water and grass settings in the game's Graphics tab](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-settings.jpg)
+
+The options are greyed out while **Graphics remaster** is off. Hiding grass keeps its height, so you can still see where you can hide. Foam and rings around characters may need a restart after you turn the water on. If something looks wrong, switch the effect back to **Original** and [report it](https://github.com/Dittobyte/Ceus/issues).
 
 ### For modders
 
@@ -34,6 +48,8 @@ The picture runs at 60 while the game world keeps its original speed. Camera, ch
 Known: small icons placed in the world, such as the **Investigate** prompt, still move at 30 while you turn the camera quickly.
 
 ### In-game settings
+
+![Ceus options in the game's own settings screen](https://github.com/Dittobyte/Ceus/releases/download/v0.30.0/Ceus-0.30.0-settings.jpg)
 
 Open the game's settings menu to change Ceus options while you play. Changes are saved by themselves. Resolution and aspect ratio apply when the menu closes. **F1** is now a small menu for key bindings, shortcuts and live information.
 
