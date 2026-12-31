@@ -5134,10 +5134,11 @@ static bool gmem_covers(uint64_t off, uint64_t size) {
 // Accesses outside the table use the heap as before. CEUS_VK_GMEM_FAST=0: no copy (empty table: everything goes
 // to the heap, the old behaviour).
 #define GFAST_SIZE (32ull << 20)
+#define GFX_RING (32ull << 20)  // (gfast_buf's second part, behind the dispatches' GFAST_SIZE: the draws' fills, gfx_pos)
 static VkBuffer gfast_buf;
 static VmaAllocation gfast_mem;
 static uint32_t gmap_tab[(GMAP_MAX + 1) * 4];  // this dispatch's table (stage_set copies it into binding 20)
-static uint64_t gfast_gen;  // (bumped by every compute gfast_prepare: it reuses gfast_buf from offset 0)
+static uint64_t gfast_gen;  // (bumped by every compute gfast_prepare: the dispatch may store to the ranges a draw's fill copied)
 static VkBufferCopy gfast_cp[GMAP_MAX];       // its copies heap -> gfast_buf
 static int gfast_n;
 // The copy back after a storing dispatch: only the bound buffers' own bytes, gfast_buf -> heap. The merged ranges
@@ -5187,13 +5188,13 @@ static bool gmerge_init(void) {
 
 static VkDescriptorBufferInfo gfast_info(void) {
     if (!gfast_buf) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = GFAST_SIZE,
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = GFAST_SIZE + GFX_RING,
                                  .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &gfast_buf, &gfast_mem, NULL));
     }
-    return (VkDescriptorBufferInfo){gfast_buf, 0, GFAST_SIZE};
+    return (VkDescriptorBufferInfo){gfast_buf, 0, GFAST_SIZE + GFX_RING};
 }
 
 // ---- transform feedback mirror. Pokémon Z-A skins its characters with transform feedback - ~140 sessions a frame,
@@ -5477,6 +5478,15 @@ static VkBufferCopy gfx_cp[GMAP_MAX];  // the map that fills gfast_buf: what a f
 static int gfx_cp_n;                   // (copies computed but not yet recorded by gfast_gfx_emit)
 static uint64_t gfx_want_sig, gfx_want_seq, gfx_want_gen;
 static int gfx_want_n;
+// Every fill gets bytes of its own, the next ones of a ring (GFX_RING). They all used to start at offset 0, with nothing
+// that made the copy wait for the draws before it: a draw still reading its glyph instances got those of the next text
+// draw, whose fill overwrote them ("Settings" over "Game Controls", names and dialogue flickering: #50, #67, since
+// v0.27.1; 100% on an RX 9060 XT, others when the GPU happens to overlap them). A barrier before each copy cures it too,
+// but makes every fill wait for the draws before it; so only the fill that starts the ring over waits, once per 32 MB
+// of fills. (tools/test_gfast_gfx.py)
+static uint64_t gfx_pos, gfx_at;       // (the ring's used bytes; where the last fill starts)
+static bool gfx_wrap;                  // (the fill to record starts the ring over)
+static unsigned gfx_stat_wrap;
 
 static void gfast_gfx_want_stat(int reason) {  // (debug, CEUS_LOG_GFAST: is the fill skipped, and if not, why)
     static int on = -1;
@@ -5485,8 +5495,8 @@ static void gfast_gfx_want_stat(int reason) {  // (debug, CEUS_LOG_GFAST: is the
     if (on < 0) on = ENV("CEUS_LOG_GFAST") != NULL;
     if (on && ((gfx_stat_copied + gfx_stat_skip) % 600) == 0)
         LOG("[gfast] gfx fill: %u copied, %u skipped; not skipped: ranges %u, submission %u, refill %u, count %u; "
-            "XFB invalidations %u\n", gfx_stat_copied, gfx_stat_skip, gfx_stat_reason[0], gfx_stat_reason[1],
-            gfx_stat_reason[2], gfx_stat_reason[3], gfx_stat_invalid);
+            "XFB invalidations %u, ring wraps %u\n", gfx_stat_copied, gfx_stat_skip, gfx_stat_reason[0], gfx_stat_reason[1],
+            gfx_stat_reason[2], gfx_stat_reason[3], gfx_stat_invalid, gfx_stat_wrap);
 }
 
 static bool gfast_gfx_want(uint32_t stages) {
@@ -5521,7 +5531,16 @@ static bool gfast_gfx_want(uint32_t stages) {
     uint64_t sig = 1469598103934665603ull;
     for (int i = 0; i < m; i++) { sig = (sig ^ r[i].lo) * 1099511628211ull; sig = (sig ^ r[i].hi) * 1099511628211ull; }
     uint64_t seq = vk_pending_seq();
-    uint64_t off = 0;
+    uint64_t need = 0;
+    for (int i = 0; i < m; i++) need += (r[i].hi - r[i].lo + 255) & ~255ull;
+    if (need > GFX_RING) return false;  // (too much: the heap as before)
+    bool have = sig == gfx_sig && seq == gfx_seq && gfx_gen == gfast_gen && m == gfx_n, wrap = false;
+    uint64_t at = gfx_at;  // (have: where that fill put them)
+    if (!have) {
+        wrap = gfx_pos + need > GFX_RING;
+        at = wrap ? 0 : gfx_pos;
+    }
+    uint64_t off = GFAST_SIZE + at;
     VkBufferCopy cp[GMAP_MAX];  // (built aside: a failure below must leave the map that is in gfast_buf untouched)
     // (the table is built on every call, not only when the ranges are new: stage_set copies it into the draw's
     // descriptor set, so skipping that left the table empty and every gmem read of the second draw in a submission went
@@ -5529,7 +5548,6 @@ static bool gfast_gfx_want(uint32_t stages) {
     // ranges into gfast_buf is skipped, below.)
     for (int i = 0; i < m; i++) {
         uint64_t len = r[i].hi - r[i].lo;
-        if (off + len > GFAST_SIZE) return false;
         cp[i] = (VkBufferCopy){r[i].lo, off, len};
         gmap_tab[i * 4 + 0] = (uint32_t)r[i].lo;
         gmap_tab[i * 4 + 1] = (uint32_t)len;
@@ -5538,13 +5556,15 @@ static bool gfast_gfx_want(uint32_t stages) {
     }
     gmap_tab[GMAP_MAX * 4] = (uint32_t)m;
     gfx_active = true;  // (this draw reads through the copy: it fills it, or finds these ranges already there)
-    if (sig == gfx_sig && seq == gfx_seq && gfx_gen == gfast_gen && m == gfx_n) {
+    if (have) {
         gfast_gfx_want_stat(-1);
         return false;  // (the same ranges are already in gfast_buf from an earlier draw of this submission: only the copy is skipped)
     }
     gfast_gfx_want_stat(sig != gfx_sig ? 0 : seq != gfx_seq ? 1 : gfx_gen != gfast_gen ? 2 : 3);
     memcpy(gfx_cp, cp, sizeof(VkBufferCopy) * (size_t)m);  // (committed only now: gfast_gfx_back reads the map back)
     gfx_cp_n = m;
+    gfx_at = at, gfx_pos = at + need, gfx_wrap = wrap;
+    gfx_stat_wrap += wrap;
     gfx_want_sig = sig, gfx_want_seq = seq, gfx_want_gen = gfast_gen, gfx_want_n = m;
     return true;
 }
@@ -5557,6 +5577,9 @@ static void gfast_gfx_emit(VkCommandBuffer cb) {
         static int n;
         if (n++ < 8) LOG("[vk] gfast: copy recorded inside a render pass (bug)\n");
     }
+    if (gfx_wrap)  // (over bytes earlier draws read, and their atomics wrote: after those draws)
+        gfx_dep(cb, GFX_SHADERS | VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT);
     gmem_copy(cb, gfast_buf, gfx_cp, gfx_cp_n, false);
     gfx_dep(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, GFX_SHADERS,
             VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);  // (write too: an atomic reads the copy)
