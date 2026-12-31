@@ -115,6 +115,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash  # the default in a container is sh, which has no pipefail
     steps:
       - name: Install build and test tools
         run: |
