@@ -161,7 +161,7 @@ static void create_instance(void) {
     bool strict = getenv("CEUS_VK_VALIDATION_STOP") != NULL;
     bool validate = strict || getenv("CEUS_VK_VALIDATION") != NULL;
     bool want_ab = !ENV("CEUS_VK_ADDR_REPORT") || atoi(ENV("CEUS_VK_ADDR_REPORT")) != 0;
-    {   // the window's HDR colour spaces (HDR10, scRGB) for F1 > Video > HDR (create_swapchain), where the loader has them;
+    {   // the window's HDR colour spaces (HDR10, scRGB) for Settings > HDR (create_swapchain), where the loader has them;
         // debug utils for the GPU address binding report (ab_*)
         uint32_t na = 0;
         vkEnumerateInstanceExtensionProperties(NULL, &na, NULL);
@@ -625,11 +625,11 @@ void vk_device_fault_report(void) {
         LOG("[vk]   vendor: %s (code %#llx data %#llx)\n", vend[i].description, (unsigned long long)vend[i].vendorFaultCode,
             (unsigned long long)vend[i].vendorFaultData);
     // the switches the AMD faults have been bisected with (#22, #39, #54): the next report names its own state
-    // (as they ran: F1 > Compatibility, the CEUS_* variables and the per-GPU defaults all applied)
+    // (as they ran: Settings > Graphics, the CEUS_* variables and the per-GPU defaults all applied)
     extern bool vk_overlap_state(void), vk_xfb_mirror_state(void), maxwell_flat_state(void);
     const char *rt = getenv("CEUS_RENDER_THREAD");
     LOG("[vk]   state: straight-line shaders %s, xfb mirror %s, render thread %s, dynamic vertex input %s, GPU overlap %s"
-        " (F1 > Rendering > Compatibility)\n", maxwell_flat_state() ? "on" : "off", vk_xfb_mirror_state() ? "on" : "off",
+        " (Settings > Graphics)\n", maxwell_flat_state() ? "on" : "off", vk_xfb_mirror_state() ? "on" : "off",
         rt ? rt : "on (default)", g_vk.vids ? "on" : "off", vk_overlap_state() ? "on" : "off");
 }
 
@@ -749,8 +749,8 @@ static void create_device(void) {
     // Shader reads past the buffer / image they were given: zeros instead of a GPU page fault (#22: an RX 9070 XT lost
     // the device on an invalid read in a battle, where NVIDIA reads on). Off on AMD by default since: on driver
     // 26.10.1 the same card loses the device with it, entering the world ("read invalid 0xbeefdeadc000", #39, #54 -
-    // isolated: alone of the features tried, it crashed when turned back on) and v0.1.9 in a battle. F1 >
-    // Compatibility; CEUS_VK_ROBUST2=0/1.
+    // isolated: alone of the features tried, it crashed when turned back on) and v0.1.9 in a battle. Settings >
+    // Graphics; CEUS_VK_ROBUST2=0/1.
     // The extension under either name: VK_KHR_robustness2 is its promotion (same feature structure and values), and a
     // driver may list only that one - with Mesa 26.3's RADV CEUS_VK_ROBUST2=1 still logged "no" (issue #37).
     // rb2_why: what the log line says when it stays off.
@@ -758,7 +758,7 @@ static void create_device(void) {
     const char *rb2_name = has_ext(ep, ne, "VK_KHR_robustness2") ? "VK_KHR_robustness2"
                          : has_ext(ep, ne, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) ? VK_EXT_ROBUSTNESS_2_EXTENSION_NAME : NULL;
     bool x_rb2 = rb2_want && rb2_name;
-    const char *rb2_why = !rb2_want ? "off (this GPU's default, F1 > Compatibility or CEUS_VK_ROBUST2=1: on)"
+    const char *rb2_why = !rb2_want ? "off (this GPU's default, Settings > Graphics or CEUS_VK_ROBUST2=1: on)"
                         : !rb2_name ? "not offered by this driver (no VK_KHR_robustness2 / VK_EXT_robustness2)"
                                     : "the driver lacks robustBufferAccess / robustBufferAccess2 / robustImageAccess2";
     // Whether the window really shows the frames presented (present_watch). CEUS_NO_PRESENT_WATCH=1: not checked
@@ -845,14 +845,14 @@ static void create_device(void) {
         // as the GPU overlap (exec.c overlap_on); CEUS_VK_DYN_VERTEX=1 turns it on
         bool amd = g_vk.props.vendorID == 0x1002;
         if (amd && !(e && *e)) off = true;
-        int cs = g_settings.gpu_compat[GPU_DYN_VERTEX];  // (F1 > Compatibility: Auto keeps the rules above)
+        int cs = g_settings.gpu_compat[GPU_DYN_VERTEX];  // (Settings > Graphics: Auto keeps the rules above)
         if (!(e && *e) && cs != GPU_AUTO) off = cs == GPU_OFF;
         g_vk.vids = vids_ext && have_vids.vertexInputDynamicState && !off;
         if (g_vk.vids) ext[n_ext++] = VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME;
         else LOG("[vk] vertex input: in each pipeline (%s)\n",
-                 !(e && *e) && cs == GPU_OFF ? "F1 > Compatibility" :
+                 !(e && *e) && cs == GPU_OFF ? "Settings > Graphics" :
                  intel_legacy && !(e && *e) ? "Intel's older Windows driver: drew nothing with it" :
-                 amd && !(e && *e) ? "off on AMD GPUs, #39; F1 > Compatibility or CEUS_VK_DYN_VERTEX=1: on" :
+                 amd && !(e && *e) ? "off on AMD GPUs, #39; Settings > Graphics or CEUS_VK_DYN_VERTEX=1: on" :
                  off ? "CEUS_VK_DYN_VERTEX=0" :
                  !vids_ext ? "no VK_EXT_vertex_input_dynamic_state" : "vertexInputDynamicState not supported");
     }
@@ -1166,7 +1166,7 @@ static void create_swapchain(void) {
     VkSurfaceFormatKHR sf = fmts[0];
     for (uint32_t i = 0; i < nf; i++)
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; break; }
-    // HDR (F1 > Video > HDR): the surface offers HDR10 (10-bit PQ, BT.2020) or scRGB (FP16 linear) only while Windows
+    // HDR (Settings > HDR): the surface offers HDR10 (10-bit PQ, BT.2020) or scRGB (FP16 linear) only while Windows
     // has the display in HDR mode. The window's images are then those; everything still draws into SDR images of the
     // window's size (sc_images / sc_views / sc_format, as before) and vk_frame_end turns them into HDR (vk_hdr_encode)
     VkSurfaceFormatKHR hf = {0};
@@ -1383,7 +1383,7 @@ void vk_hdr_mark_base(void) {
     cur_frame.based = true;
 }
 
-int vk_hdr_state(void) { return g_vk.hdr ? 2 : g_vk.hdr_capable ? 1 : 0; }  // (menu.mm: F1 > Video > HDR)
+int vk_hdr_state(void) { return g_vk.hdr ? 2 : g_vk.hdr_capable ? 1 : 0; }  // (Settings > Video > HDR)
 
 VkExtent2D vk_frame_extent(void) { return g_vk.sc_extent; }
 // The window image's command buffer for direct recording (the start screen's ImGui): the recorder has recorded
@@ -1980,7 +1980,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     TexBackend *b = vk_tex(t, true);
     b->presented = true;
     vk_end_pass();
-    // the HD texture switch (F1 > Textures, applied while playing): between frames, on the thread that uploads the
+    // the HD texture switch (Settings > Textures, applied while playing): between frames, on the thread that uploads the
     // textures (the render thread when it is on)
     extern void vk_hd_switch_frame(void);
     vk_hd_switch_frame();
@@ -2051,7 +2051,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
         renderer_set_scale((float)sx, (float)sy);
         extern void vk_sampler_settings(double lines);
-        vk_sampler_settings(os.lines);  // (the mip bias of a frame drawn smaller than shown; F1's texture filtering)
+        vk_sampler_settings(os.lines);  // (the mip bias of a frame drawn smaller than shown; the texture filtering setting)
         pp_mark(PP_SCALE);
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
@@ -2135,7 +2135,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             if (*next == ',') next++;
         }
     }
-    extern volatile int g_shot_request;  // F10 (runtime/hle/input.c): the game image -> screenshots/shot_<frame>.png
+    extern volatile int g_shot_request;  // F12 (runtime/hle/input.c): the game image -> screenshots/shot_<frame>.png
     if (g_shot_request) {
         g_shot_request = 0;
         char path[256];
@@ -2144,13 +2144,25 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         renderer_save_texture_tex(b, path);
         LOG("[shot] frame %llu -> %s\n", (unsigned long long)frame, path);
     }
+    extern bool input_live_shot(uint64_t frame);  // CEUS_INPUT_LIVE "N:SHOT" (runtime/hle/input.c)
+    if (input_live_shot(frame)) {
+        char path[256];
+        mkdir("build", 0755);
+        snprintf(path, sizeof path, "build/live_%llu.png", (unsigned long long)frame);
+        renderer_save_texture_tex(b, path);  // (logs "[vk] saved <path>")
+    }
     static long shot_from = -1;
     if (shot_from < 0) { const char *e = getenv("CEUS_SCREENSHOT_FROM"); shot_from = e ? atol(e) : 0; }
     if (shot_every && frame % shot_every == 0 && (long)frame >= shot_from) {
-        char path[256];
-        if (shot_from) mkdir("build/frames", 0755);
-        snprintf(path, sizeof path, shot_from ? "build/frames/frame_%05llu.png" : "build/frame_%05llu.png",
-                 (unsigned long long)frame);
+        char path[1024];
+        // CEUS_SCREENSHOT_DIR=<existing folder>: the series goes there (two test runs that share a data folder)
+        const char *dir = getenv("CEUS_SCREENSHOT_DIR");
+        if (dir && *dir) snprintf(path, sizeof path, "%s/frame_%05llu.png", dir, (unsigned long long)frame);
+        else {
+            if (shot_from) mkdir("build/frames", 0755);
+            snprintf(path, sizeof path, shot_from ? "build/frames/frame_%05llu.png" : "build/frame_%05llu.png",
+                     (unsigned long long)frame);
+        }
         renderer_save_texture_tex(b, path);
         // a series (SCREENSHOT_FROM) runs on until CEUS_WINDOW_SHOT exits
         if (getenv("CEUS_EXIT_AFTER_SHOT") && !shot_from) exit_after_shot();
@@ -2251,6 +2263,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
                 (unsigned long long)(proc >> 20), (unsigned long long)(guest >> 20), (unsigned long long)((proc - guest) >> 20), what);
         else LOG("[mem] t=%.0f process %llu MB (%s)\n", now, (unsigned long long)(proc >> 20), what);
     }
+    extern void vk_settings_frame(void);
+    vk_settings_frame();  // (settings changed meanwhile: from the next frame)
 }
 
 static _Atomic long debug_frames_at, debug_frames_n;  // (present_hooks: the frames to dump; debug_frame_after_present)
@@ -2370,6 +2384,7 @@ void backend_quit(void) {
 // exit() from any thread: backend_quit (when the window close didn't already), then end the process without the DLL
 // teardown (driver / validation-layer threads can stall it for minutes while the game's threads still run).
 static void quick_exit_handler(void) {
+    settings_finish();  // (first: nothing after this may end the process with a change unsaved)
     backend_quit();
     if (validating) validation_exit();
     fflush(stdout);
@@ -2393,7 +2408,7 @@ void ui_window_init(void) {
     {   // scripted test runs (user input ignored: runtime/hle/input.c input_user_blocked) open without taking the
         // keyboard focus from whatever the player is doing
         const char *v = ENV("CEUS_NO_USER_INPUT");
-        bool scripted = v ? atoi(v) != 0 : (ENV("CEUS_INPUT") || ENV("CEUS_DOORJUMP_TEST") || ENV("CEUS_PLACE") ||
+        bool scripted = v ? atoi(v) != 0 : (ENV("CEUS_INPUT") || ENV("CEUS_INPUT_LIVE") || ENV("CEUS_DOORJUMP_TEST") || ENV("CEUS_PLACE") ||
                                             ENV("CEUS_HOST_INPUT") || ENV("CEUS_BIND_TEST"));
         if (scripted) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
     }

@@ -160,7 +160,7 @@ typedef struct {
     uint32_t sc_count;
     VkImage sc_images[8];
     VkImageView sc_views[8];
-    // HDR output (F1 > Video > HDR; device.c create_swapchain): the window's own images; sc_images / sc_views are then
+    // HDR output (Settings > HDR; device.c create_swapchain): the window's own images; sc_images / sc_views are then
     // SDR images everything draws into, turned into HDR at vk_frame_end (exec.c vk_hdr_encode)
     bool hdr, hdr_capable;  // (on; the display offers it now)
     VkFormat hdr_format;

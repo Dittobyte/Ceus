@@ -58,5 +58,5 @@ O Arceus difere do Z-A em alguns pontos que o runtime tratava como fixos:
 
 ## Relatar um problema
 
-Abra uma issue com o `logs/Ceus.log` (ou o log impresso no terminal), o que você estava fazendo e uma captura (F10).
+Abra uma issue com o `logs/Ceus.log` (ou o log impresso no terminal), o que você estava fazendo e uma captura (F12).
 Num travamento, o log tem um despejo `[hang]`; num crash, um relatório `[crash]`.

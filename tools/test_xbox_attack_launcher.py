@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix='xbox-launcher-') as td:
 assert 'make_prompts(true);' in source[source.index('extern "C" int launcher_prepare'):]
 assert 'xbox_layout_before_play();' in source[source.index('extern "C" void launcher_prompts_kick'):stop]
 assert 'launcher_prompts_kick(root);' in (ROOT/'runtime/main.c').read_text(encoding='utf-8')
-ui=(ROOT/'runtime/ui/controls_ui.mm').read_text(encoding='utf-8')
+ui=(ROOT/'runtime/ceus_settings_rows.c').read_text(encoding='utf-8')
 assert 'TR("Xbox attack layout", "Layout de golpes Xbox")' in ui
 spec=(ROOT/'tools/ceusprompts.spec').read_text(encoding='utf-8')
 dist=(ROOT/'tools/ceus/dist.sh').read_text(encoding='utf-8')

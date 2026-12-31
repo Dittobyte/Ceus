@@ -285,13 +285,14 @@ static bool test_event(const SDL_Event *e) {
 }
 
 // Scripted test runs ignore the user's own input (a key or stick touched while a test drives Link spoils it):
-// CEUS_NO_USER_INPUT=1, on by default whenever CEUS_INPUT / CEUS_DOORJUMP_TEST / CEUS_PLACE is set
+// CEUS_NO_USER_INPUT=1, on by default whenever CEUS_INPUT / CEUS_INPUT_LIVE / CEUS_DOORJUMP_TEST / CEUS_PLACE is set
 // (or CEUS_HOST_INPUT / CEUS_BIND_TEST; CEUS_NO_USER_INPUT=0 lets it through again).
+static bool scripted_input(void) { return getenv("CEUS_INPUT") || getenv("CEUS_INPUT_LIVE"); }
 static bool input_user_blocked_any(void) {
     static int on = -1;
     if (on < 0) {
         const char *v = getenv("CEUS_NO_USER_INPUT");
-        on = v ? atoi(v) != 0 : (getenv("CEUS_INPUT") || getenv("CEUS_DOORJUMP_TEST") || getenv("CEUS_PLACE") ||
+        on = v ? atoi(v) != 0 : (scripted_input() || getenv("CEUS_DOORJUMP_TEST") || getenv("CEUS_PLACE") ||
                                  getenv("CEUS_HOST_INPUT") || getenv("CEUS_BIND_TEST"));
         if (on) LOG("[input] scripted run: keyboard, mouse and controllers ignored\n");
     }
@@ -767,6 +768,94 @@ static void host_test_frame(uint64_t frame) {
     }
 }
 
+typedef struct { uint64_t start, len, b; int32_t v[4]; uint8_t set, shot; } Ev;  // (v: lx ly rx ry, set: which of them)
+
+// The entries of a script (cuts buf up) into *ev, grown as needed; returns how many.
+static int parse_script(char *buf, Ev **ev, int *cap) {
+    int n = 0;
+    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+        unsigned long start = 0, len = 10;
+        char name[32] = "";
+        int x = 0, y = 0;
+        Ev e = {0};
+        if (sscanf(tok, "%lu:ls:%d/%d:%lu", &start, &x, &y, &len) >= 3) e.set = 3, e.v[0] = x, e.v[1] = y;
+        else if (sscanf(tok, "%lu:rs:%d/%d:%lu", &start, &x, &y, &len) >= 3) e.set = 12, e.v[2] = x, e.v[3] = y;
+        else if (sscanf(tok, "%lu:%31[A-Z_0-9]:%lu", &start, name, &len) < 2) continue;
+        else if (!strcmp(name, "SHOT")) e.shot = 1;  // (CEUS_INPUT_LIVE only)
+        else if (!strcmp(name, "STICK_UP")) e.set = 2, e.v[1] = 32767;
+        else if (!strcmp(name, "STICK_DOWN")) e.set = 2, e.v[1] = -32767;
+        else if (!strcmp(name, "STICK_LEFT")) e.set = 1, e.v[0] = -32767;
+        else if (!strcmp(name, "STICK_RIGHT")) e.set = 1, e.v[0] = 32767;
+        else if (!strcmp(name, "RSTICK_UP")) e.set = 8, e.v[3] = 32767;
+        else if (!strcmp(name, "RSTICK_DOWN")) e.set = 8, e.v[3] = -32767;
+        else if (!strcmp(name, "RSTICK_LEFT")) e.set = 4, e.v[2] = -32767;
+        else if (!strcmp(name, "RSTICK_RIGHT")) e.set = 4, e.v[2] = 32767;
+        else if (!strncmp(name, "STICK_", 6) && name[6] >= '0' && name[6] <= '9') {
+            double r = atoi(name + 6) * 3.14159265358979 / 180;
+            e.set = 3, e.v[0] = (int32_t)lround(cos(r) * 32767), e.v[1] = (int32_t)lround(sin(r) * 32767);
+        } else
+            for (int i = 0; i < 16; i++) if (!strcmp(name, input_names[i])) e.b |= 1ull << i;
+        e.start = start, e.len = len;
+        if (n == *cap) *ev = realloc(*ev, (*cap = *cap ? *cap * 2 : 64) * sizeof **ev);
+        (*ev)[n++] = e;
+    }
+    return n;
+}
+
+// What the entries hold at this frame, added to *b and v.
+static void script_held(const Ev *ev, int n, uint64_t frame, uint64_t *b, int32_t v[4]) {
+    for (int i = 0; i < n; i++) {
+        const Ev *e = &ev[i];
+        if (frame < e->start || frame >= e->start + e->len) continue;
+        *b |= e->b;
+        for (int a = 0; a < 4; a++) if (e->set >> a & 1) v[a] = e->v[a];
+    }
+}
+
+// CEUS_INPUT_LIVE=<file>: a tester steers the running game. When the file appears it is read and deleted; its entries
+// are CEUS_INPUT's with start frames counted from now, and replace what is still queued. "N:SHOT": the game image N
+// frames from now -> build/live_<frame>.png. (Write it under another name, then rename.)
+#define LIVE_SHOTS 64
+static _Atomic uint64_t live_shots[LIVE_SHOTS];  // frames to picture (0: free); set here, taken by the render thread
+static _Atomic int live_shots_queued;
+
+bool input_live_shot(uint64_t frame) {  // (renderer: is a picture of this frame wanted?)
+    if (!atomic_load(&live_shots_queued)) return false;
+    bool due = false;
+    for (int i = 0; i < LIVE_SHOTS; i++) {
+        uint64_t at = atomic_load(&live_shots[i]);
+        if (at && at <= frame && atomic_compare_exchange_strong(&live_shots[i], &at, 0))
+            atomic_fetch_sub(&live_shots_queued, 1), due = true;
+    }
+    return due;
+}
+
+static void live_take(const char *path, uint64_t frame, Ev **ev, int *cap, int *n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char *buf = NULL;
+    long size = 0;
+    if (!fseek(f, 0, SEEK_END) && (size = ftell(f)) >= 0 && !fseek(f, 0, SEEK_SET) && (buf = malloc(size + 1)))
+        buf[fread(buf, 1, size, f)] = 0;
+    fclose(f);
+    if (!buf || remove(path)) { free(buf); return; }  // (still there: tried again later, never taken twice)
+    *n = parse_script(buf, ev, cap);
+    free(buf);
+    for (int i = 0; i < LIVE_SHOTS; i++) {  // (the earlier file's pictures not yet due go too)
+        uint64_t at = atomic_load(&live_shots[i]);
+        if (at > frame && atomic_compare_exchange_strong(&live_shots[i], &at, 0)) atomic_fetch_sub(&live_shots_queued, 1);
+    }
+    for (int i = 0, slot = 0; i < *n; i++) {
+        (*ev)[i].start += frame;
+        if (!(*ev)[i].shot) continue;
+        while (slot < LIVE_SHOTS && atomic_load(&live_shots[slot])) slot++;
+        if (slot == LIVE_SHOTS) continue;
+        atomic_fetch_add(&live_shots_queued, 1);
+        atomic_store(&live_shots[slot], (*ev)[i].start);
+    }
+    LOG("[input] live: %d entries at frame %llu\n", *n, (unsigned long long)frame);
+}
+
 static uint64_t g_pad_obj;
 volatile int g_inject_plus;  // frames to hold Plus for the game (movie.c: A/B skip the opening on rando seeds)
 RT_ON_RESET(input_reboot_reset) { g_pad_obj = 0; g_inject_plus = 0; }  // (reboot: the controller object was guest memory)
@@ -788,13 +877,15 @@ void input_frame(uint64_t frame) {
     extern void watch_arm(void);
     watch_arm();
     host_test_frame(frame);
-    const char *spec = getenv("CEUS_INPUT");
-    if (!spec) return;
+    static const char *spec, *live;
+    static int init;
+    if (!init) { init = 1; spec = getenv("CEUS_INPUT"); live = getenv("CEUS_INPUT_LIVE"); }
+    if (!spec && !live) return;
     // (parsed once: a recording (CEUS_RECORD_INPUT) is thousands of entries; a later entry's axis wins)
-    typedef struct { uint64_t start, len, b; int32_t v[4]; uint8_t set; } Ev;  // (v: lx ly rx ry, set: which of them)
-    static Ev *ev;
-    static int nev = -1;
-    if (nev < 0) {
+    static Ev *ev, *live_ev;
+    static int nev = -1, cap, nlive, live_cap;
+    if (live && frame % 4 == 0) live_take(live, frame, &live_ev, &live_cap, &nlive);
+    if (nev < 0 && spec) {
         char *buf = NULL;
         if (spec[0] == '@') {  // @<file>: the entries in a file (a recording: past the 32 KB a variable can hold)
             FILE *sf = fopen(spec + 1, "rb");
@@ -805,43 +896,13 @@ void input_frame(uint64_t frame) {
             LOG("[input] script %s: %s\n", spec + 1, buf ? "read" : "not found");
         }
         if (!buf) buf = strdup(spec[0] == '@' ? "" : spec);
-        int cap = 0;
-        nev = 0;
-        for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
-            unsigned long start = 0, len = 10;
-            char name[32] = "";
-            int x = 0, y = 0;
-            Ev e = {0};
-            if (sscanf(tok, "%lu:ls:%d/%d:%lu", &start, &x, &y, &len) >= 3) e.set = 3, e.v[0] = x, e.v[1] = y;
-            else if (sscanf(tok, "%lu:rs:%d/%d:%lu", &start, &x, &y, &len) >= 3) e.set = 12, e.v[2] = x, e.v[3] = y;
-            else if (sscanf(tok, "%lu:%31[A-Z_0-9]:%lu", &start, name, &len) < 2) continue;
-            else if (!strcmp(name, "STICK_UP")) e.set = 2, e.v[1] = 32767;
-            else if (!strcmp(name, "STICK_DOWN")) e.set = 2, e.v[1] = -32767;
-            else if (!strcmp(name, "STICK_LEFT")) e.set = 1, e.v[0] = -32767;
-            else if (!strcmp(name, "STICK_RIGHT")) e.set = 1, e.v[0] = 32767;
-            else if (!strcmp(name, "RSTICK_UP")) e.set = 8, e.v[3] = 32767;
-            else if (!strcmp(name, "RSTICK_DOWN")) e.set = 8, e.v[3] = -32767;
-            else if (!strcmp(name, "RSTICK_LEFT")) e.set = 4, e.v[2] = -32767;
-            else if (!strcmp(name, "RSTICK_RIGHT")) e.set = 4, e.v[2] = 32767;
-            else if (!strncmp(name, "STICK_", 6) && name[6] >= '0' && name[6] <= '9') {
-                double r = atoi(name + 6) * 3.14159265358979 / 180;
-                e.set = 3, e.v[0] = (int32_t)lround(cos(r) * 32767), e.v[1] = (int32_t)lround(sin(r) * 32767);
-            } else
-                for (int i = 0; i < 16; i++) if (!strcmp(name, input_names[i])) e.b |= 1ull << i;
-            e.start = start, e.len = len;
-            if (nev == cap) ev = realloc(ev, (cap = cap ? cap * 2 : 64) * sizeof *ev);
-            ev[nev++] = e;
-        }
+        nev = parse_script(buf, &ev, &cap);
         free(buf);
     }
     uint64_t b = 0;
     int32_t v[4] = {0};
-    for (int i = 0; i < nev; i++) {
-        const Ev *e = &ev[i];
-        if (frame < e->start || frame >= e->start + e->len) continue;
-        b |= e->b;
-        for (int a = 0; a < 4; a++) if (e->set >> a & 1) v[a] = e->v[a];
-    }
+    script_held(ev, nev, frame, &b, v);
+    script_held(live_ev, nlive, frame, &b, v);
     int32_t lx = v[0], ly = v[1], rx = v[2], ry = v[3];
     {  // test hooks steering the stick (runtime/hle/doorjump.c CEUS_DOORJUMP_TEST)
         extern int32_t g_test_lx, g_test_ly;
@@ -912,7 +973,7 @@ static void fill_state(Cpu *c) {
         uint64_t t = atomic_exchange(&tap_buttons, 0), f = renderer_present_count();
         if (t) {
             tap |= t, tap_frame = f;
-            if (getenv("CEUS_INPUT")) LOG("[input] short press %#llx\n", (unsigned long long)t);
+            if (scripted_input()) LOG("[input] short press %#llx\n", (unsigned long long)t);
         } else if (f > tap_frame) tap = 0;
     }
     uint64_t b = menu ? script_buttons : held | tap | script_buttons;
@@ -978,10 +1039,10 @@ static void fill_state(Cpu *c) {
     }
     *(uint64_t *)(s + 8) = b;
     static uint64_t last_b;
-    if (b != last_b && getenv("CEUS_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
+    if (b != last_b && scripted_input()) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
     last_b = b;
     static int32_t last_rx, last_ry;
-    if ((rx != last_rx || ry != last_ry) && getenv("CEUS_INPUT")) LOG("[input] id %#x right stick %d %d\n", id, rx, ry);
+    if ((rx != last_rx || ry != last_ry) && scripted_input()) LOG("[input] id %#x right stick %d %d\n", id, rx, ry);
     last_rx = rx, last_ry = ry;
     *(int32_t *)(s + 16) = lx;
     *(int32_t *)(s + 20) = ly;

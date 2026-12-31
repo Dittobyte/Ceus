@@ -1,4 +1,5 @@
-// In-game overlay menu (Dear ImGui). Open with F1 / Esc, or Minus+Plus (Back+Start) on a controller.
+// The small in-game menu (Dear ImGui): rebinding, shortcuts and information. Settings are in the game's own settings
+// screen (runtime/settings_api.h). Open with F1 / Esc, or Minus+Plus (Back+Start) on a controller.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

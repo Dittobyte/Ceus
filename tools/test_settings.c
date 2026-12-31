@@ -1,13 +1,28 @@
 // Exercise the actual parser/resolver/save path with isolated configuration files.
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include "settings.h"
 
 bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
+int SDL_GetNumLogicalCPUCores(void) { return 8; }
+int SDL_GetSystemRAM(void) { return 16384; }
+
+static void *save_often(void *arg) {
+    for (int i = 0; i < 20; i++) settings_save();
+    return arg;
+}
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "save-threads")) {  // saves from several threads: the file is always whole
+        settings_load();
+        pthread_t t[4];
+        for (int i = 0; i < 4; i++) assert(!pthread_create(&t[i], NULL, save_often, NULL));
+        for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "upscaler-auto")) {  // "upscaler = auto" / no upscaler line: the GPU's default
         settings_load();
         assert(g_settings.upscaler_auto);

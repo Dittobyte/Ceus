@@ -1,4 +1,5 @@
-// User settings (ceus.ini next to the executable's working directory), edited from the in-game menu.
+// User settings (ceus.ini next to the executable's working directory), edited in the game's settings screen
+// (runtime/ceus_settings_rows.c), the F1 menu (bindings) and Dittobyte Launcher.
 #pragma once
 #include "cosmetic_colour.h"
 #include <stdbool.h>
@@ -20,14 +21,14 @@ enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTA
 enum { MOUSE_CAM_OFF = 0, MOUSE_CAM_HOLD = 1 /* right button held */, MOUSE_CAM_CAPTURED = 2 /* cursor held by the window */ };
 // Which face button confirms in our own menus (runtime/ui/pad_nav.mm); the game's input is never affected
 enum { MENU_CONFIRM_GAME = 0, MENU_CONFIRM_CONTROLLER = 1 };
-// F1 > Rendering > Compatibility (Vulkan): GPU features some drivers fail with, each Auto / On / Off from the next start;
+// Settings > Graphics (Vulkan): GPU features some drivers fail with, each Auto / On / Off from the next start;
 // the CEUS_* variable named in each still wins
 enum { GPU_DYN_VERTEX = 0 /* CEUS_VK_DYN_VERTEX */, GPU_OVERLAP /* CEUS_GPU_OVERLAP */,
        GPU_STRAIGHT /* CEUS_SHADER_FLAT */, GPU_XFB_MIRROR /* CEUS_VK_XFB_MIRROR */,
        GPU_ROBUST2 /* CEUS_VK_ROBUST2 */, GPU_TEX_PREFETCH /* CEUS_TEX_PREFETCH */,
        GPU_SHADER_PREP /* CEUS_SHADER_PREP */, GPU_PAGES_OUTSIDE /* CEUS_VK_PAGES_OUTSIDE */, GPU_COMPAT_N };
 // the GPU's PCI vendor (Vulkan: device.c, before any feature is decided; 0: not known) and a feature's state: its
-// CEUS_* variable, else F1 > Compatibility, else on (robust access 2: off on AMD GPUs, #39)
+// CEUS_* variable, else Settings > Graphics, else on (robust access 2: off on AMD GPUs, #39)
 extern unsigned g_gpu_vendor;
 bool gpu_feature_on(int feature, const char *env);
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
@@ -145,7 +146,20 @@ typedef struct {
 
 enum { DRAW_DISTANCE_STANDARD = 0, DRAW_DISTANCE_HIGH = 1, DRAW_DISTANCE_ULTRA = 2, N_DRAW_DISTANCES = 3 };
 extern const char *const g_draw_distances[N_DRAW_DISTANCES];
-void ceus_draw_distance_apply_live(void);
+void ceus_draw_distance_apply_live(bool (*stop)(void));  // scans the game's memory: only from the worker below
+
+// What is left to do after a change made from the game's settings screen (runtime/settings_api.c): a worker thread does
+// it when the changes pause for half a second, so a held slider writes once and the game's thread never waits.
+enum {
+    SETTINGS_LATER_INI = 1,      // settings_save
+    SETTINGS_LATER_MODS = 2,     // mod-settings.ini
+    SETTINGS_LATER_CHEATS = 4,   // cheats/enabled.txt
+    SETTINGS_LATER_PROMPTS = 8,  // the button icons
+    SETTINGS_LATER_DRAW = 16,    // the draw distance in the running game
+};
+void settings_later(unsigned what);
+void settings_finish(void);          // writes what is pending before it returns (exit)
+void settings_game_runs(bool on);    // false, before the game's memory goes: ends a scan, then settings_finish
 enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 6 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
@@ -161,6 +175,18 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_save(void);
+// What a new player starts with, which "Restore Defaults" gives: the built-in values, and over them those of the
+// settings file the release brings (path, or NULL). false: there is no such file, so only the built-in ones
+bool settings_defaults(const char *path, Settings *out);
+
+// The settings that make the renderer build its targets anew when they change. The game keeps a still picture of the
+// world behind its pause menu in one of them, made once: anew is black, until the menu closes. So the game's settings
+// screen chooses them here: shown and saved at once, in g_settings when the picture isn't needed any more.
+typedef struct { int aspect, res_mode; bool res_auto; } SettingsPicture;
+SettingsPicture settings_picture(void);        // as chosen
+void settings_picture_choose(SettingsPicture p);
+void settings_picture_still(double seconds);   // the picture is needed for that long from now on
+bool settings_picture_apply(bool now);         // what waits into g_settings if its time has come, or now. true: it still waits
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match

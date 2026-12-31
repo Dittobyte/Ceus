@@ -1,8 +1,8 @@
-// The Settings menu's Controls tab (menu.mm), in option rows
-// (runtime/ui/option_rows.h), and its Configure inputs page for the bindings (runtime/input_bind.h): DEVICE and the
-// categories on the left, the chosen category's bindings on the right. A on a category moves the cursor to its
-// bindings; A on a binding waits for the new button / key (Esc or 5 s without a press cancels; a button already in
-// use swaps over); B goes back a step (bindings -> categories -> the tab). Drawn in whichever ImGui context is current.
+// The F1 menu's Controls tab (menu.mm), in option rows (runtime/ui/option_rows.h), and its Configure inputs page for the
+// bindings (runtime/input_bind.h): DEVICE and the categories on the left, the chosen category's bindings on the right.
+// A on a category moves the cursor to its bindings; A on a binding waits for the new button / key (Esc or 5 s without a
+// press cancels; a button already in use swaps over); B goes back a step (bindings -> categories -> the tab). Drawn in
+// whichever ImGui context is current. Pokémon Legends: Arceus only has Configure inputs here.
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -346,18 +346,20 @@ extern "C" void controls_tab_draw(float scale) {
         g_sub = true, g_focus = FOCUS_DEVICE, g_in_right = false;
     }
     take_focus(FOCUS_CONFIGURE);
+    if (!menu_la_rows()) {  // the rest is in the game's own settings screen (runtime/ceus_settings_rows.c)
+        opt_end();
+        return;
+    }
     if (opt_toggle(TR("Allow background inputs", "Comandos em segundo plano"), &g_settings.bg_input, false,
                    TR("Controllers keep working while another window is in front. macOS may ask for Input Monitoring "
                       "permission.", "Os controles continuam funcionando com outra janela na frente. O macOS pode pedir a "
                       "permissão de Monitoramento de Entrada.")))
         input_apply_background();
 
-    if (menu_la_rows()) {  // (Link's Awakening's movement hooks: runtime/hle/qol.c, nothing for Pokémon Z-A)
-        opt_section("Movement");
-        opt_toggle("D-pad moves Link", &g_settings.dpad_move, false, "The d-pad moves Link like the control stick.");
-        opt_toggle("360-degree movement", &g_settings.move_360, false,
-                   "Link walks in the exact direction of the stick instead of snapping to 8 directions.");
-    }
+    opt_section("Movement");  // (Link's Awakening's movement hooks: runtime/hle/qol.c)
+    opt_toggle("D-pad moves Link", &g_settings.dpad_move, false, "The d-pad moves Link like the control stick.");
+    opt_toggle("360-degree movement", &g_settings.move_360, false,
+               "Link walks in the exact direction of the stick instead of snapping to 8 directions.");
 
     opt_section(TR("Controller", "Controle"));
     opt_toggle(TR("Rumble", "Vibração"), &g_settings.rumble, true, TR("Controller vibration.", "A vibração do controle."));
@@ -371,8 +373,8 @@ extern "C" void controls_tab_draw(float scale) {
             g_settings.rumble_strength = (i + 1) * 25;
         opt_indent(-1);
     }
-    if (menu_la_rows())  // (the light bar shows Link's health: runtime/led.h)
-        opt_toggle("Controller light", &g_settings.controller_light, true, "The light bar shows Link's health.");
+    // (the light bar: runtime/led.h)
+    opt_toggle("Controller light", &g_settings.controller_light, true, "The light bar shows Link's health.");
     {
         char autol[64];  // (what Auto stands for now: bind_prompts_auto, the same rule as runtime/hle/pl.c)
         const char *names[] = {autol, "Nintendo (Switch)", "Xbox", "PlayStation (DualSense / PS)", TR("Keyboard", "Teclado"), "Steam Deck"};

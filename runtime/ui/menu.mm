@@ -1,7 +1,11 @@
-// In-game overlay menu built with Dear ImGui (Metal renderer on macOS, Vulkan elsewhere; input fed from SDL events).
+// The F1 menu and the other overlays, built with Dear ImGui (Metal renderer on macOS, Vulkan elsewhere; input fed from
+// SDL events).
 //
 // Threads: SDL events arrive on the main thread and are queued; the menu is laid out and drawn on the
 // render thread inside backend_present, after the game image, into the same drawable.
+//
+// In Pokémon Legends: Arceus the menu only has what can't be a row in the game's own settings screen: rebinding,
+// shortcuts and live information. Settings go there (runtime/ceus_settings_rows.c), never in both places.
 #ifdef __APPLE__
 #import <Metal/Metal.h>
 #endif
@@ -37,14 +41,12 @@ extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: r
 #include "menu.h"
 void input_reset(void);
 const char *rt_version(void);
-bool discord_presence_available(void);
 void save_editor_draw(float scale);  // save_editor.mm
 extern "C" int game_in_play(void);  // hle/warp.c
 void save_editor_on_open(void);
 void rando_tab_draw(float scale);
 bool warp_tab_draw(float scale);  // warp_tab.mm: true when a warp started
 extern "C" void cheats_draw(float scale);  // cheats.mm
-void ceus_cheats_draw(float scale);         // ceus_cheats_ui.mm (Pokémon Legends: Arceus)
 extern "C" int settings_on_steam_deck(void);  // settings.c
 extern "C" void difficulty_draw(float scale);  // difficulty.mm
 void controls_tab_draw(float scale);  // controls_ui.mm
@@ -279,6 +281,9 @@ bool menu_handle_event(const SDL_Event *e) {
     }
 }
 
+// g_settings.fullscreen changed (runtime/ceus_settings_rows.c, any thread): the window follows on the main thread
+extern "C" void menu_apply_fullscreen(void) { g_want_fullscreen_apply.store(true); }
+
 extern "C" uint32_t g_window_resize_request;  // (test scripts: runtime/hle/input.c "resize")
 void menu_apply_window_requests(void *win) {
     SDL_Window *w = (SDL_Window *)win;
@@ -430,7 +435,6 @@ static void drain_events(ImGuiIO &io) {
 static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: Ceus's own set)
 extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/controls_ui.mm)
 extern "C" void renderer_get_scale(float *sx, float *sy);
-extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 
 static void tab_display() {
@@ -577,269 +581,6 @@ static void tab_display() {
     opt_end();
 }
 
-static void tab_video_advanced() {
-    float scale = ImGui::GetFontSize() / 34;
-    bool la = g_game_is_la && menu_la_tabs;
-    opt_begin("##video_adv", scale);
-    opt_section(TR("Upscaling & Anti-Aliasing", "Upscaling e Anti-Aliasing"));
-    {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 / Intel XeSS on Windows)
-#ifdef __APPLE__
-        const char *ups[] = {TR("Bilinear", "Bilinear"), "MetalFX"};
-        const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
-                            "upscaler, sharper. Bilinear: plain and soft.",
-                            "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. MetalFX: o "
-                            "upscaler da Apple, mais nítido. Bilinear: simples e suave.");
-        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
-        char udm[700];
-        if (g_settings.res_mode == RES_MATCH) {
-            snprintf(udm, sizeof udm, "%s\n\n%s", ud,
-                     TR("Not used at Match display: the game already renders at your display's resolution.",
-                        "Não é usado em Igual à tela: o jogo já renderiza na resolução da sua tela."));
-            ud = udm;
-            opt_disable_next();
-        }
-        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
-            g_settings.upscaler = ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
-#else
-        const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1", "Intel XeSS"};
-        const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. Intel XeSS: "
-                            "AI-accelerated upscaling (XMX on Intel Arc, DP4a on other GPUs). AMD FSR 1: edge-aware "
-                            "upscaling and sharpening. Bilinear: plain and soft.",
-                            "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. Intel XeSS: "
-                            "ampliação acelerada por IA (XMX nas placas Intel Arc, DP4a nas demais). AMD FSR 1: "
-                            "ampliação que respeita as bordas, com nitidez. Bilinear: simples e suave.");
-        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : g_settings.upscaler == UPSCALE_XESS ? 2 : 1;
-        char udm[700];
-        if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
-            snprintf(udm, sizeof udm, "%s\n\n%s", ud,
-                     TR("Not used at Match display: the game already renders at your display's resolution.",
-                        "Não é usado em Igual à tela: o jogo já renderiza na resolução da sua tela."));
-            ud = udm;
-            opt_disable_next();
-        }
-        if (opt_choice("Upscaler", &ui, ups, 3, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud)) {
-            g_settings.upscaler = ui == 0 ? UPSCALE_BILINEAR : ui == 2 ? UPSCALE_XESS : UPSCALE_FSR1;
-            g_settings.upscaler_auto = false;
-        }
-        if (g_settings.upscaler == UPSCALE_XESS) {
-            const char *xq[] = {TR("Ultra Performance", "Ultra Desempenho"), TR("Performance", "Desempenho"),
-                                TR("Balanced", "Equilibrado"), TR("Quality", "Qualidade"),
-                                TR("Ultra Quality", "Ultra Qualidade"), TR("Native AA", "AA Nativo")};
-            int qi = g_settings.xess_quality >= 0 && g_settings.xess_quality <= 5 ? g_settings.xess_quality : 3;
-            if (opt_choice(TR("XeSS quality", "Qualidade do XeSS"), &qi, xq, 6, 3,
-                           TR("Intel XeSS 3.0.2 quality preset (XMX hardware accelerated on Intel Arc GPUs).",
-                              "Perfil de qualidade do Intel XeSS 3.0.2 (acelerado via hardware XMX nas placas Intel Arc).")))
-                g_settings.xess_quality = qi;
-        }
-#endif
-    }
-    const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
-    opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
-               TR("Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
-                  "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.",
-                  "Suaviza as bordas serrilhadas da imagem antes de ela ser ampliada para a janela. SMAA: acha as bordas "
-                  "e mistura só ao longo delas, então as texturas continuam nítidas. Ajuda mais numa resolução interna menor."));
-    {   // shadow map size (vulkan/textures.c tex_shadow_scale: taken at start) and filter width (vulkan/exec.c texture_info)
-        const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
-        int si = g_settings.shadow_res - 1;
-        if (opt_choice(TR("Shadow resolution", "Resolução das sombras"), &si, sz, 4, 0,
-                       TR("The size of the map the sun's shadows are drawn from (the game's: 1024 x 1024). Higher: smoother "
-                          "shadow edges, without the stair steps, at a little GPU time and more GPU memory (4x: about 240 MB, "
-                          "2x: 60 MB). From the next start.",
-                          "O tamanho do mapa de onde saem as sombras do sol (o do jogo: 1024 x 1024). Maior: bordas das "
-                          "sombras mais lisas, sem os degraus, por um pouco de tempo da GPU e mais memória da GPU (4x: uns "
-                          "240 MB, 2x: 60 MB). A partir do próximo início.")))
-            g_settings.shadow_res = si + 1;
-        int sh = g_settings.shadow_sharp - 1;
-        const char *shd = TR("How soft the edges of the sun's shadows are: the game's own blur, or 2-4 times narrower - "
-                             "sharper shadows. At most the shadow resolution (its blur is measured in the map's texels). "
-                             "Changes at once.",
-                             "O quanto as bordas das sombras do sol são suaves: o desfoque do próprio jogo, ou 2-4 vezes "
-                             "mais estreito - sombras mais nítidas. No máximo a resolução das sombras (o desfoque é medido "
-                             "nos texels do mapa). Muda na hora.");
-        if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
-        if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, 4, 0, shd))
-            g_settings.shadow_sharp = sh + 1;
-    }
-#ifndef __APPLE__
-    {   // (runtime/nvn/vulkan/exec.c post_process)
-        const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
-        opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
-                   TR("Sharpens the image in the window (AMD FSR 1's contrast-adaptive sharpening), at any internal "
-                      "resolution. Auto: only after the upscaler's own upscale, as before. Off: never. Low / Medium / High: "
-                      "always, stronger each step.",
-                      "Deixa a imagem na janela mais nítida (a nitidez adaptativa do AMD FSR 1), em qualquer resolução "
-                      "interna. Auto: só depois da ampliação do upscaler, como antes. Desligada: nunca. Baixa / Média / "
-                      "Alta: sempre, mais forte a cada passo."));
-    }
-#endif
-    opt_toggle(TR("HUD Decoupling", "Desacoplamento de HUD"), &g_settings.hud_decoupling, true,
-               TR("Separates the interface from the 3D scene.",
-                  "Separa a interface da cena 3D."));
-
-    opt_section(TR("Graphics Quality & Textures", "Qualidade Gráfica e Texturas"));
-    {
-        const char *sf_names[] = {
-            TR("Off (Original)", "Desligado (Original)"),
-            "Game Boy",
-            "Game Boy Color",
-            TR("Grayscale", "Escala de Cinza"),
-            TR("Hisui Vibrant (Recommended)", "Hisui Vívido (Recomendado)"),
-            TR("Hisui Cinematic", "Hisui Cinematográfico")
-        };
-        if (opt_choice(TR("Color enhancement", "Realce de cores"), &g_settings.screen_filter, sf_names, N_SCREEN_FILTERS, 4,
-                       TR("Tonemapper and vibrance filter in Vulkan to eliminate the washed-out gray haze of Hisui.",
-                          "Filtro de tonemapper e vibração no Vulkan para eliminar a névoa cinza e desbotada de Hisui."))) {
-            settings_save();
-        }
-    }
-    {
-        const char *dd_names[] = {
-            TR("Standard (1x - Switch)", "Padrão (1x - Switch)"),
-            TR("High (2.5x - Recommended)", "Alta (2.5x - Recomendada)"),
-            TR("Ultra (4x - Maximum)", "Ultra (4x - Máxima)")
-        };
-        if (opt_choice(TR("Draw distance", "Distância de visão"), &g_settings.draw_distance, dd_names, N_DRAW_DISTANCES, DRAW_DISTANCE_HIGH,
-                       TR("Expands render distance for wild Pokémon, NPCs, and trees across Hisui in native C code without pop-in. Takes effect immediately.",
-                          "Amplia a distância de renderização de Pokémon selvagens, NPCs e árvores em Hisui nativamente em código C sem pop-in. Aplica imediatamente."))) {
-            settings_save();
-            ceus_draw_distance_apply_live();
-        }
-    }
-    {
-        if (opt_int(TR("Field of view (FOV)", "Campo de visão (FOV)"), &g_settings.fov, 45, 90, 5, 60, "%d°",
-                    TR("Adjusts the 3D camera field of view. Lower values zoom in, higher values zoom out for a wider panoramic perspective of Hisui. Default is 60°.",
-                       "Ajusta o campo de visão da câmera 3D. Valores menores aproximam e valores maiores afastam a visão, proporcionando uma perspectiva panorâmica ampla de Hisui. O padrão é 60°."))) {
-            settings_save();
-        }
-    }
-    {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/ceus/hd_pack.py): switches at once
-        int tx = g_settings.tex_hd ? 1 : 0;
-        const char *tex[] = {TR("Original", "Originais"), "HD"};
-        if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
-                       TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
-                          "sharper, more GPU memory.",
-                          "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a "
-                          "textura - mais nítido, usa mais memória da GPU.")))
-            g_settings.tex_hd = tx == 1;
-    }
-    {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
-        int tf = g_settings.aniso16 ? 1 : 0;
-        const char *tfs[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
-        if (opt_choice(TR("Texture filtering", "Filtragem de texturas"), &tf, tfs, 2, 0,
-                       TR("High: 16x anisotropic and trilinear filtering - the ground and walls stay sharp at a distance and "
-                          "at grazing angles, with no visible bands where their detail steps down. Game's: as on the Switch.",
-                          "Alta: filtragem anisotrópica 16x e trilinear - o chão e as paredes ficam nítidos de longe e em "
-                          "ângulos rasos, sem faixas visíveis onde o detalhe diminui. Do jogo: como no Switch.")))
-            g_settings.aniso16 = tf == 1;
-    }
-    {   // GTAO (vulkan/exec.c gtao_*): Pokémon Z-A has no ambient occlusion of its own
-        const char *ao[] = {TR("Off", "Desligado"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
-        opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
-                   TR("Soft shadows where things meet: the base of walls and lamp posts, under bushes and characters, in "
-                      "corners (GTAO). Higher: smoother, at more GPU time (about 1-2 ms at 1.5x). Changes at once.",
-                      "Sombras suaves onde as coisas se encontram: a base de paredes e postes, sob arbustos e personagens, "
-                      "nos cantos (GTAO). Maior: mais suave, por mais tempo da GPU (cerca de 1-2 ms em 1.5x). Muda na hora."));
-        static const int pct[] = {25, 50, 75, 100};
-        const char *ps[] = {"25%", "50%", "75%", "100%"};
-        int pi = 3;
-        for (int i = 0; i < 4; i++) if (pct[i] == g_settings.gtao_strength) pi = i;
-        if (g_settings.gtao == 0) opt_disable_next();
-        if (opt_choice(TR("Ambient occlusion strength", "Intensidade da oclusão ambiente"), &pi, ps, 4, 3,
-                       TR("How dark those soft shadows get: 100% the default, lower for a subtler look. The same GPU time "
-                          "at any strength. Changes at once.",
-                          "O quão escuras essas sombras suaves ficam: 100% o padrão, menos para um visual mais sutil. O "
-                          "mesmo tempo da GPU em qualquer intensidade. Muda na hora.")))
-            g_settings.gtao_strength = pct[pi];
-    }
-    {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
-        const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
-        opt_choice(TR("Indirect light", "Luz indireta"), &g_settings.ssgi, gi, 4, 0,
-                   TR("Light bouncing off what is on screen (screen-space global illumination): sunlit ground and walls "
-                      "light up shaded corners, characters and walls nearby in their own colour. Strongest in shade and "
-                      "near colourful walls. Higher: smoother, at more GPU time (about 0.5 ms). Changes at once.",
-                      "Luz refletida pelo que está na tela (iluminação global em espaço de tela): chão e paredes ao sol "
-                      "iluminam cantos na sombra, personagens e paredes próximas com a sua cor. Mais forte na sombra e "
-                      "perto de paredes coloridas. Maior: mais suave, por mais tempo da GPU (cerca de 0,5 ms). Muda na hora."));
-        static const int gp[] = {50, 100, 150, 200, 300};
-        const char *gps[] = {"50%", "100%", "150%", "200%", "300%"};
-        int gpi = 1;
-        for (int i = 0; i < 5; i++) if (gp[i] == g_settings.ssgi_strength) gpi = i;
-        if (g_settings.ssgi == 0) opt_disable_next();
-        if (opt_choice(TR("Indirect light strength", "Intensidade da luz indireta"), &gpi, gps, 5, 1,
-                       TR("How much light bounces: 100% one physical bounce, more for a brighter, more colourful look. "
-                          "The same GPU time at any strength. Changes at once.",
-                          "Quanta luz é refletida: 100% um reflexo físico, mais para um visual mais claro e colorido. O "
-                          "mesmo tempo da GPU em qualquer intensidade. Muda na hora.")))
-            g_settings.ssgi_strength = gp[gpi];
-    }
-    opt_toggle(TR("Water reflections", "Reflexos na água"), &g_settings.water_ssr, false,  // (vulkan/exec.c water_apply)
-               TR("Fountains, ponds and the sea mirror the buildings, characters and sky around them, with gentle "
-                  "moving ripples; where the picture has nothing to mirror, the game's own sky reflection. Most visible "
-                  "at low angles. Changes at once.",
-                  "Fontes, lagos e o mar refletem os prédios, personagens e o céu ao redor, com ondulações suaves; onde "
-                  "a imagem não tem o que refletir, o reflexo do céu do próprio jogo. Mais visível em ângulos baixos. "
-                  "Muda na hora."));
-#ifndef __APPLE__
-    if (!la) {  // (runtime/nvn/vulkan/exec.c fsr2_copy: applies at once)
-        int t = g_settings.taa <= 2 ? g_settings.taa : 0;
-        const char *taa[] = {TR("Game's", "Do jogo"), "AMD FSR 2", "AMD FSR 3.1 (experimental)"};
-        if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, 3, 0,
-                       TR("AMD FSR in place of the game's own edge smoothing: it combines several frames, so fences, "
-                          "railings, leaves and thin lines stay smooth and stop flickering as you move. FSR 3.1 keeps more "
-                          "detail in motion and leaves fewer trails than FSR 2. Uses a little GPU time. With it on, "
-                          "Anti-aliasing (SMAA) above isn't needed. FSR 3.1 is experimental. Please report any issues.",
-                          "AMD FSR no lugar da suavização de bordas do próprio jogo: ele combina vários quadros, então "
-                          "grades, corrimões, folhas e linhas finas ficam lisos e param de tremular quando você anda. O FSR 3.1 "
-                          "mantém mais detalhe em movimento e deixa menos rastro que o FSR 2. Usa um pouco da GPU. Com ele "
-                          "ligado, o Anti-aliasing (SMAA) acima não é necessário. O FSR 3.1 é experimental. Reporte o "
-                          "que notar de estranho.")))
-            g_settings.taa = (uint8_t)t;
-    }
-#endif
-#ifndef __APPLE__
-    {   // F1 > Advanced Video > Compatibility (settings.h GPU_*): applies at next start
-        opt_section(TR("Compatibility", "Compatibilidade"));
-        const char *aoo[] = {"Auto", TR("On", "Ligado"), TR("Off", "Desligado")};
-        static const char *const what[GPU_COMPAT_N][2] = {
-            {"Dynamic vertex input", "Vertex input dinâmico"},
-            {"CPU / GPU overlap", "Sobreposição CPU / GPU"},
-            {"Straight-line shaders", "Shaders em linha reta"},
-            {"Skinning mirror", "Espelho do skinning"},
-            {"Robust GPU access", "Acesso robusto da GPU"},
-            {"Early texture uploads", "Envio antecipado de texturas"},
-            {"Shader loading", "Carregamento de shaders"},
-            {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
-        for (int i = 0; i < GPU_COMPAT_N; i++) {
-            if (i == GPU_SHADER_PREP) {
-                const char *modes[] = {"Auto", TR("Preload all", "Pré-carregar tudo"), TR("Quick Play", "Jogo rápido")};
-                opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], modes, 3, GPU_AUTO,
-                           TR("Quick Play loads shaders as you play. Preload all prepares known shaders before play. "
-                              "Auto uses Quick Play on AMD and preloads elsewhere. Applies next start.",
-                              "Jogo rápido carrega shaders durante o jogo. Pré-carregar tudo prepara os shaders conhecidos "
-                              "antes de jogar. Auto usa Jogo rápido em GPUs AMD e pré-carrega nas demais. Vale no próximo início."));
-                continue;
-            }
-            opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO,
-                       TR("For crashes with a graphics driver error (\"Your graphics driver crashed\", a GPU page fault): "
-                          "turn these off one at a time. Auto: what works on your GPU (some are off on AMD GPUs). Applies from the next start.",
-                          "Para travamentos com erro do driver de vídeo (\"Your graphics driver crashed\", falha de página "
-                          "da GPU): desligue um de cada vez. Auto: o que funciona na sua GPU (alguns ficam desligados em GPUs AMD). "
-                          "Vale a partir do próximo início."));
-        }
-    }
-#endif
-
-    if (la) {
-        opt_section("Game");
-        opt_toggle("Remove blur", &g_settings.blur_removal, false,
-                   "Turns off the tilt-shift blur at the top and bottom of the screen.");
-        opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false,
-                   "Hides the Hero Mode emblem in the corner of the screen while playing a Hero Mode file.");
-    }
-    opt_end();
-}
-
 extern "C" bool cosmetics_seed_on(void);  // runtime/cosmetics_seed.c
 
 // Cosmetics: tunic / heart colours, live (runtime/nvn/texpatch.c), and recolours by draw (runtime/nvn/recolour*.c);
@@ -951,47 +692,22 @@ static void tab_quit(float scale) {
     opt_end();
 }
 
-static void tab_game(void) {
-    opt_begin("##game", ImGui::GetFontSize() / 34);
-    opt_section(TR("Game", "Jogo"));  // (its button icons: the Controls tab, with the rest of the controller)
-    {   // what the game is told the console's language is: its text follows this (runtime/settings.c)
-        char autol[64];
-        snprintf(autol, sizeof autol, "Auto (%s)", settings_language_name());
-        const char *names[N_LANGUAGES];
-        names[0] = autol;
-        for (int i = 1; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
-        opt_choice(TR("Game language", "Idioma do jogo"), &g_settings.language, names, N_LANGUAGES, LANG_AUTO,
-                   TR("Changes the game text language the next time you launch Ceus.",
-                      "Muda o idioma dos textos do jogo na próxima vez que abrir o Ceus."));
-    }
-    if (discord_presence_available()) {
-        opt_toggle(TR("Discord status", "Status no Discord"), &g_settings.discord, true,
-                   TR("Shows \"Playing Ceus\" on your Discord profile while the game runs (Discord must be open). "
-                      "Turning it on again takes effect at the next start.",
-                      "Mostra \"Jogando Ceus\" no seu perfil do Discord enquanto o jogo roda (o Discord precisa estar "
-                      "aberto). Ligar de novo vale a partir da próxima vez que abrir o jogo."));
-    }
-    opt_section(TR("Draw Distance & Hisui World", "Distância de Visão e Mundo de Hisui"));
-    {
-        const char *dd_names[] = {
-            TR("Standard (1x - Switch)", "Padrão (1x - Switch)"),
-            TR("High (2.5x - Recommended)", "Alta (2.5x - Recomendada)"),
-            TR("Ultra (4x - Maximum)", "Ultra (4x - Máxima)")
-        };
-        if (opt_choice(TR("Draw distance", "Distância de visão"), &g_settings.draw_distance, dd_names, N_DRAW_DISTANCES, DRAW_DISTANCE_HIGH,
-                       TR("Expands render distance for wild Pokémon, NPCs, and trees across Hisui in native C code without pop-in. Takes effect immediately.",
-                          "Amplia a distância de renderização de Pokémon selvagens, NPCs e árvores em Hisui nativamente em código C sem pop-in. Aplica imediatamente."))) {
-            settings_save();
-            ceus_draw_distance_apply_live();
-        }
-    }
-    {
-        if (opt_int(TR("Field of view (FOV)", "Campo de visão (FOV)"), &g_settings.fov, 45, 90, 5, 60, "%d°",
-                    TR("Adjusts the 3D camera field of view. Lower values zoom in, higher values zoom out for a wider panoramic perspective of Hisui. Default is 60°.",
-                       "Ajusta o campo de visão da câmera 3D. Valores menores aproximam e valores maiores afastam a visão, proporcionando uma perspectiva panorâmica ampla de Hisui. O padrão é 60°."))) {
-            settings_save();
-        }
-    }
+extern "C" SDL_JoystickID input_active_pad(void);  // runtime/hle/input.c: the controller the game reads (0: none yet)
+
+// Pokémon Legends: Arceus: shortcuts, active mods and live information. Nothing here is a setting.
+static void tab_info(void) {
+    opt_begin("##info", ImGui::GetFontSize() / 34);
+    opt_section(TR("Shortcuts", "Atalhos"));
+    opt_button(TR("This menu", "Este menu"),
+               TR("Open / close: F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start.\n"
+                  "Change tabs: L / R (Q / E). Back: B (Esc).",
+                  "Abrir / fechar: F1, Esc, o botão Home / Xbox / PlayStation do controle, ou Back + Start.\n"
+                  "Trocar de aba: L / R (Q / E). Voltar: B (Esc)."));
+    opt_button(TR("In game", "No jogo"),
+               TR("Performance overlay: F10.\nFullscreen: F11 or Alt+Enter.\nScreenshot: F12.",
+                  "Monitor de desempenho: F10.\nTela cheia: F11 ou Alt+Enter.\nCaptura de tela: F12."));
+    opt_button(TR("Settings", "Configurações"),
+               TR("They are in the game's own settings screen.", "Ficam na tela de configurações do próprio jogo."));
     opt_section(TR("Active Mods & Translations", "Mods Ativos e Traduções"));
     {
         bool pt_active = false;
@@ -1020,12 +736,23 @@ static void tab_game(void) {
                        TR("No translation mod active.", "Nenhum mod de tradução ativo no momento."));
         }
     }
-    opt_section(TR("This menu", "Este menu"));
-    opt_button(TR("Shortcuts", "Atalhos"),
-               TR("Open / close: F1, Esc, the controller's Home / Xbox / PlayStation button, or Back + Start.\n"
-                  "Change tabs: L / R (Q / E). Back: B (Esc).\nFullscreen: F11 or Alt+Enter.",
-                  "Abrir / fechar: F1, Esc, o botão Home / Xbox / PlayStation do controle, ou Back + Start.\n"
-                  "Trocar de aba: L / R (Q / E). Voltar: B (Esc).\nTela cheia: F11 ou Alt+Enter."));
+    opt_section(TR("Now", "Agora"));
+    {
+        float sx, sy;
+        renderer_get_scale(&sx, &sy);
+        char size[64], desc[256];
+        snprintf(size, sizeof size, "%.0f x %.0f", 1920.0 * sx, 1080.0 * sy);
+        int n = snprintf(desc, sizeof desc, "%s", TR("The size the 3D image is drawn at.", "O tamanho em que a imagem 3D é desenhada."));
+        if (g_settings.res_mode == RES_DYNAMIC)
+            snprintf(desc + n, sizeof desc - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
+                     output_scale_dynamic_factor() * 100);
+        opt_action(TR("Render size", "Tamanho da imagem"), size, desc);
+        SDL_JoystickID pad = input_active_pad();
+        const char *name = pad ? SDL_GetGamepadNameForID(pad) : NULL;
+        char shown[40];
+        snprintf(shown, sizeof shown, "%.30s", !pad ? TR("None", "Nenhum") : name && *name ? name : TR("Controller", "Controle"));
+        opt_action(TR("Controller", "Controle"), shown, TR("The controller the game reads.", "O controle que o jogo lê."));
+    }
     opt_end();
 }
 
@@ -1193,10 +920,8 @@ static void tabs_body(float scale) {
     int ntabs = 0;
     menu_la_tabs = g_game_is_la;
     if (!menu_la_tabs) {
-        const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Advanced Video", "Vídeo Avançado"),
-                               TR("Audio", "Áudio"), TR("Game", "Jogo"), "Cheats", TR("Quit", "Sair")};
-        static const int ids[] = {8, 0, 11, 1, 10, 12, 9};  // (12: Cheats - ceus_cheats_draw, ui/ceus_cheats_ui.mm)
-        for (int i = 0; i < 7; i++) tabs[ntabs++] = {names[i], ids[i]};
+        tabs[ntabs++] = {TR("Controls", "Controles"), 8};
+        tabs[ntabs++] = {TR("Information", "Informações"), 10};
     } else {
         static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
                                       "Cosmetics", "Controls", "Quit"};
@@ -1298,7 +1023,6 @@ static void tabs_body(float scale) {
                 }
                 switch (t.id) {
                 case 0: tab_display(); break;
-                case 11: tab_video_advanced(); break;
                 case 1: tab_audio(); break;
                 case 2:
                     if (game_in_play()) save_editor_draw(scale);
@@ -1311,8 +1035,7 @@ static void tabs_body(float scale) {
                 case 7: tab_cosmetics(); break;
                 case 8: controls_tab_draw(scale); break;
                 case 9: tab_quit(scale); break;
-                case 10: tab_game(); break;
-                case 12: ceus_cheats_draw(scale); break;
+                case 10: tab_info(); break;
                 }
                 static const char *scroll_test = getenv("CEUS_MENU_SCROLL");  // test hook: page scroll, 0..1
                 if (scroll_test) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(scroll_test));
@@ -1654,7 +1377,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         g_font_big = g_menu_font_big;
         ImGui::PushFont(g_menu_font);
         ImGui::PushFont(g_font_big);
-        ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", TR("Ceus Settings", "Configurações do Ceus"));
+        ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
+                           g_game_is_la ? TR("Ceus Settings", "Configurações do Ceus") : "Ceus");
         ImGui::PopFont();
         {
             float bx = 44 * scale;

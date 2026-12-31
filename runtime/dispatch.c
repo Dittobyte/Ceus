@@ -7,6 +7,7 @@
 
 #include "gamelib.h"
 #include "hle.h"
+#include "hook.h"
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
 static FnTable tables[GAMELIB_MAX_MODULES];
@@ -229,6 +230,7 @@ const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) {
         n = k;
         byhost = v;
     }
+    pc = game_hook_pc(pc);  // (the first instructions of a hooked function run from a copy: runtime/hook.c)
     uint64_t lo = 0, hi = n;  // last entry with host address <= pc
     while (lo < hi) {
         uint64_t mid = (lo + hi) / 2;

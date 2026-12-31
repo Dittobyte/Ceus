@@ -19,10 +19,10 @@ float widescreen_factor(void) { return g_wide; }
 // Pokémon Legends: Arceus: its perspective cameras' aspect, read by the projection builder (tools/ceus_patches.py,
 // 0x7002994e2c; the math: widescreen_proj.h). Every 16:9 camera follows the window's shape - the main view, battles,
 // cutscenes - so the picture fills the reshaped render targets unstretched, and what the game derives from the built
-// matrix sees the wider view too. The aspect field itself keeps the game's 16:9. CEUS_NO_WIDESCREEN=1 (or F1 > Aspect ratio > Original 16:9): g_wide stays 1, the game's own
+// matrix sees the wider view too. The aspect field itself keeps the game's 16:9. CEUS_NO_WIDESCREEN=1 (or Settings > Aspect ratio > Original 16:9): g_wide stays 1, the game's own
 // projection. Before (v0.26.5) the vertex uniforms were rescaled after the fact (exec.c), which missed the camera.
 #include "widescreen_proj.h"
-// F1 > Video > Field of view, here too: a 16:9 perspective camera's tan(fovy / 2) times tan(fov / 2) / tan(30 deg) (60:
+// Settings > Field of view, here too: a 16:9 perspective camera's tan(fovy / 2) times tan(fov / 2) / tan(30 deg) (60:
 // the game's own view). Every matrix the game builds sees it - the scene, its particles and fire, Pokémon's eyes and
 // alert marks, culling. Scaled afterwards in the scene camera's uniforms instead (exec.c, v0.26.6 and before), only the
 // draws reading that buffer widened: at fov 90 (x0.577) torch fire, Ponyta's mane and the alert marks stayed where
@@ -108,7 +108,7 @@ float rt_ceus_proj_aspect(float aspect, float *half_fovy) {
         static int logged_fov;
         if (logged_fov != g_settings.fov) {
             logged_fov = g_settings.fov;
-            LOG("[fov] camera fovy %.1f -> %.1f degrees (F1 > Video > Field of view %d)\n", *half_fovy * 360.0f / (float)M_PI,
+            LOG("[fov] camera fovy %.1f -> %.1f degrees (Settings > Field of view %d)\n", *half_fovy * 360.0f / (float)M_PI,
                 h * 360.0f / (float)M_PI, g_settings.fov);
         }
         *half_fovy = h;

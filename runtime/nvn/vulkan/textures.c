@@ -214,7 +214,7 @@ static bool tex_scalable(const NvnTexture *t) {
 
 // Shadow maps (square depth render targets, also arrays: Pokemon Z-A's cascades are 1024x1024 x 3) keep the game's size
 // at any render scale, so their texels get bigger on screen as the image gets sharper: soft, blocky shadow edges at
-// 1.5x-4x. F1 > Shadow resolution (shadow_resolution in the ini; CEUS_SHADOW_SCALE=<1-4> overrides it): they're
+// 1.5x-4x. Settings > Shadow resolution (shadow_resolution in the ini; CEUS_SHADOW_SCALE=<1-4> overrides it): they're
 // drawn at that many times the size instead, from the next start (the size is taken once, before the first one is
 // made). Shaders sample them with normalized coordinates (texel-based reads get the scale like the HD pack's textures:
 // renderer_texture_scale), and their passes' viewports follow it as for the scaled targets. A colour target drawn in
@@ -656,7 +656,7 @@ void vk_textures_reset(void) {
 // upscale_textures.py) and put the results in textures/hd/<hash>.png: such a texture is then drawn from that image
 // instead (any size; RGBA8, mipmaps made here), the shaders told its size over the game's as for render targets at the
 // internal resolution (texel fetches and size queries stay in the game's units). Textures the game rewrites go back to
-// its own data. Setting tex_hd = 0 / CEUS_TEX_HD=0: packs off; F1 > Textures switches them while playing.
+// its own data. Setting tex_hd = 0 / CEUS_TEX_HD=0: packs off; Settings > Textures switches them while playing.
 // A pack texture can also be <hash>.dds (BC7 / BC1 / BC3 with its mip levels, as tools/ceus/hd_pack.py makes them):
 // smaller in GPU memory and quicker to load than a PNG, and preferred when both are there.
 // The same way, whatever the HD setting: the game's own button icons relabelled for the prompts' style
@@ -884,11 +884,11 @@ static bool hd_load_dds(NvnTexture *t, TexBackend *b, uint64_t h, const char *pa
     return true;
 }
 
-// F1 > Textures (setting tex_hd) changed: between frames, every live texture goes back to the game's image or is
+// Settings > Textures (setting tex_hd) changed: between frames, every live texture goes back to the game's image or is
 // looked up in the pack again (the next upload check rehashes it)
 static void hd_switch(void) {
     static int last = -1;
-    static long flip_at = -2;  // (tests: CEUS_TEX_HD_FLIP=<frame> switches the setting at that frame, as F1 would)
+    static long flip_at = -2;  // (tests: CEUS_TEX_HD_FLIP=<frame> switches the setting at that frame, as the settings screen would)
     if (flip_at == -2) { const char *e = ENV("CEUS_TEX_HD_FLIP"); flip_at = e ? atol(e) : -1; }
     if (flip_at >= 0 && vk_frame_counter() == (uint64_t)flip_at) g_settings.tex_hd = !g_settings.tex_hd;
     hd_init();
@@ -1683,7 +1683,7 @@ static VkCompareOp compare_op(uint32_t f) {
     }
 }
 
-// Sampler settings that change while playing - F1's Texture filtering, the render scale - make every sampler again at
+// Sampler settings that change while playing - the Texture filtering setting, the render scale - make every sampler again at
 // its next use (NvnSamplerDesc.backend_gen), through a table by contents: the samplers made before stay alive for the
 // work in flight, and come back when the settings do.
 //  - Texture filtering High (g_settings.aniso16): 16x anisotropic, and linear between mip levels where the game asks

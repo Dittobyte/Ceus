@@ -80,4 +80,16 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
         count += 1
+    # settings_save: whole when several threads save at once, and a failed save leaves the old file and no leftovers
+    ini = directory / 'test.ini'
+    ini.write_text('volume = 2\nrando_seed = threads\n')
+    subprocess.run([str(exe), 'save-threads'], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
+    lines = ini.read_text().splitlines()
+    assert lines[0].startswith('# Ceus settings') and lines[-1].startswith('mods_off =')
+    assert lines.count('rando_seed = threads') == 1 and not (directory / 'test.ini.tmp').exists()
+    before = ini.read_bytes()
+    (directory / 'test.ini.tmp').mkdir()  # (the temporary file can't be written)
+    subprocess.run([str(exe), 'save-threads'], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
+    assert ini.read_bytes() == before
+    count += 2
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

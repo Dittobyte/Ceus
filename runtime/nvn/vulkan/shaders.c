@@ -290,7 +290,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n"
                "void main() { o = texture(t, uv); }\n";
     }
-    // ---- HDR output (F1 > Video > HDR; exec.c vk_hdr_encode): the window's SDR image -> its HDR10 / scRGB image.
+    // ---- HDR output (Settings > HDR; exec.c vk_hdr_encode): the window's SDR image -> its HDR10 / scRGB image.
     // Everything is paper white bright (cfg.x, in scRGB units of 80 nits) except the game's highlights: above the knee
     // (cfg.z, linear, on the brightest channel) the scene brightens smoothly up to the peak (cfg.y x paper white) - an
     // inverse tone map of the game's SDR picture, as Windows' Auto HDR does. Kept at paper white: what the overlay drew

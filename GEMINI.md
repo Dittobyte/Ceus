@@ -92,6 +92,7 @@ gh run watch <run-id>
 
 ## 6. Atalhos e Teclas no Jogo
 
-- **F1**: Abre o Menu de Configurações (Resolução, VSync, Filtros, Áudio, Controles).
+- **F1**: Abre um pequeno menu (remapear botões e teclas, atalhos, informações). As configurações ficam na tela de configurações do próprio jogo.
 - **F9**: Captura o dump de passes do próximo frame renderizado.
-- **F10**: Salva captura de tela em alta qualidade na pasta `screenshots/`.
+- **F10**: Alterna o monitor de desempenho.
+- **F12**: Salva captura de tela em alta qualidade na pasta `screenshots/`.

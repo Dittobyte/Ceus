@@ -10,6 +10,7 @@
 #include "paths.h"
 #include "settings.h"
 #include "hle.h"
+#include "hook.h"
 #include "kernel.h"
 #include "rando.h"
 #include "platform.h"
@@ -178,6 +179,7 @@ static void reboot_idle(void) {  // (main thread, while guest threads stop) keep
 static void teardown(void) {
     uint64_t t0 = plat_now_ns();
     kernel_stop_threads(reboot_idle);
+    settings_game_runs(false);  // (writes pending settings; nothing scans the game's memory from here on)
     backend_clear_window();
     backend_reset();
     const ResetFn *start = __start_resets, *stop = __stop_resets;
@@ -216,6 +218,7 @@ static void boot(const char *root) {
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
+    { extern void ceus_settings_rows_init(void); ceus_settings_rows_init(); }  // our entries in the game's settings screen
     kernel_init();
     dispatch_init();
 
@@ -238,6 +241,7 @@ static void boot(const char *root) {
     g_game_is_la = g_program_id == 0x01006BB00C6F0000ull;
     if (!g_game_is_la) LOG("[ceus] Pokémon Legends: Arceus native runtime active\n");
     if (!g_game_is_la) { extern void ceus_cheats_boot(void); ceus_cheats_boot(); }  // (runtime/ceus_cheats.c: code cheats' writes in the image)
+    game_hooks_boot();  // (runtime/hook.c: before any guest thread runs)
     { extern void discord_presence_start(void); discord_presence_start(); }  // (runtime/discord_presence.c: its own thread)
     LOG("main thread: prio %d, stack 0x%x, program 0x%016llx\n", prio, stack_size, (unsigned long long)g_program_id);
 
@@ -335,7 +339,7 @@ static int open_launcher(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 1 && !getenv("DITTOBYTE_LAUNCHER") && !getenv("CEUS_INPUT") &&
+    if (argc == 1 && !getenv("DITTOBYTE_LAUNCHER") && !getenv("CEUS_INPUT") && !getenv("CEUS_INPUT_LIVE") &&
         !getenv("CEUS_HOST_INPUT") && !getenv("CEUS_NO_LAUNCHER")) return open_launcher();
 
     // The launcher reads JSON or progress from stdout. Do not redirect those commands to the session log.
@@ -402,12 +406,13 @@ int main(int argc, char **argv) {
         if (rebuild) return launcher_prepare(root, NULL, NULL, NULL, NULL);
         return launcher_prepare(root, game, update, keys, title_keys);
     }
-    if (!getenv("CEUS_INPUT") && !getenv("CEUS_HOST_INPUT")) {
+    if (!getenv("CEUS_INPUT") && !getenv("CEUS_INPUT_LIVE") && !getenv("CEUS_HOST_INPUT")) {
         extern void launcher_prompts_kick(const char *root);
         launcher_prompts_kick(root);
     }
     for (;;) {
         boot(root);
+        settings_game_runs(true);
         int kind = ui_run();
         teardown();
         if (kind == RT_REBOOT_TITLE) return 0;  // Return to the Dittobyte launcher.
