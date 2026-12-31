@@ -1,5 +1,20 @@
 # Changelog
 
+## [v0.31.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.0)
+
+- **Graphics remaster:** painted water and painted grass in place of the original. It is off by default. Turn it on with **Settings → Graphics → Graphics remaster**, in the game or in Dittobyte Launcher.
+- **Water:** new colours, light patterns on the bed, and foam that follows the shore. **Water vibrance** sets how strong the colours are.
+- **Grass:** new blades, matching ground and gusts of wind. Set the height from 50 to 500 %, how far away it is drawn, and the wind.
+- Water and grass can be switched separately, and every slider changes the picture while you play.
+
+### Graphics remaster
+
+Hiding grass keeps its height, so you can still see where you can hide. Foam and rings around characters may need a restart after you turn the water on. If something looks wrong, switch the effect back to **Original** and [report it](https://github.com/Dittobyte/Ceus/issues).
+
+### For modders
+
+`docs/remaster/` explains how the painted water and grass work, which values set their look in each area, and how to take comparison pictures.
+
 ## [v0.30.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.30.0)
 
 - **60 FPS, early version:** the game is now playable at 60 FPS, but you may still run into visual glitches or slowdowns. Turn it on with **Settings → Video → Frame rate**, in the game or in Dittobyte Launcher, then restart. 30 FPS remains the default.
