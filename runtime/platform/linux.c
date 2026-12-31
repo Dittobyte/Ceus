@@ -376,7 +376,7 @@ void plat_fatal_notice(void) {
 }
 
 static void *notice_thread(void *text) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Ceus", text, NULL);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Ceus Legends", text, NULL);
     free(text);
     return NULL;
 }

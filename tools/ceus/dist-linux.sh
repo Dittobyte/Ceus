@@ -94,7 +94,7 @@ cp tools/linux/AppRun "$APPDIR/" && chmod +x "$APPDIR/AppRun"
 cat > "$APPDIR/ceus.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Ceus
+Name=Ceus Legends
 Comment=Pokémon Legends: Arceus, recompiled for PC (bring your own game files)
 Exec=ceus
 Icon=ceus

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.png" alt="Ceus" width="96">
+  <img src="assets/icon.png" alt="Ceus Legends" width="96">
 </p>
 
-# Ceus guide
+# Ceus Legends guide
 
 [Setup and updates](#setup-and-updates) · [Requirements](#requirements) · [Controls](#controls) · [FAQ](#faq)
 

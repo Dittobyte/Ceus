@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/wordmark.png" alt="Ceus" width="820">
+  <img src="docs/assets/wordmark.png" alt="Ceus Legends" width="560">
 </p>
 
 <p align="center">

@@ -336,7 +336,7 @@ static int open_launcher(void) {
     }
     const char *url = "https://github.com/Dittobyte/launcher/releases/latest";
     fprintf(stderr, "Start Ceus from Dittobyte Launcher. Download it at %s\n", url);
-    if (!SDL_OpenURL(url)) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Ceus",
+    if (!SDL_OpenURL(url)) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Ceus Legends",
         "Start Ceus from Dittobyte Launcher. Download it at https://github.com/Dittobyte/launcher/releases/latest", NULL);
     return 1;
 }
