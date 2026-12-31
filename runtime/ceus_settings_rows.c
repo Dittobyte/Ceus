@@ -130,8 +130,8 @@ static void video(void) {
     const char *fps[] = {"30", "60"};
     ADD(.id = "ceus.frame_rate", .tab = "video", .label = TR("Frame rate", "Taxa de quadros"), CHOICES(fps), VIA(frame_rate),
         .flags = CEUS_SETTING_RESTART, .default_value = 0,
-        .description = TR("60 is smoother and needs a faster PC. Game speed stays the same.",
-                          "60 é mais fluido e exige um PC mais rápido. A velocidade não muda."));
+        .description = TR("60 is an early version: glitches are possible. It needs a faster PC.",
+                          "60 é uma versão inicial: pode ter falhas. Exige um PC mais rápido."));
 #endif
     const char *vs[] = {TR("Off (Mailbox)", "Desligado (Mailbox)"), TR("On (FIFO)", "Ligado (FIFO)"),
                         TR("Off (Immediate)", "Desligado (Imediato)")};

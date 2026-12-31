@@ -2,7 +2,7 @@
 
 ## [v0.30.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.30.0)
 
-- Play at 60 FPS: choose **Frame rate** under **Settings → Video** in the game or in Dittobyte Launcher, then restart Ceus. Game speed stays the same. 30 FPS remains the default.
+- **60 FPS, early version:** the game is now playable at 60 FPS, but you may still run into visual glitches or slowdowns. Turn it on with **Settings → Video → Frame rate**, in the game or in Dittobyte Launcher, then restart. 30 FPS remains the default.
 - Ceus settings now live in the game's own settings screen, in the tabs **Video**, **Graphics**, **Audio**, **Controls**, **Game**, **Cheats** and **Mods**.
 - The new Ceus Mod Loader lets mods that change the same game files work together.
 - Fixed garbled and flickering text in menus, names and dialogue.
@@ -10,7 +10,7 @@
 
 ### 60 FPS
 
-The picture runs at 60 while the game world keeps its original speed, so timers, battles and catching work as before. Camera, characters, objects and effects are drawn smoothly in between. On a PC that cannot hold 60, Ceus changes to an even 30 for a few seconds and then tries again. On slower devices, set **Internal resolution** to **Dynamic**.
+The picture runs at 60 while the game world keeps its original speed. Camera, characters, objects and effects are drawn smoothly in between. On a PC that cannot hold 60, Ceus changes to an even 30 for a few seconds and then tries again. If something looks wrong, switch back to 30 and [report it](https://github.com/Dittobyte/Ceus/issues). On slower devices, set **Internal resolution** to **Dynamic**.
 
 ### In-game settings
 

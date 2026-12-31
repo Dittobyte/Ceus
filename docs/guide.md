@@ -27,8 +27,8 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 ## Features
 
 ### Performance & Engine
-- **Frame rate**. Ceus caps gameplay at 30 FPS, including when you start with `--play`. At 60 FPS, food can [disappear before wild Pokémon eat it](https://github.com/Dittobyte/Ceus/issues/9), and dialogue and menus can run too fast. Dittobyte Launcher shows **60 FPS** and **Frame generation** as disabled. Ceus ignores older settings that enabled them.
-- **VSync**. Use FIFO to synchronize with the display, Mailbox for lower latency or immediate presentation if you accept possible screen tearing. The 30 FPS gameplay cap applies in every mode.
+- **Frame rate**. Choose 30 (default) or 60 and restart. 60 FPS is an early version: the game is playable, but you may still see visual glitches or slowdowns. The picture runs at 60 while the game world keeps its original speed. If something looks wrong, switch back to 30. **Frame generation** is not available yet. Ceus ignores older settings that enabled it or the former 60 FPS mode.
+- **VSync**. Use FIFO to synchronize with the display, Mailbox for lower latency or immediate presentation if you accept possible screen tearing. The chosen frame rate applies in every mode.
 - **Internal Resolution Scaling**: From 25% up to 4x native 1080p (4K UHD) with Dynamic Resolution scaling, plus a **720p (Switch handheld)** option, the default of the *Light* profile, for Steam Deck, integrated GPUs and entry-level cards.
 - **CPU / GPU overlap (automatic)**: the CPU builds the next frame while the GPU draws the current one. It is turned off automatically on CPUs with 8 threads or fewer and on AMD GPUs, where it crashed in the past (override with **CPU / GPU overlap** in the **Graphics** settings, or with `CEUS_GPU_OVERLAP=1` / `0`).
 - **High Core-Count Scaling (Intel Xeon & Multi-Core CPUs)**: Dynamic worker thread scaling (up to 8 parallel texture deswizzling threads on 16-24+ thread CPUs) to reduce texture streaming stalls.
