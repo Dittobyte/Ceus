@@ -64,6 +64,7 @@ Settings g_settings = {
     .discord = true,
     .vsync = 0,          // 0: Mailbox, 1: FIFO, 2: Immediate
     .framegen = false,
+    .frame_rate = 30,
     .hud_decoupling = true,
     .tex_hd = true,
     .screen_filter = 4,       // Hisui Vibrant (Recommended)
@@ -299,6 +300,7 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "movie_audio")) s->movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) s->show_fps = atoi(val) != 0;
         else if (!strcmp(key, "discord_presence")) s->discord = atoi(val) != 0;
+        else if (!strcmp(key, "frame_rate")) s->frame_rate = !strcmp(val, "60") ? 60 : 30;
         else if (!strcmp(key, "hud_decoupling")) s->hud_decoupling = atoi(val) != 0;
         else if (!strcmp(key, "hdr")) s->hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); s->hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
@@ -526,6 +528,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "discord_presence = %d\n", g_settings.discord);
     // Ignore legacy overrides on load and clear them for older launchers on save.
     fprintf(f, "fps60 = 0\nfps60_lock = 0\nframegen = 0\n");
+    fprintf(f, "frame_rate = %d\n", g_settings.frame_rate == 60 ? 60 : 30);
     fprintf(f, "hud_decoupling = %d\n", g_settings.hud_decoupling);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "hdr = %d\n", g_settings.hdr);

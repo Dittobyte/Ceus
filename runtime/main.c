@@ -10,6 +10,7 @@
 #include "paths.h"
 #include "settings.h"
 #include "hle.h"
+#include "frame_rate.h"
 #include "hook.h"
 #include "kernel.h"
 #include "rando.h"
@@ -244,6 +245,7 @@ static void boot(const char *root) {
     if (!g_game_is_la) LOG("[ceus] Pokémon Legends: Arceus native runtime active\n");
     if (!g_game_is_la) { extern void ceus_cheats_boot(void); ceus_cheats_boot(); }  // (runtime/ceus_cheats.c: code cheats' writes in the image)
     { extern void modloader_boot(void); modloader_boot(); }  // (runtime/modloader_host.c: mods, their code and hooks)
+    if (!g_game_is_la) frame_rate_boot();  // (runtime/frame_rate.c: 60 FPS hooks, when chosen in the settings)
     game_hooks_boot();  // (runtime/hook.c: before any guest thread runs)
     { extern void discord_presence_start(void); discord_presence_start(); }  // (runtime/discord_presence.c: its own thread)
     LOG("main thread: prio %d, stack 0x%x, program 0x%016llx\n", prio, stack_size, (unsigned long long)g_program_id);

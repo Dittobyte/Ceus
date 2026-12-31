@@ -20,6 +20,7 @@ uint64_t rq_current_item(void) { return 0; }
 uint64_t renderer_fence_seq(void) { return presents; }
 void backend_present(NvnTexture *tex) { (void)tex; ++presents; }
 void backend_texture_destroyed(NvnTexture *tex) { (void)tex; }
+void modloader_frame(void) {}
 
 static uint64_t texture, window;
 static void present(uint64_t work, uint64_t late, uint64_t expected) {

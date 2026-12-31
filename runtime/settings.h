@@ -59,6 +59,7 @@ typedef struct {
     bool show_fps;
     bool discord;  // Discord Rich Presence: "Playing Ceus" on the player's profile (runtime/discord_presence.c)
     bool framegen;  // Reserved for the renderer. Always off while Ceus is capped at 30 fps.
+    int frame_rate;  // 30 or 60 (default 30; applies on next start, runtime/frame_rate.c)
     bool hud_decoupling; // HUD Decoupling: isolate 3D scene from 2D interface via hdr_snapshot for clean interpolation
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)

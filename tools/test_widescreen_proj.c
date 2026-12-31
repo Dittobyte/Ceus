@@ -20,11 +20,13 @@
 #include "../runtime/hle/widescreen_proj.h"
 
 Settings g_settings = {.res_mode = RES_MATCH};
+int g_game_is_la = 0;
 bool g_gpu_integrated = false;
 bool g_za_frame_hook = false;
 bool am_handheld(void) { return false; }
 void pace_hitch(const char *why) { (void)why; }
 void pace_settings_changed(const char *what) { (void)what; }
+int frame_rate_vsyncs(void) { return 2; }
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
