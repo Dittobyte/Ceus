@@ -125,7 +125,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git make clang lld llvm binutils python3 tar gzip
+            ca-certificates curl git make clang lld llvm binutils python3.11 tar gzip
 
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -134,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/ceus/dist-modloader.sh
-          python3 tools/test_modloader_merge.py
+          python3.11 tools/test_modloader_merge.py  # 22.04's python3 is 3.10, without tomllib
           # test_modloader.py compiles runtime/modloader_host.c, which needs SDL3 headers only (no SDL3 link).
           curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
             -o /tmp/SDL3-3.4.16.tar.gz \
@@ -142,7 +142,7 @@ jobs:
           echo "7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68  /tmp/SDL3-3.4.16.tar.gz" | sha256sum -c -
           mkdir -p /tmp/sdl3
           tar -xzf /tmp/SDL3-3.4.16.tar.gz -C /tmp/sdl3 --strip-components=1 SDL3-3.4.16/include
-          CFLAGS="-I/tmp/sdl3/include" python3 tools/test_modloader.py
+          CFLAGS="-I/tmp/sdl3/include" python3.11 tools/test_modloader.py
 
       - name: Upload Linux mod loader package
         uses: actions/upload-artifact@v4
