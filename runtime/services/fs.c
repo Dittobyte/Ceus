@@ -938,7 +938,27 @@ static void ceus_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off)
     }
 }
 
-void ceus_draw_distance_apply_live(void) {
+// One value in a loaded copy of the file: its length and text, 8 bytes in all, `back` before its name. The game may free
+// or reuse the copy at any time, so both are checked again right here and the 8 bytes go in as one store: the game
+// reads the old value or the new one.
+static bool live_value(uint8_t *name, const char *key, size_t back, const char *text) {
+    uint8_t *at = name - back, old[8], val[8] = {0};
+    if (memcmp(name, key, strlen(key))) return false;
+    memcpy(old, at, sizeof old);
+    if (old[0] < 1 || old[0] > 3 || old[1] || old[2] || old[3]) return false;
+    for (int i = 0; i < 4; i++) if (i < old[0] ? old[4 + i] < '0' || old[4 + i] > '9' : old[4 + i]) return false;
+    uint64_t v;
+    val[0] = (uint8_t)strlen(text);
+    memcpy(val + 4, text, strlen(text));
+    memcpy(&v, val, sizeof v);
+    memcpy(at, &v, sizeof v);
+    return true;
+}
+
+// The draw distance in the running game: every copy of the file in its memory. From the settings worker, while the game
+// runs. Reading is safe there: memory the game unmaps stays readable (kernel.c phys_unmap), and only a reboot takes it
+// away, which first makes `stop` true and waits (settings_game_runs).
+void ceus_draw_distance_apply_live(bool (*stop)(void)) {
     const int dd = g_settings.draw_distance;  // (once: it may change on the game thread meanwhile)
     if (dd < 0 || dd >= N_DRAW_DISTANCES) return;
 
@@ -949,65 +969,37 @@ void ceus_draw_distance_apply_live(void) {
     const char *tree_vis = (dd >= DRAW_DISTANCE_ULTRA) ? "800" :
                            (dd == DRAW_DISTANCE_HIGH)  ? "500" : "200";
 
-    uint32_t len_poke = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-    uint32_t len_npc  = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-    uint32_t len_tree = 3;
-
     extern int kernel_data_regions(uint64_t *addr, uint64_t *size, int max);
     uint64_t ra[64], rs[64];
     int nr = kernel_data_regions(ra, rs, 64);
     int patched = 0;
 
-    const char *sig1 = "kArea00NpcPokeLoadRadius";
-    size_t sig1_len = strlen(sig1);
+    static const char sig1[] = "kArea00NpcPokeLoadRadius", sig2[] = "kArea00NpcLoadRadius", sig3[] = "kTreeVisibleDistance";
+    const size_t n1 = sizeof sig1 - 1, step = 1 << 20;  // (`stop` is asked every megabyte)
 
     for (int i = 0; i < nr; i++) {
         uint8_t *base = (uint8_t *)(uintptr_t)ra[i];
         uint64_t sz = rs[i];
         if (sz < 200) continue;
 
-        for (uint64_t k = 0; k + sig1_len <= sz; ) {
-            uint8_t *hit = (uint8_t *)mem_find(base + k, (size_t)(sz - k), sig1, sig1_len);
-            if (!hit) break;
+        for (uint64_t k = 0; k + n1 <= sz; ) {
+            if (stop && stop()) return;
+            uint64_t n = sz - k < step + n1 - 1 ? sz - k : step + n1 - 1;
+            uint8_t *hit = (uint8_t *)mem_find(base + k, (size_t)n, sig1, n1);
+            if (!hit) { k += step; continue; }
 
-            if ((size_t)(hit - base) >= 28) {
-                uint8_t *p_poke = hit - 24;
-                uint8_t *l_poke = hit - 28;
-                memcpy(l_poke, &len_poke, 4);
-                memset(p_poke, 0, 4);
-                memcpy(p_poke, poke_rad, strlen(poke_rad));
-                patched++;
-            }
+            uint64_t at = (uint64_t)(hit - base), start = at > 200 ? at - 200 : 0;
+            if (at >= 28) patched += live_value(hit, sig1, 28, poke_rad);
 
-            const char *sig2 = "kArea00NpcLoadRadius";
-            size_t sig2_len = strlen(sig2);
-            uint64_t s2_start = (hit - base > 200) ? (hit - base - 200) : 0;
-            uint64_t s2_end = (hit - base + 600 < sz) ? (hit - base + 600) : sz;
-            uint8_t *hit2 = (uint8_t *)mem_find(base + s2_start, (size_t)(s2_end - s2_start), sig2, sig2_len);
-            if (hit2 && (size_t)(hit2 - base) >= 28) {
-                uint8_t *p_npc = hit2 - 24;
-                uint8_t *l_npc = hit2 - 28;
-                memcpy(l_npc, &len_npc, 4);
-                memset(p_npc, 0, 4);
-                memcpy(p_npc, npc_rad, strlen(npc_rad));
-                patched++;
-            }
+            uint64_t end = at + 600 < sz ? at + 600 : sz;
+            uint8_t *hit2 = (uint8_t *)mem_find(base + start, (size_t)(end - start), sig2, sizeof sig2 - 1);
+            if (hit2 && hit2 - base >= 28) patched += live_value(hit2, sig2, 28, npc_rad);
 
-            const char *sig3 = "kTreeVisibleDistance";
-            size_t sig3_len = strlen(sig3);
-            uint64_t s3_start = (hit - base > 200) ? (hit - base - 200) : 0;
-            uint64_t s3_end = (hit - base + 2048 < sz) ? (hit - base + 2048) : sz;
-            uint8_t *hit3 = (uint8_t *)mem_find(base + s3_start, (size_t)(s3_end - s3_start), sig3, sig3_len);
-            if (hit3 && (size_t)(hit3 - base) >= 36) {
-                uint8_t *p_tree = hit3 - 32;
-                uint8_t *l_tree = hit3 - 36;
-                memcpy(l_tree, &len_tree, 4);
-                memset(p_tree, 0, 4);
-                memcpy(p_tree, tree_vis, strlen(tree_vis));
-                patched++;
-            }
+            end = at + 2048 < sz ? at + 2048 : sz;
+            uint8_t *hit3 = (uint8_t *)mem_find(base + start, (size_t)(end - start), sig3, sizeof sig3 - 1);
+            if (hit3 && hit3 - base >= 36) patched += live_value(hit3, sig3, 36, tree_vis);
 
-            k = (hit - base) + sig1_len;
+            k = at + n1;
         }
     }
 

@@ -2372,6 +2372,7 @@ void backend_quit(void) {
 // exit() from any thread: backend_quit (when the window close didn't already), then end the process without the DLL
 // teardown (driver / validation-layer threads can stall it for minutes while the game's threads still run).
 static void quick_exit_handler(void) {
+    settings_finish();  // (first: nothing after this may end the process with a change unsaved)
     backend_quit();
     if (validating) validation_exit();
     fflush(stdout);

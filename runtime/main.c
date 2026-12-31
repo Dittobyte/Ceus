@@ -179,6 +179,7 @@ static void reboot_idle(void) {  // (main thread, while guest threads stop) keep
 static void teardown(void) {
     uint64_t t0 = plat_now_ns();
     kernel_stop_threads(reboot_idle);
+    settings_game_runs(false);  // (writes pending settings; nothing scans the game's memory from here on)
     backend_clear_window();
     backend_reset();
     const ResetFn *start = __start_resets, *stop = __stop_resets;
@@ -411,6 +412,7 @@ int main(int argc, char **argv) {
     }
     for (;;) {
         boot(root);
+        settings_game_runs(true);
         int kind = ui_run();
         teardown();
         if (kind == RT_REBOOT_TITLE) return 0;  // Return to the Dittobyte launcher.

@@ -6,6 +6,9 @@
 //
 // g_lock guards the lists and is never held during a callback: a call copies what it needs (Ref), unlocks, then calls
 // (a callback may use the API itself). g_save_lock keeps two saves apart and is taken before g_lock.
+//
+// What a change leaves to do (settings.h SETTINGS_LATER_*: the files, the draw distance's memory scan, the button icons)
+// is done by a worker thread once the changes pause for half a second, so nothing here waits for the disk.
 #include "settings_api.h"
 
 #include <errno.h>
@@ -25,6 +28,7 @@
 
 #define ID_MAX 96  // (with the end: CeusSettingInfo.id)
 #define CONFIRM_S 5.0
+#define LATER_S 0.5
 #define SETTING_V1_SIZE (offsetof(CeusSetting, user) + sizeof(void *))
 
 typedef struct { char id[ID_MAX], *title; int order; bool implied; } Tab;  // implied: made by an entry, gone with its last one
@@ -42,6 +46,9 @@ static int g_ntabs, g_nentries;
 static _Atomic uint32_t g_generation = 1;
 static char g_armed[ID_MAX];  // the CONFIRM action pressed once, until g_armed_until
 static double g_armed_until;
+
+void ceus_cheats_save(void);          // runtime/ceus_cheats.c
+void launcher_prompts_refresh(void);  // runtime/ui/launcher.mm
 
 int ceus_settings_api_version(void) { return CEUS_SETTINGS_API_VERSION; }
 uint32_t ceus_settings_generation(void) { return g_generation; }
@@ -235,12 +242,89 @@ static void store_save(void) {
             if (f) remove(tmp);
             LOG("[settings] cannot write %s\n", g_path);
             pthread_mutex_lock(&g_lock);
-            g_dirty = true;  // (tried again with the next change)
+            g_dirty = true;  // (tried again with the next save, at the latest when Ceus closes)
             pthread_mutex_unlock(&g_lock);
         }
         free(text);
     }
     pthread_mutex_unlock(&g_save_lock);
+}
+
+// ------------------------------------------------------------------ after a change: the worker
+// g_later_lock guards the flags and the time. g_work_lock is held from taking the save flags until the files are
+// written, so whoever gets it finds every earlier change either written or still flagged. A flag is cleared before its
+// work: a change meanwhile sets it again. Order: g_work_lock, g_save_lock, g_lock; g_later_lock is taken last, alone.
+#define SAVES (SETTINGS_LATER_INI | SETTINGS_LATER_MODS | SETTINGS_LATER_CHEATS)
+static pthread_mutex_t g_later_lock = PTHREAD_MUTEX_INITIALIZER, g_work_lock = PTHREAD_MUTEX_INITIALIZER,
+                       g_scan_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_later_cond = PTHREAD_COND_INITIALIZER;
+static unsigned g_later;
+static double g_later_due;
+static _Atomic bool g_game_runs;  // its memory is there to scan
+
+static unsigned work(unsigned which) {  // takes the flags of `which`, writes the files they name; the flags taken
+    pthread_mutex_lock(&g_work_lock);
+    pthread_mutex_lock(&g_later_lock);
+    unsigned w = g_later & which;
+    g_later &= ~which;
+    pthread_mutex_unlock(&g_later_lock);
+    if (w & SETTINGS_LATER_INI) settings_save();
+    if (w & SETTINGS_LATER_CHEATS) ceus_cheats_save();
+    store_save();  // (only if something changed, or the last try failed)
+    pthread_mutex_unlock(&g_work_lock);
+    return w;
+}
+
+static bool scan_stop(void) { return !g_game_runs; }
+
+static void *later_main(void *arg) {
+    for (;;) {
+        pthread_mutex_lock(&g_later_lock);
+        while (!g_later) pthread_cond_wait(&g_later_cond, &g_later_lock);
+        bool due = now_s() >= g_later_due;
+        pthread_mutex_unlock(&g_later_lock);
+        if (!due) { usleep(20000); continue; }  // (only while changes are coming in)
+        unsigned w = work(~0u);
+        if (w & SETTINGS_LATER_PROMPTS) launcher_prompts_refresh();  // (after the save: its tool reads ceus.ini)
+        if (w & SETTINGS_LATER_DRAW) {
+            pthread_mutex_lock(&g_scan_lock);
+            if (g_game_runs) ceus_draw_distance_apply_live(scan_stop);  // (else the game reads the new values with its files)
+            pthread_mutex_unlock(&g_scan_lock);
+        }
+    }
+    return NULL;
+}
+
+void settings_later(unsigned what) {
+    static bool started;
+    pthread_mutex_lock(&g_later_lock);
+    g_later |= what;
+    g_later_due = now_s() + LATER_S;
+    if (!started) {
+        pthread_t t;
+        started = pthread_create(&t, NULL, later_main, NULL) == 0;
+        if (started) pthread_detach(t), atexit(settings_finish);
+    }
+    bool ok = started;
+    pthread_cond_signal(&g_later_cond);
+    pthread_mutex_unlock(&g_later_lock);
+    if (!ok) work(SAVES);  // (no thread to be had: the files at least)
+}
+
+void ceus_settings_flush(void) {
+    pthread_mutex_lock(&g_later_lock);
+    g_later_due = 0;
+    pthread_mutex_unlock(&g_later_lock);
+}
+
+void settings_finish(void) { work(SAVES); }
+
+void settings_game_runs(bool on) {
+    g_game_runs = on;
+    if (on) return;
+    pthread_mutex_lock(&g_scan_lock);  // (a scan under way sees the flag and stops)
+    pthread_mutex_unlock(&g_scan_lock);
+    settings_finish();
 }
 
 // ------------------------------------------------------------------ values
@@ -571,7 +655,7 @@ static int apply(const Ref *r, double v) {
         }
         pthread_mutex_unlock(&g_lock);
         if (i < 0) return CEUS_SETTINGS_ERR_UNKNOWN;
-        store_save();
+        settings_later(SETTINGS_LATER_MODS);
     }
     if (r->s.on_change) r->s.on_change(r->id, v, r->s.user);
     return CEUS_SETTINGS_OK;

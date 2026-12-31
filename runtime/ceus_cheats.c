@@ -189,7 +189,7 @@ static void enabled_load(void) {
     fclose(f);
 }
 
-static void enabled_save(void) {
+void ceus_cheats_save(void) {  // (enabled.txt; from settings_api.c's worker, one call at a time)
     mkdir(CHEATS_DIR, 0755);
     FILE *f = fopen(ENABLED_FILE, "w");
     if (!f) return;
@@ -218,7 +218,7 @@ void ceus_cheats_load(void) {
 }
 
 // A master code (the code cave the other code cheats branch to or set flags in) is on while any code cheat is: the
-// runtime ones don't need it, and turning one of those on must not ask for a rebuild
+// runtime ones don't need it, and turning one of those on must not ask for a rebuild. ceus_cheats_save keeps it.
 void ceus_cheats_set(int i, bool on) {
     if (i < 0 || i >= g_n || (on && g_cheats[i].incompat)) return;
     g_cheats[i].on = on;
@@ -226,7 +226,6 @@ void ceus_cheats_set(int i, bool on) {
     for (int k = 0; k < g_n; k++) if (!g_cheats[k].master && g_cheats[k].on && g_cheats[k].code) any = true;
     for (int k = 0; k < g_n; k++)
         if (g_cheats[k].master) g_cheats[k].on = !g_cheats[k].incompat && (any || (k == i && on));
-    enabled_save();
 }
 
 // ---- code cheats: the build's id and the patched module

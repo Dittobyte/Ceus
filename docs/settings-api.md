@@ -95,4 +95,4 @@ In C++, fill in a variable instead: `CeusSetting s{}; s.size = sizeof s; s.id = 
 - Texts are copied, so you can free yours after the call. Use UTF-8.
 - If you call `ceus_settings_get` many times per frame, keep the value in a variable and update it in `on_change`.
 
-Values are saved in `mod-settings.ini`, next to `ceus.ini` in the Ceus data folder. Values of mods that are not active stay in the file.
+Values are saved in `mod-settings.ini`, next to `ceus.ini` in the Ceus data folder. Ceus writes the file in the background about half a second after the last change, and when it closes, so a held slider does not slow the game. You do not need to do anything for this. To have a change written sooner, call `ceus_settings_flush()`. Values of mods that are not active stay in the file.

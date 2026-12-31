@@ -146,7 +146,20 @@ typedef struct {
 
 enum { DRAW_DISTANCE_STANDARD = 0, DRAW_DISTANCE_HIGH = 1, DRAW_DISTANCE_ULTRA = 2, N_DRAW_DISTANCES = 3 };
 extern const char *const g_draw_distances[N_DRAW_DISTANCES];
-void ceus_draw_distance_apply_live(void);
+void ceus_draw_distance_apply_live(bool (*stop)(void));  // scans the game's memory: only from the worker below
+
+// What is left to do after a change made from the game's settings screen (runtime/settings_api.c): a worker thread does
+// it when the changes pause for half a second, so a held slider writes once and the game's thread never waits.
+enum {
+    SETTINGS_LATER_INI = 1,      // settings_save
+    SETTINGS_LATER_MODS = 2,     // mod-settings.ini
+    SETTINGS_LATER_CHEATS = 4,   // cheats/enabled.txt
+    SETTINGS_LATER_PROMPTS = 8,  // the button icons
+    SETTINGS_LATER_DRAW = 16,    // the draw distance in the running game
+};
+void settings_later(unsigned what);
+void settings_finish(void);          // writes what is pending before it returns (exit)
+void settings_game_runs(bool on);    // false, before the game's memory goes: ends a scan, then settings_finish
 enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 6 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)

@@ -75,7 +75,7 @@ int ceus_settings_add_tab(const char *id, const char *title);
 int ceus_settings_tab_order(const char *tab, int order);  // lower comes first (Ceus's own tabs: below 0; the rest: 0)
 
 double ceus_settings_get(const char *id);  // 0 for an unknown id and for actions
-int ceus_settings_set(const char *id, double value);  // clamped, saved, on_change called
+int ceus_settings_set(const char *id, double value);  // clamped, on_change called, saved soon after
 int ceus_settings_set_choices(const char *id, const char *const *choices, const char *const *choice_keys, int count);
 
 // Callbacks may still be running on the game's thread: remove from there before unloading their code.
@@ -114,6 +114,10 @@ bool ceus_settings_choice_text(const char *id, int choice, char *out, int size);
 int ceus_settings_step(const char *id, int dir, bool wrap);
 int ceus_settings_activate(const char *id);  // the confirm button: flips a toggle, next choice, runs an action
 int ceus_settings_reset(const char *id);     // back to the default
+
+// Changes are saved in the background, about half a second after the last one, and when Ceus closes. This asks for the
+// pending save now, without waiting for it (the settings screen calls it when it closes).
+void ceus_settings_flush(void);
 
 // Ceus's own entries (runtime/ceus_settings_rows.c): once at boot, after settings_load
 void ceus_settings_rows_init(void);

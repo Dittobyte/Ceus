@@ -1,5 +1,5 @@
 """The settings registry (runtime/settings_api.c) and Ceus's own entries: ids, duplicates, clamping, steps, saved values,
-callbacks, removal, threads. Settings files live in a temp folder; no game files or player settings are used.
+callbacks, removal, threads, saving in the background. Settings files live in a temp folder; no game files or player settings are used.
 --list: Ceus's entries as registered."""
 import os
 from pathlib import Path
@@ -65,4 +65,14 @@ with tempfile.TemporaryDirectory() as directory:
             assert line + '\n' in text, (line, text)
         assert not mods.exists()
         run('nocheats', lang)
+
+    # the background saves: one per burst, flush, changes during a save, the game's memory going away, a normal exit
+    ini.unlink()
+    run('later')
+    for mode in ('exit1', 'exit2') * 5:
+        ini.unlink(missing_ok=True), mods.unlink(missing_ok=True)
+        run(mode)
+        text = ini.read_text()
+        assert 'fov = 80\n' in text and 'volume = 1.20\n' in text and 'l.size = 99\n' in mods.read_text(), (mode, text)
+    assert not list(directory.glob('*.tmp'))
 print('PASS: settings API')

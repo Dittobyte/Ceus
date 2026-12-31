@@ -22,7 +22,6 @@
 #define ADD(...) add((CeusSetting){.size = sizeof(CeusSetting), __VA_ARGS__})
 
 void menu_apply_fullscreen(void);         // runtime/ui/menu.mm
-void launcher_prompts_refresh(void);      // runtime/ui/launcher.mm
 void input_apply_background(void);        // runtime/hle/input.c
 bool discord_presence_available(void);    // runtime/discord_presence.c
 extern bool g_za_frame_hook;              // runtime/hle/framepace.c: the game's handheld mode and resolution are ours to pick
@@ -39,10 +38,13 @@ void ceus_cheats_set(int i, bool on);
 
 static void add(CeusSetting s) { ceus_settings_add(&s); }
 
+// (ceus.ini, written by settings_api.c's worker when the changes pause: never on the game's thread)
+static void save_later(void) { settings_later(SETTINGS_LATER_INI); }
+
 static double get_bool(void *u) { return *(bool *)u; }
-static void set_bool(double v, void *u) { *(bool *)u = v != 0; settings_save(); }
+static void set_bool(double v, void *u) { *(bool *)u = v != 0; save_later(); }
 static double get_int(void *u) { return *(int *)u; }
-static void set_int(double v, void *u) { *(int *)u = (int)v; settings_save(); }
+static void set_int(double v, void *u) { *(int *)u = (int)v; save_later(); }
 
 static int nearest(const int *list, int n, int v) {
     int best = 0;
@@ -53,7 +55,7 @@ static int nearest(const int *list, int n, int v) {
 #define LISTED(name, field, ...)                                                                       \
     static const int k_##name[] = {__VA_ARGS__};                                                       \
     static double get_##name(void *u) { return nearest(k_##name, LEN(k_##name), g_settings.field); }  \
-    static void set_##name(double v, void *u) { g_settings.field = k_##name[(int)v]; settings_save(); }
+    static void set_##name(double v, void *u) { g_settings.field = k_##name[(int)v]; save_later(); }
 
 // ------------------------------------------------------------------ video
 static void on_fullscreen(const char *id, double v, void *u) { menu_apply_fullscreen(); }
@@ -63,12 +65,12 @@ static double get_res(void *u) {
     for (int i = 0; i < LEN(k_res); i++) if (k_res[i] == g_settings.res_mode) return i;
     return 3;  // (Match display)
 }
-static void set_res(double v, void *u) { g_settings.res_mode = k_res[(int)v], g_settings.res_auto = false; settings_save(); }
+static void set_res(double v, void *u) { g_settings.res_mode = k_res[(int)v], g_settings.res_auto = false; save_later(); }
 static bool own_modes(void *u) { return g_za_frame_hook; }
 
 #ifndef __APPLE__
 static double get_vsync(void *u) { return g_settings.vsync; }
-static void set_vsync(double v, void *u) { g_settings.vsync = (int)v, g_settings.present_fifo = v == 1; settings_save(); }
+static void set_vsync(double v, void *u) { g_settings.vsync = (int)v, g_settings.present_fifo = v == 1; save_later(); }
 static bool hdr_can(void *u) { return vk_hdr_state() > 0 || g_settings.hdr; }  // (on: it can always be turned off)
 static bool hdr_on(void *u) { return g_settings.hdr; }
 LISTED(hdr_peak, hdr_peak, 400, 600, 800, 1000, 1500)
@@ -126,7 +128,7 @@ static void video(void) {
 }
 
 // ------------------------------------------------------------------ graphics
-static void on_draw_distance(const char *id, double v, void *u) { ceus_draw_distance_apply_live(); }
+static void on_draw_distance(const char *id, double v, void *u) { settings_later(SETTINGS_LATER_DRAW); }
 
 #ifdef __APPLE__
 static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_METALFX};
@@ -134,7 +136,7 @@ static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_METALFX};
 static const int k_ups[] = {-1, UPSCALE_BILINEAR, UPSCALE_FSR1, UPSCALE_XESS};
 static bool xess_on(void *u) { return g_settings.upscaler == UPSCALE_XESS; }
 static double get_taa(void *u) { return g_settings.taa; }
-static void set_taa(double v, void *u) { g_settings.taa = (uint8_t)v; settings_save(); }
+static void set_taa(double v, void *u) { g_settings.taa = (uint8_t)v; save_later(); }
 #endif
 static double get_ups(void *u) {  // (Auto: this GPU's default, settings_resolve_defaults)
     for (int i = 1; i < LEN(k_ups); i++) if (!g_settings.upscaler_auto && k_ups[i] == g_settings.upscaler) return i;
@@ -143,7 +145,7 @@ static double get_ups(void *u) {  // (Auto: this GPU's default, settings_resolve
 static void set_ups(double v, void *u) {
     g_settings.upscaler_auto = v == 0;
     g_settings.upscaler = v == 0 ? g_default_upscaler : k_ups[(int)v];
-    settings_save();
+    save_later();
 }
 static bool scaled(void *u) { return g_settings.res_mode != RES_MATCH; }  // (Match display: nothing to scale up)
 
@@ -271,7 +273,7 @@ static void graphics(void) {
 
 // ------------------------------------------------------------------ audio
 static double get_volume(void *u) { return round(g_settings.volume * 100.0); }
-static void set_volume(double v, void *u) { g_settings.volume = (float)(v / 100); settings_save(); }
+static void set_volume(double v, void *u) { g_settings.volume = (float)(v / 100); save_later(); }
 
 static void audio(void) {
     ADD(.id = "ceus.volume", .tab = "audio", .label = TR("Overall volume (Ceus)", "Volume geral (Ceus)"),
@@ -286,11 +288,11 @@ static void audio(void) {
 }
 
 // ------------------------------------------------------------------ controls
-static void on_prompts(const char *id, double v, void *u) { launcher_prompts_refresh(); }
+static void on_prompts(const char *id, double v, void *u) { settings_later(SETTINGS_LATER_PROMPTS); }
 static void on_background(const char *id, double v, void *u) { input_apply_background(); }
 static bool rumble_on(void *u) { return g_settings.rumble; }
 static double get_sens(void *u) { return g_settings.mouse_sens; }
-static void set_sens(double v, void *u) { g_settings.mouse_sens = (float)v; settings_save(); }
+static void set_sens(double v, void *u) { g_settings.mouse_sens = (float)v; save_later(); }
 LISTED(rumble_strength, rumble_strength, 25, 50, 75, 100)
 LISTED(rstick_snap, rstick_snap, 0, 10, 15, 20, 25)
 
@@ -302,10 +304,10 @@ static double mouse_at(int slot) {
     return 0;
 }
 static double get_mouse(void *u) { return mouse_at(*(int16_t *)u); }
-static void set_mouse(double v, void *u) { *(int16_t *)u = (int16_t)k_mouse[(int)v]; settings_save(); }
+static void set_mouse(double v, void *u) { *(int16_t *)u = (int16_t)k_mouse[(int)v]; save_later(); }
 static bool mouse_plays(void *u) { return g_settings.mouse_camera == MOUSE_CAM_CAPTURED; }
 static bool mouse_changed(void *u) { return !bind_mouse_is_default(); }
-static void on_mouse_reset(const char *id, double v, void *u) { bind_mouse_reset(); settings_save(); }
+static void on_mouse_reset(const char *id, double v, void *u) { bind_mouse_reset(); save_later(); }
 
 static void controls(void) {
     ADD(.id = "ceus.rumble", .tab = "controls", .label = TR("Rumble", "Vibração"), TOGGLE, BOOL(rumble), .default_value = 1,
@@ -373,7 +375,7 @@ static void controls(void) {
 // ------------------------------------------------------------------ game
 static bool discord_can(void *u) { return discord_presence_available(); }
 static void on_quit(const char *id, double v, void *u) {
-    settings_save();
+    save_later();
     SDL_Event q = {.type = SDL_EVENT_QUIT};
     SDL_PushEvent(&q);
 }
@@ -396,7 +398,7 @@ static void game(void) {
 // ------------------------------------------------------------------ cheats (runtime/ceus_cheats.c: the cheats folder)
 static int cheat_of(void *u) { return (int)(intptr_t)u; }
 static double get_cheat(void *u) { return ceus_cheats_on(cheat_of(u)); }
-static void set_cheat(double v, void *u) { ceus_cheats_set(cheat_of(u), v != 0); }  // (saves cheats/enabled.txt)
+static void set_cheat(double v, void *u) { ceus_cheats_set(cheat_of(u), v != 0), settings_later(SETTINGS_LATER_CHEATS); }
 static bool cheat_can(void *u) { return !ceus_cheats_is_bad(cheat_of(u)) && !ceus_cheats_is_incompatible(cheat_of(u)); }
 static bool never(void *u) { return false; }
 static void no_action(const char *id, double v, void *u) {}

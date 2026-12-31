@@ -1,32 +1,45 @@
 // The settings registry (runtime/settings_api.c) and Ceus's own entries (runtime/ceus_settings_rows.c), with the game's
 // side stubbed. tools/test_settings_api.py builds it and gives each run its own files.
 #include <assert.h>
+#include <stdatomic.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <SDL3/SDL.h>
 #include "input_bind.h"
 #include "settings.h"
 #include "settings_api.h"
 
 // ---- what the rows call
-int g_fullscreen_applied, g_prompts_made, g_background, g_draw_applied, g_quit, g_hdr_state;
+int g_fullscreen_applied, g_background, g_quit, g_hdr_state;
+_Atomic int g_prompts_made, g_draw_applied, g_cheats_saved, g_ini_saved;  // (from the worker)
+_Atomic bool g_scan_waits, g_scan_ended;
+void (*_Atomic g_during_save)(void);  // runs once, in the middle of writing ceus.ini
 bool g_za_frame_hook = true, g_discord = true, g_cheat_on[8];
 int16_t g_bind_mouse[MOUSEB_COUNT] = {BIND_ZR, BIND_ZL, -1, -1, -1};
 static const int16_t k_mouse_def[MOUSEB_COUNT] = {BIND_ZR, BIND_ZL, -1, -1, -1};
 void menu_apply_fullscreen(void) { g_fullscreen_applied++; }
 void launcher_prompts_refresh(void) { g_prompts_made++; }
 void input_apply_background(void) { g_background++; }
-void ceus_draw_distance_apply_live(void) { g_draw_applied++; }
+void ceus_draw_distance_apply_live(bool (*stop)(void)) {
+    g_draw_applied++;
+    if (g_scan_waits) { while (!stop()) usleep(1000); g_scan_ended = true; }
+}
+void ceus_cheats_save(void) { g_cheats_saved++; }
 bool discord_presence_available(void) { return g_discord; }
 int vk_hdr_state(void) { return g_hdr_state; }
 bool SDLCALL SDL_PushEvent(SDL_Event *e) { g_quit += e->type == SDL_EVENT_QUIT; return true; }
 int SDLCALL SDL_GetNumLogicalCPUCores(void) { return 8; }
 int SDLCALL SDL_GetSystemRAM(void) { return 16384; }
 bool bind_settings_load(const char *k, const char *v) { return false; }
-void bind_settings_save(FILE *f) {}
+void bind_settings_save(FILE *f) {
+    g_ini_saved++;
+    void (*during)(void) = atomic_exchange(&g_during_save, NULL);
+    if (during) during();
+}
 int bind_mouse_default(int m) { return k_mouse_def[m]; }
 bool bind_mouse_is_default(void) { return !memcmp(g_bind_mouse, k_mouse_def, sizeof k_mouse_def); }
 void bind_mouse_reset(void) { memcpy(g_bind_mouse, k_mouse_def, sizeof k_mouse_def); }
@@ -56,6 +69,7 @@ static void text_is(const char *id, const char *want) {
     CeusSettingInfo i = info(id);
     if (strcmp(i.value_text, want)) { fprintf(stderr, "%s shows \"%s\", not \"%s\"\n", id, i.value_text, want); abort(); }
 }
+#define UNTIL(x) do { for (int i_ = 0; !(x); i_++) { assert(i_ < 5000); usleep(1000); } } while (0)  // (seconds, not forever)
 static int g_calls;
 static double g_last;
 static char g_last_id[96];
@@ -307,6 +321,7 @@ static int chars(const char *s) { int n = 0; for (; *s; s++) n += (*s & 0xc0) !=
 
 static void test_rows(bool list) {
     settings_load();
+    settings_game_runs(true);
     assert(ADD(.id = "early.a", .tab = "graphics", .type = CEUS_SETTING_TOGGLE) == 0);  // (a mod before Ceus's own)
     ceus_settings_rows_init(), ceus_settings_rows_init();
     ceus_settings_remove_all("early");
@@ -339,7 +354,9 @@ static void test_rows(bool list) {
     printf("%d entries\n", total);
     if (list) return;
     // side effects and conditions
-    assert(g_fullscreen_applied && g_prompts_made && g_background && g_draw_applied);
+    ceus_settings_flush();
+    UNTIL(g_prompts_made && g_draw_applied && g_cheats_saved);
+    assert(g_fullscreen_applied && g_background);
     ceus_settings_set("ceus.vsync", 1);
     assert(g_settings.vsync == 1 && g_settings.present_fifo);
     ceus_settings_set("ceus.resolution", 0);
@@ -370,12 +387,100 @@ static void test_rows(bool list) {
     assert(ceus_settings_activate("ceus.quit") == CEUS_SETTINGS_PRESS_AGAIN && !g_quit && ceus_settings_activate("ceus.quit") == 0 && g_quit == 1);
 }
 
+// ---- the worker: saves and the draw distance once the changes pause
+static bool there(const char *path) { return access(path, F_OK) == 0; }
+static bool file_has(const char *path, const char *line) {
+    char b[8192];
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    b[fread(b, 1, sizeof b - 1, f)] = 0;
+    fclose(f);
+    return strstr(b, line) != NULL;
+}
+#define MODS "mod-settings.ini"
+static void fov_80(void) { ceus_settings_set("ceus.fov", 80); }
+static void later_start(void) {
+    settings_load();
+    ceus_settings_rows_init();
+    settings_game_runs(true);
+    assert(ADD(.id = "l.size", .type = CEUS_SETTING_SLIDER, .max = 1000, .step = 1) == 0);
+}
+static void test_later(void) {
+    later_start();
+    // a held slider, longer than the pause: nothing while it moves, then one write each and one scan
+    for (int i = 1; i <= 40; i++) {
+        ceus_settings_set("l.size", i), ceus_settings_set("ceus.volume", i * 10);
+        ceus_settings_set("ceus.draw_distance", i & 1 ? 2 : 0), ceus_settings_set("ceus.cheat.1", i & 1);
+        ceus_settings_set("ceus.prompts", 1 + (i & 1));
+        assert(!there(MODS) && !g_ini_saved && !g_draw_applied && !g_cheats_saved && !g_prompts_made);
+        usleep(25000);
+    }
+    UNTIL(there(MODS) && g_draw_applied);
+    assert(file_has(MODS, "l.size = 40\n") && file_has("ceus.ini", "volume = 4.00\n"));
+    remove(MODS);
+    usleep(900000);
+    assert(!there(MODS) && g_ini_saved == 1 && g_draw_applied == 1 && g_cheats_saved == 1 && g_prompts_made == 1);
+
+    // flush: well before the pause is over; with nothing pending it does nothing
+    ceus_settings_flush();
+    usleep(100000);
+    assert(!there(MODS) && g_ini_saved == 1);
+    ceus_settings_set("l.size", 7), ceus_settings_set("ceus.fov", 70);
+    ceus_settings_flush();
+    for (int i = 0; i < 300 && !(there(MODS) && g_ini_saved == 2); i++) usleep(1000);
+    assert(file_has(MODS, "l.size = 7\n") && g_ini_saved == 2);
+
+    // a change while the file is being written, its line already in there: written again
+    UNTIL(file_has("ceus.ini", "fov = 70\n"));
+    g_during_save = fov_80;
+    ceus_settings_set("ceus.fov", 75), ceus_settings_flush();
+    UNTIL(file_has("ceus.ini", "fov = 80\n"));
+    assert(g_ini_saved == 4 && !g_during_save);
+
+    // the same for the mods' file, the changes at no particular moment of the write
+    for (int i = 1; i <= 300; i++) {
+        ceus_settings_set("l.size", i), ceus_settings_flush();
+        if (i % 50) { usleep(i * 37 % 3000); continue; }
+        settings_finish();
+        char want[32];
+        snprintf(want, sizeof want, "l.size = %d\n", i);
+        assert(file_has(MODS, want));
+    }
+
+    // the game's memory goes: the scan ends first, no new one starts, and what is pending is written
+    g_scan_waits = true;
+    int n = g_draw_applied;
+    ceus_settings_set("ceus.draw_distance", 1), ceus_settings_flush();
+    UNTIL(g_draw_applied == n + 1);
+    ceus_settings_set("ceus.fov", 50);
+    settings_game_runs(false);
+    assert(g_scan_ended && file_has("ceus.ini", "fov = 50\n"));
+    ceus_settings_set("ceus.draw_distance", 2), ceus_settings_flush();
+    UNTIL(file_has("ceus.ini", "draw_distance = ultra\n"));
+    usleep(100000);
+    assert(g_draw_applied == n + 1);
+}
+
+// Leaves with saves pending, or (exit2) with one being written and a change made meanwhile
+static void test_exit(bool writing) {
+    later_start();
+    if (writing) {
+        g_during_save = fov_80;
+        ceus_settings_set("ceus.volume", 100), ceus_settings_set("l.size", 1), ceus_settings_flush();
+        UNTIL(g_ini_saved);
+    } else fov_80();
+    ceus_settings_set("l.size", 99), ceus_settings_set("ceus.volume", 120);
+    exit(0);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     if (!strncmp(argv[1], "store", 5)) test_store(argv[1]);
     else if (!strcmp(argv[1], "unreadable")) {  // (the file is a folder: values work, nothing is written over it)
         assert(ADD(.id = "u.a", .type = CEUS_SETTING_TOGGLE) == 0 && ceus_settings_set("u.a", 1) == 0 && ceus_settings_get("u.a") == 1);
     } else if (!strcmp(argv[1], "rows") || !strcmp(argv[1], "list")) test_rows(argv[1][0] == 'l');
+    else if (!strcmp(argv[1], "later")) test_later();
+    else if (!strcmp(argv[1], "exit1") || !strcmp(argv[1], "exit2")) test_exit(argv[1][4] == '2');
     else if (!strcmp(argv[1], "nocheats")) {
         g_ncheats = 0;
         ceus_settings_rows_init();
