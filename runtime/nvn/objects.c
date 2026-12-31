@@ -805,7 +805,7 @@ static void register_texture(Cpu *c) {
     // is on nearly all of Pokémon Z-A's textures: kept - a GPU write after the upload replaces it, one before skips it.
     // (Queued after the lock: enqueue takes the registrations above with it.)
     static int prefetch = -1;
-    // (F1 > Compatibility)
+    // (Settings > Graphics)
     if (prefetch < 0) prefetch = gpu_feature_on(GPU_TEX_PREFETCH, "CEUS_TEX_PREFETCH");
     if (prefetch && r.tex && rq_on() && !(r.tex->flags & (0x1 | 0x8 | 0x40))) rq_prefetch_texture(r.tex);
 }

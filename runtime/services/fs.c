@@ -830,15 +830,16 @@ static bool g_field_cfg_skip_log;
 static void ceus_patch_field_cfg_range(uint8_t *dst, uint64_t size, uint64_t off, uint64_t f_start, uint64_t f_size) {
     if (!f_start || !f_size) return;
     if (off + size <= f_start || off >= f_start + f_size) return;
+    const int dd = g_settings.draw_distance;  // (once: it may change on the game thread meanwhile)
 
-    const char *poke_rad = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "100" : "40";
-    const char *npc_rad  = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "100" : "60";
-    const char *tree_vis = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "800" :
-                           (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "500" : "200";
-    uint32_t len_poke = (g_settings.draw_distance == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-    uint32_t len_npc  = (g_settings.draw_distance == DRAW_DISTANCE_STANDARD) ? 2 : 3;
+    const char *poke_rad = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
+                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "40";
+    const char *npc_rad  = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
+                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "60";
+    const char *tree_vis = (dd >= DRAW_DISTANCE_ULTRA) ? "800" :
+                           (dd == DRAW_DISTANCE_HIGH)  ? "500" : "200";
+    uint32_t len_poke = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
+    uint32_t len_npc  = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
     uint32_t len_tree = 3;
 
     // Each value sits right before its key's name in the file (the game's 1.1.1 field_common_config.bin): the name is
@@ -882,13 +883,14 @@ static void ceus_patch_field_cfg_range(uint8_t *dst, uint64_t size, uint64_t off
     if (!g_field_cfg_patched_log) {
         g_field_cfg_patched_log = true;
         LOG("[draw-distance] applied native C %s draw distance preset to field_common_config.bin (NPC/Poke: %s, Tree: %s)\n",
-            g_draw_distances[g_settings.draw_distance], poke_rad, tree_vis);
+            g_draw_distances[dd], poke_rad, tree_vis);
     }
 }
 
 static void ceus_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off) {
     if (!dst || size < 4) return;
-    if (g_settings.draw_distance < 0 || g_settings.draw_distance >= N_DRAW_DISTANCES) return;
+    const int dd = g_settings.draw_distance;  // (once: it may change on the game thread meanwhile)
+    if (dd < 0 || dd >= N_DRAW_DISTANCES) return;
 
     if (g_field_cfg_off) ceus_patch_field_cfg_range(dst, size, off, g_field_cfg_off, g_field_cfg_size);
     if (g_field_cfg_ov_off) ceus_patch_field_cfg_range(dst, size, off, g_field_cfg_ov_off, g_field_cfg_ov_size);
@@ -897,14 +899,14 @@ static void ceus_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off)
         const char *sig1 = "kArea00NpcPokeLoadRadius";
         uint8_t *p1 = (uint8_t *)mem_find(dst, (size_t)size, sig1, strlen(sig1));
         if (p1 && (size_t)(p1 - dst) >= 28) {
-            const char *poke_rad = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "150" :
-                                   (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "100" : "40";
-            const char *npc_rad  = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "150" :
-                                   (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "100" : "60";
-            const char *tree_vis = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "800" :
-                                   (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "500" : "200";
-            uint32_t len_poke = (g_settings.draw_distance == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-            uint32_t len_npc  = (g_settings.draw_distance == DRAW_DISTANCE_STANDARD) ? 2 : 3;
+            const char *poke_rad = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
+                                   (dd == DRAW_DISTANCE_HIGH)  ? "100" : "40";
+            const char *npc_rad  = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
+                                   (dd == DRAW_DISTANCE_HIGH)  ? "100" : "60";
+            const char *tree_vis = (dd >= DRAW_DISTANCE_ULTRA) ? "800" :
+                                   (dd == DRAW_DISTANCE_HIGH)  ? "500" : "200";
+            uint32_t len_poke = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
+            uint32_t len_npc  = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
             uint32_t len_tree = 3;
 
             memcpy(p1 - 28, &len_poke, 4);
@@ -930,24 +932,25 @@ static void ceus_draw_distance_filter(uint8_t *dst, uint64_t size, uint64_t off)
             if (!g_field_cfg_patched_log) {
                 g_field_cfg_patched_log = true;
                 LOG("[draw-distance] applied native C %s draw distance preset to field_common_config.bin (NPC/Poke: %s, Tree: %s)\n",
-                    g_draw_distances[g_settings.draw_distance], poke_rad, tree_vis);
+                    g_draw_distances[dd], poke_rad, tree_vis);
             }
         }
     }
 }
 
 void ceus_draw_distance_apply_live(void) {
-    if (g_settings.draw_distance < 0 || g_settings.draw_distance >= N_DRAW_DISTANCES) return;
+    const int dd = g_settings.draw_distance;  // (once: it may change on the game thread meanwhile)
+    if (dd < 0 || dd >= N_DRAW_DISTANCES) return;
 
-    const char *poke_rad = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "100" : "40";
-    const char *npc_rad  = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "150" :
-                           (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "100" : "60";
-    const char *tree_vis = (g_settings.draw_distance >= DRAW_DISTANCE_ULTRA) ? "800" :
-                           (g_settings.draw_distance == DRAW_DISTANCE_HIGH)  ? "500" : "200";
+    const char *poke_rad = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
+                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "40";
+    const char *npc_rad  = (dd >= DRAW_DISTANCE_ULTRA) ? "150" :
+                           (dd == DRAW_DISTANCE_HIGH)  ? "100" : "60";
+    const char *tree_vis = (dd >= DRAW_DISTANCE_ULTRA) ? "800" :
+                           (dd == DRAW_DISTANCE_HIGH)  ? "500" : "200";
 
-    uint32_t len_poke = (g_settings.draw_distance == DRAW_DISTANCE_STANDARD) ? 2 : 3;
-    uint32_t len_npc  = (g_settings.draw_distance == DRAW_DISTANCE_STANDARD) ? 2 : 3;
+    uint32_t len_poke = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
+    uint32_t len_npc  = (dd == DRAW_DISTANCE_STANDARD) ? 2 : 3;
     uint32_t len_tree = 3;
 
     extern int kernel_data_regions(uint64_t *addr, uint64_t *size, int max);
@@ -1010,7 +1013,7 @@ void ceus_draw_distance_apply_live(void) {
 
     g_field_cfg_patched_log = false;
     LOG("[draw-distance] live update: preset %s (NPC/Poke: %s, Tree: %s, memory instances updated: %d)\n",
-        g_draw_distances[g_settings.draw_distance], poke_rad, tree_vis, patched);
+        g_draw_distances[dd], poke_rad, tree_vis, patched);
 }
 
 // Virtual RomFS image read: original bytes, with the patched file table and appended replacement files.

@@ -59,5 +59,5 @@ Arceus differs from Z-A in a few places the runtime had assumed fixed:
 
 ## Reporting a problem
 
-Open an issue with `logs/Ceus.log` (or the log printed in the terminal), what you were doing, and a screenshot (F10).
+Open an issue with `logs/Ceus.log` (or the log printed in the terminal), what you were doing, and a screenshot (F12).
 For a hang, the log has a `[hang]` dump; for a crash, a `[crash]` report.

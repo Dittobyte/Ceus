@@ -1,3 +1,8 @@
+---
+title: Settings for mods
+nav_order: 4
+---
+
 # Settings for mods
 
 Ceus has one list of settings. It feeds the game's own settings screen, and Ceus's own options use it too. Your mod can add tabs and entries to the same list with a few C calls. Ceus draws them, handles the controller, keeps the values in range and saves them.

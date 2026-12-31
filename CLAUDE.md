@@ -34,7 +34,7 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.
 - `runtime/ui/launcher.mm`: setup and launch handling.
-- `runtime/ui/menu.mm`: the F1 settings menu.
+- `runtime/ui/menu.mm`: the small F1 menu (rebinding, shortcuts, information) and the overlays.
 - `runtime/hle/*`: host-side function hooks. The Zelda-only ones (warp, souls, digs, rando, cheats...) read Zelda
   addresses through `GA()` (`runtime/game_addresses.h`); for Arceus that table is Zelda 1.0.0's and the hooks are gated
   off by `g_game_is_la`. Any new per-frame or per-draw code that reads or writes `GA()` must check it.
@@ -71,7 +71,8 @@ See the [Windows](docs/BUILD-windows.md) and [Linux](docs/linux.md) build notes.
 - Windows: never `VirtualQuery` inside the guest window on a hot path. It measures the run of like pages, GBs here,
   ~15 ms a call (it made every file read 3 ms and every first touch of guest memory slow until 2026-10-27).
 - Test runs read an ini with `fps60 = 0`: pass `CEUS_FPS=60`, or the fps line shows 30.
-- In game: F1 opens the menu, F9 dumps the next frame's passes, F10 saves a screenshot to `screenshots/`.
+- In game: F1 opens the small menu, F9 dumps the next frame's passes, F10 cycles the performance overlay, F12 saves a
+  screenshot to `screenshots/`.
 - Kill switches for recent changes, to bisect visual bugs:
   - `CEUS_VK_GMEM_FAST=0`, `CEUS_VK_GFAST_MERGE=0`, `CEUS_IB_GUARD=0`, `CEUS_VK_CLAMP_COLOR=1`,
     `CEUS_WARP_EMU=0`

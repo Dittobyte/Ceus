@@ -1,4 +1,5 @@
-// User settings (ceus.ini next to the executable's working directory), edited from the in-game menu.
+// User settings (ceus.ini next to the executable's working directory), edited in the game's settings screen
+// (runtime/ceus_settings_rows.c), the F1 menu (bindings) and Dittobyte Launcher.
 #pragma once
 #include "cosmetic_colour.h"
 #include <stdbool.h>
@@ -20,14 +21,14 @@ enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTA
 enum { MOUSE_CAM_OFF = 0, MOUSE_CAM_HOLD = 1 /* right button held */, MOUSE_CAM_CAPTURED = 2 /* cursor held by the window */ };
 // Which face button confirms in our own menus (runtime/ui/pad_nav.mm); the game's input is never affected
 enum { MENU_CONFIRM_GAME = 0, MENU_CONFIRM_CONTROLLER = 1 };
-// F1 > Rendering > Compatibility (Vulkan): GPU features some drivers fail with, each Auto / On / Off from the next start;
+// Settings > Graphics (Vulkan): GPU features some drivers fail with, each Auto / On / Off from the next start;
 // the CEUS_* variable named in each still wins
 enum { GPU_DYN_VERTEX = 0 /* CEUS_VK_DYN_VERTEX */, GPU_OVERLAP /* CEUS_GPU_OVERLAP */,
        GPU_STRAIGHT /* CEUS_SHADER_FLAT */, GPU_XFB_MIRROR /* CEUS_VK_XFB_MIRROR */,
        GPU_ROBUST2 /* CEUS_VK_ROBUST2 */, GPU_TEX_PREFETCH /* CEUS_TEX_PREFETCH */,
        GPU_SHADER_PREP /* CEUS_SHADER_PREP */, GPU_PAGES_OUTSIDE /* CEUS_VK_PAGES_OUTSIDE */, GPU_COMPAT_N };
 // the GPU's PCI vendor (Vulkan: device.c, before any feature is decided; 0: not known) and a feature's state: its
-// CEUS_* variable, else F1 > Compatibility, else on (robust access 2: off on AMD GPUs, #39)
+// CEUS_* variable, else Settings > Graphics, else on (robust access 2: off on AMD GPUs, #39)
 extern unsigned g_gpu_vendor;
 bool gpu_feature_on(int feature, const char *env);
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };

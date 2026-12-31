@@ -128,14 +128,14 @@ static bool overlap_on(void) {
         const char *e = getenv("CEUS_GPU_OVERLAP"), *w = getenv("CEUS_OVERLAP_WATCH");
         uint32_t g;
         bool tracked = (!w || atoi(w) != 0) && pages_cpu_written(HEAP_BASE, 4096, 0, &g) >= 0;
-        int cs = g_settings.gpu_compat[GPU_OVERLAP];  // (F1 > Compatibility)
+        int cs = g_settings.gpu_compat[GPU_OVERLAP];  // (Settings > Graphics)
         if (e) on = atoi(e) != 0;
         else if (cs != GPU_AUTO) on = cs == GPU_ON;
         else if (VK_OVERLAP_DEFAULT && g_vk.props.vendorID == 0x1002) {
             // AMD: off by default - new in v0.1.10 with the dynamic vertex input (device.c), and AMD GPUs lose the device
             // there at the first frames in the world, "read invalid 0xbeefdeadc000" (#39, #54)
             on = 0;
-            LOG("[vk] GPU overlap off on this AMD GPU (#39; F1 > Compatibility or CEUS_GPU_OVERLAP=1: on)\n");
+            LOG("[vk] GPU overlap off on this AMD GPU (#39; Settings > Graphics or CEUS_GPU_OVERLAP=1: on)\n");
             return on;
         } else if (VK_OVERLAP_DEFAULT && SDL_GetNumLogicalCPUCores() <= 8) {
             // A CPU with 8 threads or fewer: off by default. Pokémon Legends: Arceus on a Ryzen 3 PRO 4350G (4 cores / 8
@@ -143,8 +143,8 @@ static bool overlap_on(void) {
             // twice; with the overlap off it played on. The game, a frame ahead of the GPU, rewrites data that frame
             // still reads - a race a fast many-core CPU (24 threads: no crash there) rarely loses. The Steam Deck has 8.
             on = 0;
-            LOG("[vk] GPU overlap off on this %d-thread CPU (a frame-ahead race lost the device on 8-thread CPUs; F1 > "
-                "Compatibility or CEUS_GPU_OVERLAP=1: on)\n", SDL_GetNumLogicalCPUCores());
+            LOG("[vk] GPU overlap off on this %d-thread CPU (a frame-ahead race lost the device on 8-thread CPUs; Settings > "
+                "Graphics or CEUS_GPU_OVERLAP=1: on)\n", SDL_GetNumLogicalCPUCores());
             return on;
         } else if (VK_OVERLAP_DEFAULT && !tracked) {
             on = 0;
@@ -281,7 +281,11 @@ static uint64_t stat_counters_gpu;
 // Pokémon Z-A sizes its dynamic resolution from these counters - and the GPU time they show includes our translation's
 // passes, so on any PC it sat at its floor (55-65% of 1080p: pixelated, aliased). Unless the setting dynamic_res =
 // game, Z-A's counters show no GPU time (as "frozen"): it renders at full resolution, its frame mode being its own
-// (rt_za_frame_cfg). F1 > Dynamic resolution; applies at once.
+// (rt_za_frame_cfg). Settings > Video > Dynamic resolution; applies at once.
+static struct {  // see vk_settings_frame
+    int taa, gtao, gtao_strength, ssgi, ssgi_strength, fov, shadow_sharp;
+    bool water_ssr, hud_decoupling, game_drs;
+} fset;
 static int vk_counter_mode(void) {
     static bool env;
     if (counter_mode < 0) {
@@ -291,7 +295,7 @@ static int vk_counter_mode(void) {
         if (counter_mode == 2 && !g_vk.props.limits.timestampComputeAndGraphics) counter_mode = 0;
     }
     extern bool g_za_frame_hook;
-    if (!env && g_za_frame_hook && !g_settings.game_drs) return 1;
+    if (!env && g_za_frame_hook && !fset.game_drs) return 1;
     return counter_mode;
 }
 
@@ -1452,18 +1456,32 @@ static bool maxwell_gmem_fast_gfx_on(void) {
     return on != 0;
 }
 
+// The settings a frame reads in several places, copied between frames (device.c backend_present_now): the settings screen
+// changes them on the game thread while the render thread may be in the middle of a frame.
+void vk_settings_frame(void) {
+    fset.taa = g_settings.taa;
+    fset.gtao = g_settings.gtao, fset.gtao_strength = g_settings.gtao_strength;
+    fset.ssgi = g_settings.ssgi, fset.ssgi_strength = g_settings.ssgi_strength;
+    fset.fov = g_settings.fov;
+    fset.shadow_sharp = g_settings.shadow_sharp;
+    fset.water_ssr = g_settings.water_ssr;
+    fset.hud_decoupling = g_settings.hud_decoupling;
+    fset.game_drs = g_settings.game_drs;
+}
+
 void vk_exec_init(void) {
+    vk_settings_frame();
     maxwell_disk_cache = true;  // (translate.c: the game's translations kept in cache/maxwell)
     // The straight-line shader form (translate.c glsl_flatten, v0.1.10) off on AMD GPUs: an RX 7600 and an RX 9070 XT
     // (AMD 26.10.1) both lost the device on v0.1.10 at the first frames in the world, "read invalid 0xbeefdeadc000"
     // (#54, #39), where v0.1.9 played; and RADV crashed in the driver with it on the whole-window import (#51).
     // CEUS_SHADER_FLAT=1: on, =0: off everywhere
-    // (F1 > Compatibility: On / Off over the per-GPU default)
+    // (Settings > Graphics: On / Off over the per-GPU default)
     int fcs = g_settings.gpu_compat[GPU_STRAIGHT];
     maxwell_flat_default = fcs != GPU_AUTO ? fcs == GPU_ON : g_vk.props.vendorID != 0x1002;
     if (!getenv("CEUS_SHADER_FLAT") && !maxwell_flat_default)
         LOG("[vk] straight-line shader form off (%s; CEUS_SHADER_FLAT=1: on)\n",
-            fcs == GPU_OFF ? "F1 > Compatibility" : "this AMD GPU, F1 > Compatibility to turn it on");
+            fcs == GPU_OFF ? "Settings > Graphics" : "this AMD GPU, Settings > Graphics to turn it on");
     maxwell_gmem_fast_gfx = maxwell_gmem_fast_gfx_on();
     prof = getenv("CEUS_VK_PROF") != NULL;
     if (prof) prof_up_ns = 0;
@@ -3321,10 +3339,10 @@ static float mv_vp[2][16];
 static float fsr2_jx, fsr2_jy;
 static uint64_t fsr2_jit_frame = ~0ull, fsr2_ok_frame = ~0ull;
 static uint32_t fsr2_scene_w, fsr2_scene_h;  // (the scene depth's size: mv_note_draw)
-static bool fsr2_wanted(void) {  // (F1 > Video > Temporal anti-aliasing; CEUS_FSR2=0 / 1 overrides it)
+static bool fsr2_wanted(void) {  // (Settings > Graphics > Temporal anti-aliasing; CEUS_FSR2=0 / 1 overrides it)
     static int env = -2;
     if (env == -2) env = ENV("CEUS_FSR2") ? atoi(ENV("CEUS_FSR2")) != 0 : -1;
-    return env >= 0 ? env : g_settings.taa != 0;
+    return env >= 0 ? env : fset.taa != 0;
 }
 static void fsr2_frame_jitter(void) {
     extern uint64_t vk_frame_counter(void);
@@ -3334,7 +3352,7 @@ static void fsr2_frame_jitter(void) {
     fsr2_jx = fsr2_jy = 0;
     if (!fsr2_wanted() || !fsr2_scene_w || fsr2_ok_frame + 1 != f) return;
     static uint32_t index;
-    (g_settings.taa == 2 ? vk_fsr3_jitter : vk_fsr2_jitter)(index++, fsr2_scene_w, fsr2_scene_w, &fsr2_jx, &fsr2_jy);
+    (fset.taa == 2 ? vk_fsr3_jitter : vk_fsr2_jitter)(index++, fsr2_scene_w, fsr2_scene_w, &fsr2_jx, &fsr2_jy);
 }
 // The 3D scene's passes take the jitter: those drawing with the scene's depth (a scalable, non-square depth target
 // at its level 0) - not the shadow maps, the depth pyramid's levels, the full-screen passes or the HUD
@@ -3391,8 +3409,8 @@ static void mv_note_draw(Prog *pr) {
     // scaling it again made every motion vector wrong at fov != 60 - FSR's picture grainy while moving, 2026-11-21)
     static int fov_ubo = -1;
     if (fov_ubo < 0) fov_ubo = ENV("CEUS_FOV_UBO") && atoi(ENV("CEUS_FOV_UBO")) != 0;
-    if (fov_ubo && g_settings.fov >= FOV_MIN && g_settings.fov <= FOV_MAX && g_settings.fov != FOV_DEFAULT) {
-        float fov_scale = tanf(30.0f * (float)M_PI / 180.0f) / tanf(((float)g_settings.fov * 0.5f) * (float)M_PI / 180.0f);
+    if (fov_ubo && fset.fov >= FOV_MIN && fset.fov <= FOV_MAX && fset.fov != FOV_DEFAULT) {
+        float fov_scale = tanf(30.0f * (float)M_PI / 180.0f) / tanf(((float)fset.fov * 0.5f) * (float)M_PI / 180.0f);
         for (int i = 0; i < 8; i++) mv_vp[0][i] *= fov_scale;
     }
     mv_depth = st.rt.depth;
@@ -4073,7 +4091,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     if ((si->cbuf_dynamic & (1u << k)) && r.size) size = r.size > 0x10000 ? 0x10000 : r.size;
     if (size > r.size && r.size) size = r.size;
     if (size < 16) size = 16;
-    // F1 > Video > Field of view: the scene camera's projection rows scaled (clip x and y alike). The window's shape
+    // Settings > Field of view: the scene camera's projection rows scaled (clip x and y alike). The window's shape
     // is not done here any more: Pokémon Legends: Arceus's projection builder takes it (tools/ceus_patches.py,
     // runtime/hle/widescreen.c rt_ceus_proj_aspect, PR #6) - scaling clip x here as well would widen the view twice.
     // Pokémon Legends: Arceus: the scene camera is slot 5 (CB8 in the translated shaders), rows: view 0-3, projection
@@ -4091,8 +4109,8 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         // rt_ceus_proj_aspect; CEUS_FOV_UBO=1: scaled here as before)
         static int fov_ubo = -1;
         if (fov_ubo < 0) fov_ubo = g_game_is_la || (ENV("CEUS_FOV_UBO") && atoi(ENV("CEUS_FOV_UBO")) != 0);
-        if (fov_ubo && g_settings.fov >= FOV_MIN && g_settings.fov <= FOV_MAX && g_settings.fov != FOV_DEFAULT) {
-            fov_scale = tanf(30.0f * (float)M_PI / 180.0f) / tanf(((float)g_settings.fov * 0.5f) * (float)M_PI / 180.0f);
+        if (fov_ubo && fset.fov >= FOV_MIN && fset.fov <= FOV_MAX && fset.fov != FOV_DEFAULT) {
+            fov_scale = tanf(30.0f * (float)M_PI / 180.0f) / tanf(((float)fset.fov * 0.5f) * (float)M_PI / 180.0f);
         }
         static int log_cam = -1, cam_slot = -2, cam_generic = -1;
         if (log_cam < 0) log_cam = getenv("CEUS_LOG_CAM") ? atoi(getenv("CEUS_LOG_CAM")) : 0;
@@ -4165,7 +4183,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     if (s_logged_sx[cs][cidx] != sx || s_logged_sy[cs][cidx] != sy) {
                         LOG("[fov] camera scaled: slot %d (CB%d) %s, size %llu, %s%s: fov %d -> scale %.3f\n",
                             idx, k, stage ? "fragment" : "vertex", (unsigned long long)size, how,
-                            proj_offset >= 0 ? " (+ projection)" : "", g_settings.fov, sx);
+                            proj_offset >= 0 ? " (+ projection)" : "", fset.fov, sx);
                         s_logged_sx[cs][cidx] = sx, s_logged_sy[cs][cidx] = sy;
                     }
                     if (log_cam >= 1) {
@@ -5237,10 +5255,10 @@ static bool xm_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = ENV("CEUS_VK_XFB_MIRROR");
-        int cs = g_settings.gpu_compat[GPU_XFB_MIRROR];  // (F1 > Compatibility)
+        int cs = g_settings.gpu_compat[GPU_XFB_MIRROR];  // (Settings > Graphics)
         on = e ? atoi(e) != 0 : cs != GPU_AUTO ? cs == GPU_ON : g_vk.props.vendorID != 0x1002;
         if (!on && !e) LOG("[vk] transform feedback mirror off (%s; CEUS_VK_XFB_MIRROR=1: on)\n",
-                           cs == GPU_OFF ? "F1 > Compatibility" : "this AMD GPU, F1 > Compatibility to turn it on");
+                           cs == GPU_OFF ? "Settings > Graphics" : "this AMD GPU, Settings > Graphics to turn it on");
     }
     return on && g_vk.host_import;
 }
@@ -5758,7 +5776,7 @@ static int pages_changed_outside(uint64_t addr, uint64_t size, uint32_t since, u
 static int pages_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now, bool gpu_unknown) {
     if (!size || !pt_init()) return -1;
     if (addr < gwin_base || addr - gwin_base + size > gwin_max) {
-        static int outside = -1;  // CEUS_VK_PAGES_OUTSIDE=0: unknown there, as before (F1 > Compatibility)
+        static int outside = -1;  // CEUS_VK_PAGES_OUTSIDE=0: unknown there, as before (Settings > Graphics)
         if (outside < 0) outside = gpu_feature_on(GPU_PAGES_OUTSIDE, "CEUS_VK_PAGES_OUTSIDE");
         int r = outside ? pages_changed_outside(addr, size, since, now) : -1;
         static int nlog;  // CEUS_LOG_PAGES=1 (debug): the first ranges outside the tracked window
@@ -6093,14 +6111,14 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
             wh[0] = e->tex->width; wh[1] = e->tex->height;
             {   // A shadow map drawn bigger (textures.c tex_shadow_scale) still reports the game's size to the shaders'
                 // size queries, and Pokemon Z-A spreads its 16 filter taps by (1 / that size) x a radius: the same
-                // blur in the map's coordinates at any size. F1 > Shadow sharpness (shadow_sharpness in the ini;
+                // blur in the map's coordinates at any size. Settings > Shadow sharpness (shadow_sharpness in the ini;
                 // CEUS_SHADOW_SHARP=<s> overrides it), up to the map's own scale: the depth map's size queries
                 // report s times the game's size, so the taps sit s times closer - s times less blur, as many texels
                 // wide as at the game's size. Applies at once. Only the queries see it: the reads use normalized
                 // coordinates (uvs() takes the fraction, not this scale).
                 static int env_sharp = -2;
                 if (env_sharp == -2) { const char *v = ENV("CEUS_SHADOW_SHARP"); env_sharp = v ? atoi(v) : -1; }
-                int sharp = env_sharp >= 0 ? env_sharp : g_settings.shadow_sharp;
+                int sharp = env_sharp >= 0 ? env_sharp : fset.shadow_sharp;
                 TexBackend *sb = sharp > 1 ? (TexBackend *)e->tex->backend : NULL;
                 if (sb && sb->shadow_k > 1 && (sb->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
                     float d = sharp < sb->shadow_k ? (float)sharp : sb->shadow_k;
@@ -7158,7 +7176,7 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
     draw_(r, indexed);
-    if ((g_vk.hdr || g_settings.hud_decoupling || g_settings.framegen) && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
+    if ((g_vk.hdr || fset.hud_decoupling || g_settings.framegen) && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
         hdr_snapshot(st.rt.color[0]);  // (the game's picture in the image it shows, before the HUD over it)
     PROF_ADD(prof_draw);
@@ -9004,7 +9022,7 @@ static bool fsr2_copy(Prog *pr) {
                       .w = w, .h = h, .ow = w, .oh = h, .jx = fsr2_jx, .jy = fsr2_jy, .dt_ms = fminf(fmaxf(dt, 1), 100),
                       .near_z = m[14] > 0 ? m[14] : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset};
     VkCommandBuffer sec = fsr2_cmd();
-    bool ok = (g_settings.taa == 2 ? vk_fsr3_record : vk_fsr2_record)(g_vk.phys, g_vk.dev, sec, &fr);  // (F1: FSR 3.1 or 2)
+    bool ok = (fset.taa == 2 ? vk_fsr3_record : vk_fsr2_record)(g_vk.phys, g_vk.dev, sec, &fr);  // (the setting: FSR 3.1 or 2)
     VK_CHECK(vkEndCommandBuffer(sec));
     if (!ok) return false;
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
@@ -9173,8 +9191,8 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
 // 19 is the camera's position, rows 20 / 21 hold the tangents of half the field of view). Just before the first
 // lighting draw of a frame: GTAO (shaders.c gtao.frag, after XeGTAO) from that depth into a half-size image, then a
 // depth-aware filter; when the lighting pass ends (the next begin_pass), the result - upsampled with depth weights -
-// multiplies its target: the lit image, before the sky, transparents, fog, effects and the HUD. Off by default (F1 >
-// Ambient occlusion). Test switches: CEUS_GTAO=<0-3> (the level), _RADIUS (metres, 1.5), _INTENSITY (the factor,
+// multiplies its target: the lit image, before the sky, transparents, fog, effects and the HUD. Off by default (Settings >
+// Graphics > Ambient occlusion). Test switches: CEUS_GTAO=<0-3> (the level), _RADIUS (metres, 1.5), _INTENSITY (the factor,
 // 0.85 at 100%), _FLIPY (ndc y sign, -1), _FROM=<frame> (on from that frame: A/B in one run), _DEBUG (1 the AO alone,
 // 2 the normals, 3 distance bands).
 static struct { bool pending; NvnTexture *target; VkImageView ao, depth; uint64_t frame; float pc[32]; } gtao;
@@ -9184,25 +9202,25 @@ static float gtao_env(const char *name, float def) {
     return v ? (float)atof(v) : def;
 }
 
-// F1 > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; CEUS_GTAO=<0-3> overrides it)
+// Settings > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; CEUS_GTAO=<0-3> overrides it)
 static int gtao_level(void) {
     static int env = -2;  // (read once: it is asked on every draw, and getenv is slow on Windows)
     if (env == -2) { const char *e = getenv("CEUS_GTAO"); env = e ? atoi(e) : -1; }
-    int l = env >= 0 ? env : g_settings.gtao;
+    int l = env >= 0 ? env : fset.gtao;
     return l < 0 ? 0 : l > 3 ? 3 : l;
 }
 static bool gtao_on(void) { return gtao_level() > 0; }
 
 // Screen-space indirect light (SSGI: ssgi_apply below): one bounce of the game's light from what is on screen, onto the
-// lit image after the AO. F1 > Indirect light (CEUS_SSGI=<0-3>: off, 2 / 3 / 4 slices) and its strength
+// lit image after the AO. Settings > Indirect light (CEUS_SSGI=<0-3>: off, 2 / 3 / 4 slices) and its strength
 // (_STRENGTH, 1 = 100%: one physical bounce), _RADIUS (metres, 4),
 // _DEBUG=1 (the bounce light alone).
 static struct { VkImageView albedo; } ssgi;
 static VkImageView water_probe;  // (gtao_before_lighting: the lighting's reflection cube, for water_apply_pending)
-static int ssgi_level(void) {  // (F1 > Indirect light; CEUS_SSGI=<0-3> overrides it)
+static int ssgi_level(void) {  // (Settings > Graphics > Indirect light; CEUS_SSGI=<0-3> overrides it)
     static int env = -2;  // (read once: asked on every draw)
     if (env == -2) { const char *e = getenv("CEUS_SSGI"); env = e ? atoi(e) : -1; }
-    int l = env >= 0 ? env : g_settings.ssgi;
+    int l = env >= 0 ? env : fset.ssgi;
     return l < 0 ? 0 : l > 3 ? 3 : l;
 }
 static bool ssgi_on(void) { return ssgi_level() > 0; }
@@ -9258,15 +9276,15 @@ static void gtao_before_lighting(Prog *pr) {
     memcpy(pc + 16, c + 19 * 4, 4 * sizeof(float));  // cam
     uint32_t aw = (db->width + 1) / 2, ah = (db->height + 1) / 2;
     pc[20] = gtao_env("CEUS_GTAO_RADIUS", 1.5f);
-    // F1 > Ambient occlusion strength (ambient_occlusion_strength, percent: 25-100; 100 = 0.85, the look tuned on
+    // Settings > Ambient occlusion strength (ambient_occlusion_strength, percent: 25-100; 100 = 0.85, the look tuned on
     // Lumiose's streets); CEUS_GTAO_INTENSITY=<0-2> sets the factor itself
-    pc[21] = getenv("CEUS_GTAO_INTENSITY") ? gtao_env("CEUS_GTAO_INTENSITY", 0.85f) : 0.85f * g_settings.gtao_strength / 100.0f;
+    pc[21] = getenv("CEUS_GTAO_INTENSITY") ? gtao_env("CEUS_GTAO_INTENSITY", 0.85f) : 0.85f * fset.gtao_strength / 100.0f;
     pc[22] = gtao_env("CEUS_GTAO_FLIPY", -1.0f);  // (Z-A: ndc y up - screen y down)
     pc[23] = 0;  // (one noise pattern: with no temporal accumulation, a pattern changing per frame flickered)
     pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)db->width; pc[27] = (float)db->height;
     pc[28] = fabsf(c[20 * 4 + 0]); pc[29] = fabsf(c[21 * 4 + 1]);  // tan(half fov) x / y
-    if (g_settings.fov >= FOV_MIN && g_settings.fov <= FOV_MAX && g_settings.fov != FOV_DEFAULT) {
-        float fov_scale = tanf(30.0f * (float)M_PI / 180.0f) / tanf(((float)g_settings.fov * 0.5f) * (float)M_PI / 180.0f);
+    if (fset.fov >= FOV_MIN && fset.fov <= FOV_MAX && fset.fov != FOV_DEFAULT) {
+        float fov_scale = tanf(30.0f * (float)M_PI / 180.0f) / tanf(((float)fset.fov * 0.5f) * (float)M_PI / 180.0f);
         pc[28] /= fov_scale;
         pc[29] /= fov_scale;
     }
@@ -9346,7 +9364,7 @@ static void ssgi_apply(TexBackend *tb) {
     uint32_t w = (uint32_t)pc[26], h = (uint32_t)pc[27], hw = (w + 1) / 2, hh = (h + 1) / 2;
     if (!w || !h || !gtao.depth) return;
     pc[20] = gtao_env("CEUS_SSGI_RADIUS", 4.0f);
-    pc[21] = getenv("CEUS_SSGI_STRENGTH") ? gtao_env("CEUS_SSGI_STRENGTH", 1.0f) : g_settings.ssgi_strength / 100.0f;
+    pc[21] = getenv("CEUS_SSGI_STRENGTH") ? gtao_env("CEUS_SSGI_STRENGTH", 1.0f) : fset.ssgi_strength / 100.0f;
     pc[24] = (float)hw, pc[25] = (float)hh;
     pc[30] = gtao_env("CEUS_SSGI_DEBUG", 0);
     pc[31] = (float)(ssgi_level() + 1);
@@ -9373,14 +9391,14 @@ static void ssgi_apply(TexBackend *tb) {
 // blended, writing its depth, and reading the scene's depth (for its soft edges) - with no reflection of the world
 // around it. Before the frame's first such draw the depth and the lit image are copied (water_before); once the
 // game moves on to another target (begin_pass), wherever the depth changed is the water's surface, and
-// water_ssr.frag blends what it mirrors onto it (water_apply). F1 > Water reflections; CEUS_WATER=0 / 1 overrides
+// water_ssr.frag blends what it mirrors onto it (water_apply). Settings > Water reflections; CEUS_WATER=0 / 1 overrides
 // it, _STRENGTH (1), _DEBUG=1 (the reflection alone).
 static struct { bool pending; uint64_t frame; NvnTexture *target, *depth; TexBackend dsnap, csnap; } water;
 
 static bool water_on(void) {
     static int env = -2;
     if (env == -2) { const char *e = getenv("CEUS_WATER"); env = e ? atoi(e) != 0 : -1; }
-    return env >= 0 ? env : g_settings.water_ssr;
+    return env >= 0 ? env : fset.water_ssr;
 }
 
 // A water surface: blended onto the lit image, writing depth, reading a depth texture
@@ -9485,7 +9503,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     // higher resolutions looked worse than 2x. A box filter over each window pixel's whole footprint instead.
     bool down = !fsr && ow && oh && (ow + 1 < cw || oh + 1 < ch);
     *upscaled = fsr || down;  // (the result fills the window: no contents' scale left for the present)
-    // F1 Sharpening (FSR 1's RCAS, settings.h SHARPEN_*): RCAS's strength in stops (0: strongest; < 0: none). Auto:
+    // The Sharpening setting (FSR 1's RCAS, settings.h SHARPEN_*): RCAS's strength in stops (0: strongest; < 0: none). Auto:
     // AMD's default 0.2 after an FSR upscale only, as before; Low / Medium / High also after the box downscale or on
     // the image at its own size.
     static const float stops[SHARPEN_N] = {0.2f, -1, 1.0f, 0.5f, 0.1f};
@@ -9566,7 +9584,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     // Dynamic: the image occupies the top-left part of the texture; FSR maps that part to its whole output, otherwise
     // the present samples the part
     float fx = b->scalable && b->ax > 0 ? b->sx / b->ax : 1, fy = b->scalable && b->ay > 0 ? b->sy / b->ay : 1;
-    if (g_vk.hdr || g_settings.hud_decoupling || g_settings.framegen) {  // (vk_hdr_encode: where the game image is, to find its HUD)
+    if (g_vk.hdr || fset.hud_decoupling || g_settings.framegen) {  // (vk_hdr_encode: where the game image is, to find its HUD)
         hdr_game = b;
         float g[12] = {vx, vy, vw > 0 ? 1 / vw : 0, vh > 0 ? 1 / vh : 0, pv[4] * fx, pv[5] * fy, pv[6] * fx, pv[7] * fy, pv[0]};
         memcpy(hdr_place, g, sizeof hdr_place);
@@ -9673,7 +9691,7 @@ void vk_framegen_draw(VkCommandBuffer cb, TexBackend *prev, TexBackend *curr, fl
     pc[8] = blend; // cfg.x
     pc[9] = 0; pc[10] = 0; pc[11] = 0;
     pc[12] = 0; pc[13] = 0;
-    pc[14] = (s_prev && s_curr && g_settings.hud_decoupling) ? 1.0f : 0.0f; // flags.z (HUD decoupling active)
+    pc[14] = (s_prev && s_curr && fset.hud_decoupling) ? 1.0f : 0.0f; // flags.z (HUD decoupling active)
     pc[15] = pv[0]; // flags.w (flip)
 
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -9725,7 +9743,7 @@ static void hdr_snapshot(NvnTexture *t) {
     vk_full_barrier(cb);
 }
 
-// HDR output (F1 > Video > HDR; device.c vk_frame_end): the window's SDR image (sdr; base: its copy from before the
+// HDR output (Settings > HDR; device.c vk_frame_end): the window's SDR image (sdr; base: its copy from before the
 // overlay, or none) -> the window's HDR image (dst, g_vk.hdr_format) through hdr.frag. Its push constants: the game
 // image's place in the window and its uv crop (vk_present_draw), paper white / 80, peak / paper white, the knee
 // (CEUS_HDR_KNEE, linear; 0.45), and the flags. Without the game's picture before its HUD (the start screen, no

@@ -1,6 +1,6 @@
 // Cheats for Pokémon Legends: Arceus, in Atmosphere's format (atmosphere/contents/01001F5010DFA000/cheats/<build ID>.txt:
 // "{Master code}" / "[Name]" headers, then dmnt cheat VM opcodes as hex words). The player drops the file (or the whole
-// atmosphere folder) into the cheats folder next to the program and turns cheats on in F1 > Cheats.
+// atmosphere folder) into the cheats folder next to the program and turns cheats on in Settings > Cheats.
 //
 // A recompiled game doesn't run its ARM64 code from memory, so the cheats split in two (cheat_classify):
 //  - code cheats: static writes (opcode 0) into the main module's code (text segment) - new instructions, a code cave

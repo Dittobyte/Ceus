@@ -1,7 +1,7 @@
 // Ceus's own settings in the game's settings screen, through the same API mods use (runtime/settings_api.h). The values
 // stay in g_settings / ceus.ini (runtime/settings.c): get and set below read and write them there, on_change applies
 // what doesn't follow by itself. Descriptions: 120 characters at most (the game's info box is small).
-// Key and button bindings are not here (Dittobyte Launcher has them), nor 60 fps (off for everyone).
+// Key and button bindings are not here (the F1 menu has them), nor 60 fps (off for everyone).
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdlib.h>
@@ -330,8 +330,8 @@ static void controls(void) {
     const char *confirm[] = {TR("Game layout", "Layout do jogo"), TR("Controller convention", "Padrão do controle")};
     ADD(.id = "ceus.menu_confirm", .tab = "controls", .label = TR("Confirm button", "Botão de confirmar"), CHOICES(confirm),
         INT(menu_confirm), .default_value = MENU_CONFIRM_CONTROLLER,
-        .description = TR("The button that confirms on Ceus's own screens, such as the name keyboard.",
-                          "O botão que confirma nas telas do próprio Ceus, como o teclado de nomes."));
+        .description = TR("The button that confirms on Ceus's own screens, such as the F1 menu.",
+                          "O botão que confirma nas telas do próprio Ceus, como o menu F1."));
     ADD(.id = "ceus.background_input", .tab = "controls", .label = TR("Background input", "Comandos em segundo plano"), TOGGLE,
         BOOL(bg_input), .on_change = on_background,
 #ifndef __APPLE__
@@ -347,8 +347,8 @@ static void controls(void) {
     const char *cam[] = {TR("Off", "Desligado"), TR("Hold the right button", "Segurando o botão direito"), TR("Always", "Sempre")};
     ADD(.id = "ceus.mouse_camera", .tab = "controls", .label = TR("Mouse camera", "Câmera com o mouse"), CHOICES(cam),
         INT(mouse_camera), .default_value = MOUSE_CAM_CAPTURED,
-        .description = TR("Always: the mouse turns the camera and its buttons play. Switch windows to free the cursor.",
-                          "Sempre: o mouse gira a câmera e seus botões jogam. Troque de janela para soltar o cursor."));
+        .description = TR("Always: the mouse turns the camera and its buttons play. F1 or Esc frees the cursor.",
+                          "Sempre: o mouse gira a câmera e seus botões jogam. F1 ou Esc solta o cursor."));
     ADD(.id = "ceus.mouse_sens", .tab = "controls", .label = TR("Mouse camera speed", "Velocidade da câmera com o mouse"),
         .type = CEUS_SETTING_SLIDER, .min = 0.1, .max = 5, .step = 0.05, .format = "%.2f", .default_value = 1, VIA(sens),
         .description = TR("How fast the mouse turns the camera.", "O quanto o mouse gira a câmera."));

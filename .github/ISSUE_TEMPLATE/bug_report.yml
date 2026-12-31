@@ -51,7 +51,7 @@ body:
     id: mods
     attributes:
       label: Mods and cheats
-      description: Which mods are on and which cheats (F1 > Cheats)? Write "none" if none.
+      description: Which mods are on and which cheats (Settings > Cheats in the game)? Write "none" if none.
       placeholder: none
     validations:
       required: true

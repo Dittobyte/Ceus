@@ -217,6 +217,7 @@ static void boot(const char *root) {
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
+    { extern void ceus_settings_rows_init(void); ceus_settings_rows_init(); }  // our entries in the game's settings screen
     kernel_init();
     dispatch_init();
 

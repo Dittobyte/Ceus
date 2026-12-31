@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #include "hle.h"
 #include "input_bind.h"
@@ -40,7 +42,7 @@ bool gpu_feature_on(int feature, const char *env) {
     // Robust access 2 stays off only with AMD's own Windows driver (that RX 9070 XT). On Linux the driver is Mesa's RADV,
     // which needs it: without it a draw with an empty buffer or descriptor makes RADV read address 0 - an RX 6900 XT on
     // Mesa 26.3 crashed in vkCmdDraw on the first frames (issue #37; the invisible game of #39 on a Steam Machine is
-    // likely the same). F1 > Compatibility or CEUS_VK_ROBUST2=0/1 still decides.
+    // likely the same). Settings > Graphics or CEUS_VK_ROBUST2=0/1 still decides.
 #ifdef _WIN32
     if (g_gpu_vendor == 0x1002 && feature == GPU_ROBUST2) return false;
 #endif
@@ -442,10 +444,8 @@ void settings_load(void) {
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
-void settings_save(void) {
-    FILE *f = fopen(SETTINGS_FILE, "w");
-    if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
-    fprintf(f, "# Ceus settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
+static void write_settings(FILE *f) {
+    fprintf(f, "# Ceus settings (change them in the game's settings screen or in Dittobyte Launcher)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
@@ -547,7 +547,32 @@ void settings_save(void) {
     static const char *const ui_lang[] = {"auto", "en", "pt"};
     fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_PT ? g_settings.ui_lang : 0]);
     fprintf(f, "mods_order = %s\nmods_off = %s\n", g_settings.mods_order, g_settings.mods_off);
-    fclose(f);
+}
+
+#ifdef _WIN32
+__declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to, unsigned long flags);
+#endif
+// Any thread. Written beside the file, then moved over it: a crash leaves the old file or the new one, never half of one
+void settings_save(void) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    char tmp[4096];
+    int n = snprintf(tmp, sizeof tmp, "%s.tmp", SETTINGS_FILE);
+    FILE *f = n < (int)sizeof tmp ? fopen(tmp, "w") : NULL;
+    bool ok = f != NULL;
+    if (f) {
+        write_settings(f);
+        ok = !ferror(f) && fflush(f) == 0 && fsync(fileno(f)) == 0;
+        ok &= fclose(f) == 0;
+#ifdef _WIN32
+        ok = ok && MoveFileExA(tmp, SETTINGS_FILE, 1 | 8);  // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+#else
+        ok = ok && rename(tmp, SETTINGS_FILE) == 0;
+#endif
+        if (!ok) remove(tmp);
+    }
+    if (!ok) LOG("[settings] cannot write %s\n", SETTINGS_FILE);
+    pthread_mutex_unlock(&lock);
 }
 
 #ifdef _WIN32

@@ -7,7 +7,7 @@
 //
 // Its own thread, started at boot (main.c): while Discord isn't running it tries again every RETRY_S seconds without a
 // word (one log line per change), and refreshes the activity every UPDATE_S seconds. The
-// activity goes away by itself when the game closes (Discord drops it with the connection). Off: F1 > Game "Discord
+// activity goes away by itself when the game closes (Discord drops it with the connection). Off: Settings > Game "Discord
 // status" (discord_presence = 0 in ceus.ini) or CEUS_DISCORD=0. CEUS_DISCORD_APP_ID sets the Ceus application ID.
 #ifdef _WIN32
 #include <windows.h>
@@ -176,7 +176,7 @@ static void *presence_main(void *arg) {
             ok = activity_send(c, started);
             if (ok) sleep_s(UPDATE_S);
         }
-        if (!g_settings.discord && ok) {  // (turned off in F1: an activity-less SET_ACTIVITY clears it now)
+        if (!g_settings.discord && ok) {  // (turned off in the settings: an activity-less SET_ACTIVITY clears it now)
             char off[128];
             snprintf(off, sizeof off, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"off\",\"args\":{\"pid\":%ld}}", self_pid());
             if (frame_send(c, OP_FRAME, off)) frame_drop(c);
