@@ -50,7 +50,7 @@ GEN_SRC  := $(strip $(wildcard $(GEN)/main/*.c) $(wildcard $(GEN)/sdk/*.c) $(wil
 GEN_OBJ  := $(patsubst %.c,$(B)/obj/%.o,$(patsubst $(GEN)/%,%,$(GEN_SRC))) $(B)/obj/tools/gamelib_entry.o
 RT_SRC   := $(wildcard runtime/*.c runtime/*.cpp) $(wildcard runtime/hle/*.c) $(wildcard runtime/services/*.c) \
             $(wildcard runtime/nvn/*.c) $(wildcard runtime/nvn/maxwell/*.c) runtime/platform/$(PLATFORM).c
-RT_HDRS  := $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) \
+RT_HDRS  := modloader/src/cm_api.h modloader/core/include/modtopia/modtopia_host.h $(wildcard runtime/*.h runtime/game_addresses/*.h) $(wildcard runtime/platform/*.h) $(wildcard runtime/nvn/*.h) \
             $(wildcard runtime/nvn/maxwell/*.h) $(wildcard runtime/nvn/vulkan/*.h) $(wildcard runtime/ui/*.h)
 UI_SRC   := $(wildcard runtime/ui/*.mm)
 UI_OBJ   := $(patsubst runtime/%.mm,$(B)/rt/%.o,$(UI_SRC))
@@ -91,6 +91,7 @@ BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
 UIFLAGS  := -x c++  # the .mm UI sources are plain C++ apart from __APPLE__ blocks
 GAMELIB  := $(B)/ceusgame.so
+MODLOADER := $(B)/modloader/libceus-modloader.so
 GAMELIB_LDFLAGS := -shared -fuse-ld=lld  # (the runtime functions it calls: the app's own, -rdynamic)
 GAMELIB_SHARED := -shared
 else
@@ -112,6 +113,7 @@ UIFLAGS  := -x c++ $(OSFLAGS)  # the .mm UI sources are plain C++ apart from __A
 GAMELIB  := $(B)/ceusgame.dll
 # the runtime functions it calls: exported by the .exe, linked through its import library
 LDFLAGS  += -Wl,--export-all-symbols -Wl,--out-implib,$(B)/Ceus.dll.a
+MODLOADER := $(B)/modloader/ceus-modloader.dll
 GAMELIB_LDFLAGS := -shared -fuse-ld=lld $(B)/Ceus.dll.a
 GAMELIB_SHARED := -shared  # (+ the import library: runtime/gamebuild.c)
 endif
@@ -137,7 +139,29 @@ RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC)
 
-all: $(EXE) $(if $(GEN_SRC),$(GAMELIB))
+all: $(EXE) $(MODLOADER) $(if $(GEN_SRC),$(GAMELIB))
+
+# The Ceus Mod Loader (modloader/): a library of its own, next to the app in modloader/, which the app also runs without.
+# It uses nothing of the app's, so it can be replaced alone (runtime/modloader_host.c). Not made on macOS.
+ML_DIR   := $(B)/modloader
+ML_SRC   := $(wildcard modloader/core/src/*.c modloader/src/*.c)
+ML_OBJ   := $(patsubst modloader/%.c,$(B)/ml/%.o,$(ML_SRC))
+ML_HDRS  := $(wildcard modloader/core/src/*.h modloader/core/include/modtopia/*.h modloader/src/*.h)
+ML_VERSION := $(strip $(shell cat modloader/VERSION))
+ML_FLAGS := -std=gnu11 -O2 -g -Wall -Wextra -fno-strict-aliasing -fvisibility=hidden -Imodloader/core/include -Imodloader/core/src \
+            -Imodloader/src -DCM_VERSION='"$(ML_VERSION)"' $(if $(filter linux,$(PLATFORM)),-fPIC,-D_FILE_OFFSET_BITS=64)
+$(B)/ml/%.o: modloader/%.c $(ML_HDRS) modloader/VERSION
+	@mkdir -p $(dir $@)
+	$(CC) $(ML_FLAGS) -c $< -o $@
+$(ML_DIR)/ceus-modloader.dll: $(ML_OBJ)
+	@mkdir -p $(ML_DIR)
+	$(CC) -shared -static -fuse-ld=lld -o $@.tmp $^ && mv -f $@.tmp $@
+	cp modloader/VERSION $(ML_DIR)/VERSION && cp modloader/core/LICENSE $(ML_DIR)/LICENSE-modtopia.txt
+$(ML_DIR)/libceus-modloader.so: $(ML_OBJ)
+	@mkdir -p $(ML_DIR)
+	$(CC) -shared -fuse-ld=lld -Wl,-z,defs -o $@.tmp $^ -lpthread -ldl -lm && mv -f $@.tmp $@
+	cp modloader/VERSION $(ML_DIR)/VERSION && cp modloader/core/LICENSE $(ML_DIR)/LICENSE-modtopia.txt
+modloader: $(MODLOADER)
 
 $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h runtime/simd.h runtime/simd_fp.h
 	@mkdir -p $(dir $@)
@@ -367,7 +391,7 @@ appimages:
 smoketest:
 	tools/linux/smoketest.sh
 
-.PHONY: dmg all gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest
+.PHONY: dmg all modloader gen gen-helper gen-objs runtime-objs deps deps-windows app dist rando-helper appimage appimages smoketest
 
 build/test_shaders: tools/test_shaders.m runtime/nvn/maxwell/translate.c runtime/nvn/maxwell/shader.h
 	clang -O1 -fobjc-arc -framework Metal -framework Foundation -o $@ tools/test_shaders.m runtime/nvn/maxwell/translate.c

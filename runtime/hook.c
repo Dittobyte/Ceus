@@ -218,14 +218,18 @@ static const char *hook_add(uint64_t addr, GameHookFn fn, GuestFn *original) {  
     return NULL;
 }
 
-bool game_hook(uint64_t addr, GameHookFn fn, GuestFn *original, const char *name) {
+const char *game_hook_try(uint64_t addr, GameHookFn fn, GuestFn *original) {
     GuestFn none;
     if (!original) original = &none;
     pthread_mutex_lock(&g_lock);
     const char *why = fn ? hook_add(addr, fn, original) : "no hook function";
     pthread_mutex_unlock(&g_lock);
+    if (why) *original = NULL;
+    return why;
+}
+bool game_hook(uint64_t addr, GameHookFn fn, GuestFn *original, const char *name) {
+    const char *why = game_hook_try(addr, fn, original);
     if (!why) return true;
-    *original = NULL;
     LOG("[hook] %s: can't hook the game function at %llx: %s\n", name ? name : "?", (unsigned long long)addr, why);
     return false;
 }

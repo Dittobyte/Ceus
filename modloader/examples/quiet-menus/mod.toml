@@ -1,0 +1,22 @@
+id = "quiet_menus"
+name = "Quiet Menus"
+version = "1.0.0"
+authors = ["The Ceus contributors"]
+description = "An example of a code mod: the menus make no sounds."
+license = "MIT"
+game = ["1.1.1"]
+affects = "audio"
+
+[[settings]]
+key = "quiet"
+type = "bool"
+default = true
+label = "Mute menu sounds"
+description = "Buttons, cursors and tabs make no sound."
+
+# The game calls this function for every sound of a menu, with the sound's name in x0. It returns 0 when there is nothing to play.
+[[hooks."1.1.1"]]
+name = "menu_sound"
+target = "main+0x27354b0"
+word = 0xd10283ff
+kind = "take_over"

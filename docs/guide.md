@@ -36,6 +36,7 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 
 ### Graphics & Upscaling
 - **Settings in the game's own screen**: open the game's settings to find Ceus's tabs next to the game's own: **Video**, **Graphics**, **Audio**, **Controls**, **Game** and **Cheats**. What you choose before playing, such as the game files, is in Dittobyte Launcher. **F1** opens a small menu to rebind buttons and keys, see the shortcuts and check live information. Modders can add their own entries: see [Settings for mods](settings-api.md).
+- **Mods**: put them in the `mods` folder and play. Mods that change the same file work together, and each mod has a switch in the **Mods** tab of the settings. See [Mods](mods/index.md).
 - **Native In-Engine Draw Distance**: Adjustable entity and vegetation rendering radius in C code without external mods (*Standard 1x*, *High 2.5x*, *Ultra 4x*). Wild Pokémon and NPC spawn distance up to 150m, trees visible up to 800m.
 - **Hisui Color Enhancement & Tonemapper**: High-fidelity Vulkan presentation post-processing filters (*Hisui Vibrant* and *Hisui Cinematic*) removing the washed-out gray haze with zero CPU overhead.
 - **Intel XeSS (Xe Super Sampling)**: AI neural upscaling accelerated by hardware XMX engines on Intel Arc GPUs (Ultra Performance to Native AA).

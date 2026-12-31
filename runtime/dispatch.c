@@ -99,17 +99,19 @@ uint64_t guest_sym(const char *name) {
 }
 
 static uint64_t hle_next = HLE_HEAP;
-RT_ON_RESET(hle_heap_reset) { hle_next = HLE_HEAP; }  // (guest memory, wiped by the reboot)
+RT_ON_RESET(hle_heap_reset) { __atomic_store_n(&hle_next, HLE_HEAP, __ATOMIC_RELEASE); }  // (guest memory, wiped by the reboot)
+uint64_t hle_heap_end(void) { return __atomic_load_n(&hle_next, __ATOMIC_ACQUIRE); }
 
 void *hle_alloc(uint64_t size) {
     static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    uint64_t step = (size + 63) & ~63ull;
     pthread_mutex_lock(&m);
-    uint64_t a = hle_next;
-    hle_next += (size + 63) & ~63ull;
-    if (hle_next > HLE_HEAP + HLE_HEAP_SIZE) FATAL("HLE heap exhausted\n");
-    pthread_mutex_unlock(&m);
-    plat_commit(a, size);
+    uint64_t a = hle_next, next = a + step;
+    if (step < size || next > HLE_HEAP + HLE_HEAP_SIZE) FATAL("HLE heap exhausted\n");
+    plat_commit(a, step);
     memset((void *)a, 0, size);
+    __atomic_store_n(&hle_next, next, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&m);
     return (void *)a;
 }
 

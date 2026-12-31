@@ -1,0 +1,8 @@
+id = "lucky_charm"
+name = "Lucky Charm"
+version = "1.0.0"
+authors = ["The Ceus contributors"]
+description = "An example of a changes file: the Shiny Charm and a perfect Pokédex page give more tries for a shiny Pokémon."
+license = "MIT"
+game = ["1.1.1"]
+affects = "gameplay"

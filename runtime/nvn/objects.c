@@ -988,6 +988,7 @@ NVN(nvnQueuePresentTexture) {
         }
         pace_present();
         backend_present(HOST(NvnTexture, w->textures[i]));
+        { extern void modloader_frame(void); modloader_frame(); }  // (mods: once a frame, on this thread)
         if (i < 8) w->present_seq[i] = renderer_fence_seq();  // (the submission just presented)
     }
 }

@@ -188,7 +188,9 @@ static void teardown(void) {
     for (const ResetFn *p = start; p < stop; p++)
         if (*p) { (*p)(); n++; }
     kernel_reset();
+    { extern void modloader_guest_mem_save(void); modloader_guest_mem_save(); }  // (guest threads stopped: keep mods' guest_alloc)
     if (!plat_reset_guest(GUEST_LO, GUEST_HI)) FATAL("cannot reset guest memory\n");
+    { extern void modloader_guest_mem_restore(void); modloader_guest_mem_restore(); }
     backend_guest_memory_reset();
     g_nmodules = 0;
     g_reboot = RT_REBOOT_NONE;
@@ -241,6 +243,7 @@ static void boot(const char *root) {
     g_game_is_la = g_program_id == 0x01006BB00C6F0000ull;
     if (!g_game_is_la) LOG("[ceus] Pokémon Legends: Arceus native runtime active\n");
     if (!g_game_is_la) { extern void ceus_cheats_boot(void); ceus_cheats_boot(); }  // (runtime/ceus_cheats.c: code cheats' writes in the image)
+    { extern void modloader_boot(void); modloader_boot(); }  // (runtime/modloader_host.c: mods, their code and hooks)
     game_hooks_boot();  // (runtime/hook.c: before any guest thread runs)
     { extern void discord_presence_start(void); discord_presence_start(); }  // (runtime/discord_presence.c: its own thread)
     LOG("main thread: prio %d, stack 0x%x, program 0x%016llx\n", prio, stack_size, (unsigned long long)g_program_id);
