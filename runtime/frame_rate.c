@@ -57,6 +57,13 @@
 #define FN_MESH_SET_MAT  0x2a3781cull  // mesh_set_world_matrix(mesh, mat4x4*) -> scale+f0, quat+100, pos+110
 #define FN_SKEL_UPDATE   0x2a6ba60ull  // skeleton_update_and_upload(skeleton) -> bones at [skel+0x2a8]
 #define FN_SKEL_DTOR     0x29ab84cull  // ~SkeletonComponent (evicts cached skeleton before destruction)
+// Step 5c VFX camera & emitter smoothing hooks:
+#define FN_VFX_VIEW_INIT 0x2b94d28ull  // VFX view table setup (creates 2b975ac jobs in slot 1 by oversight)
+#define FN_VFX_VIEW_UPD  0x2b975acull  // VFX ViewParam copy from g_view_manager (must run in slot 0)
+#define FN_VFX_COMP_LATE 0x2b924acull  // EffectComponent::LateUpdate (slot 0, calls 2b91034 + 1667f0)
+#define FN_VFX_COMP_XFM  0x2b91034ull  // EffectComponent world/bone transform builder
+#define FN_VFX_SET_MAT   0x01667f0ull  // nn::vfx::EmitterSet::SetMatrix(emitter_set, mat4x4*)
+#define FN_SKEL_GET_BONE 0x2a6962cull  // Skeleton::GetBoneMatrix(skel, bone_idx) -> ptr into [skel+0x2a8]
 // CSV-only (CEUS_SMOOTH60_CSV) player mesh/skeleton identity observers:
 #define FN_MODEL_LATE    0x2997c94ull  // model_update_lod_mesh (slot 0)
 #define FN_SKEL_LATE     0x29abf80ull  // skeleton_component_late_update (slot 0)
@@ -187,6 +194,7 @@ static _Atomic uint32_t g_log_water_bits, g_log_cloud_bits, g_log_star_bits, g_l
 static _Atomic uint64_t g_cam_mix_cnt, g_cam_cut_cnt;
 static _Atomic uint64_t g_obj_mix_cnt, g_obj_cut_cnt;
 static _Atomic uint64_t g_skel_mix_cnt, g_skel_cut_cnt;
+static _Atomic uint64_t g_vfx_view_cnt, g_emit_mix_cnt, g_emit_cut_cnt;
 
 // Developer-only per-drawn-frame CSV (CEUS_SMOOTH60_CSV=<path>); NULL when off (zero runtime cost).
 typedef struct {
@@ -194,6 +202,7 @@ typedef struct {
     bool drop;
     float cam_pos[3], cam_fwd[3];
     float player_pos[3], bone_pos[3];
+    float vfx_cam_pos[3];
 } CsvSample;
 
 #define CSV_FIFO_CAP 16
@@ -243,6 +252,13 @@ static void csv_record_bone(const float *bone_mats, uint32_t nbones) {
     pthread_mutex_unlock(&g_csv_lock);
 }
 
+static void csv_record_vfx_cam(const float p[3]) {
+    if (!g_csv_fp) return;
+    pthread_mutex_lock(&g_csv_lock);
+    g_csv_cur.vfx_cam_pos[0] = p[0]; g_csv_cur.vfx_cam_pos[1] = p[1]; g_csv_cur.vfx_cam_pos[2] = p[2];
+    pthread_mutex_unlock(&g_csv_lock);
+}
+
 // Snapshot this rendered frame's exact phase & drawn transforms at the end of render job 29d9130,
 // so pace_present() on the present thread emits the exact matching frame without 1-frame pipeline shift.
 static void csv_push_frame(void) {
@@ -275,12 +291,13 @@ static void csv_emit_frame(uint64_t frame) {
         s.inter = atomic_load_explicit(&g_in_inter, memory_order_acquire);
         s.drop = atomic_load_explicit(&g_last_dropped_i, memory_order_acquire);
     }
-    fprintf(g_csv_fp, "%llu,%c,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+    fprintf(g_csv_fp, "%llu,%c,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
             (unsigned long long)frame, s.inter ? 'I' : 'T', s.drop ? 1 : 0,
             s.cam_pos[0], s.cam_pos[1], s.cam_pos[2],
             s.cam_fwd[0], s.cam_fwd[1], s.cam_fwd[2],
             s.player_pos[0], s.player_pos[1], s.player_pos[2],
-            s.bone_pos[0], s.bone_pos[1], s.bone_pos[2]);
+            s.bone_pos[0], s.bone_pos[1], s.bone_pos[2],
+            s.vfx_cam_pos[0], s.vfx_cam_pos[1], s.vfx_cam_pos[2]);
     if ((++g_csv_rows & 31) == 0) fflush(g_csv_fp);
     pthread_mutex_unlock(&g_csv_lock);
 }
@@ -741,6 +758,143 @@ static void mix_bone_mat4(const float a[16], const float b[16], float out[16]) {
     out[15] = 1.0f;
 }
 
+// Copy the unmixed tick-N bone matrix if `skel` currently holds blended bones in [skel+0x2a8],
+// so bone-attached emitters (2b91034) always receive pure tick-N transforms regardless of component order.
+static bool skel_copy_cur_bone(uint64_t skel, uint64_t bone_ptr, float out[16]) {
+    if (!skel || !bone_ptr) return false;
+    uint32_t h = (uint32_t)(((skel >> 6) * 11400714819323198485ull) >> (64 - SKEL_TAB_BITS));
+    uint32_t base = h & ~7u;
+    _Atomic bool *lk = &g_skel_locks[(base >> 3) & (SKEL_STRIPES - 1)];
+    bool found = false;
+    spin_lock(lk);
+    for (uint32_t i = 0; i < 8; i++) {
+        SkelEntry *p = &g_skels[base + i];
+        if (p->key == skel) {
+            if (p->mixed_active && p->cur_mats && p->bone_buf && bone_ptr >= p->bone_buf) {
+                uint64_t diff = bone_ptr - p->bone_buf;
+                uint64_t idx = diff >> 6;
+                if ((diff & 63ull) == 0 && idx < (uint64_t)p->nbones) {
+                    memcpy(out, p->cur_mats + idx * 16u, 64u);
+                    found = true;
+                }
+            }
+            break;
+        }
+    }
+    spin_unlock(lk);
+    return found;
+}
+
+// ---- Step 5c: VFX emitter smoothing at 1667f0 (nn::vfx::EmitterSet::SetMatrix, called from slot-0 2b924ac)
+// Keeps emitters attached to moving objects or bones at the drawn position (halfway on T, exact tick N on I).
+#define EMIT_TAB_BITS 11
+#define EMIT_TAB_SIZE (1u << EMIT_TAB_BITS)  // 2048 slots (8-way linear probe)
+#define EMIT_STRIPES  32
+
+typedef struct {
+    uint64_t key;
+    uint64_t last_tick;
+    uint32_t gen;
+    uint32_t emit_gen;  // [emitter_set + 0x2c]: differentiates recycled addresses on spawn
+    uint8_t has_prev;
+    float prev[16];
+    float cur[16];
+} EmitEntry;
+
+static EmitEntry g_emits[EMIT_TAB_SIZE];
+static _Atomic bool g_emit_locks[EMIT_STRIPES];
+static _Atomic uint32_t g_emit_gen = 1;
+static __thread bool g_in_vfx_comp_late;
+static __thread bool g_in_vfx_attach;
+static __thread float g_vfx_unmixed_bone[16];
+static __thread float g_vfx_mix_mat[16];
+
+static void emit_clear_history(void) {
+    atomic_fetch_add_explicit(&g_emit_gen, 1, memory_order_release);
+}
+
+static bool emit_should_cut(const float a[16], const float b[16], bool *moved_out) {
+    float dx = b[12] - a[12], dy = b[13] - a[13], dz = b[14] - a[14];
+    float d2 = dx*dx + dy*dy + dz*dz;
+    if (d2 > 16.0f) return true;  // > 4.0 m in one tick -> warp/teleport cut
+    float trace = 0.0f;
+    bool moved = d2 > 1e-10f;
+    for (int col = 0; col < 3; col++) {
+        const float *ca = a + col * 4, *cb = b + col * 4;
+        float la = sqrtf(ca[0]*ca[0] + ca[1]*ca[1] + ca[2]*ca[2]);
+        float lb = sqrtf(cb[0]*cb[0] + cb[1]*cb[1] + cb[2]*cb[2]);
+        float ds = fabsf(lb - la);
+        if (ds > 0.5f * fmaxf(1.0f, lb)) return true;  // > 50% scale jump -> cut
+        if (ds > 1e-5f) moved = true;
+        if (la > 1e-5f && lb > 1e-5f) {
+            float dot = (ca[0]*cb[0] + ca[1]*cb[1] + ca[2]*cb[2]) / (la * lb);
+            trace += dot;
+            if (dot < 0.999999f) moved = true;
+        } else {
+            trace += 1.0f;
+        }
+    }
+    if (trace < 1.0f) return true;  // > 90 deg rotation in one tick (1 + 2*cos(90) = 1) -> cut
+    *moved_out = moved;
+    return false;
+}
+
+static bool emit_on_set_mat(uint64_t emitter_set, const float cur[16], float out[16]) {
+    if (!emitter_set || !atomic_load_explicit(&g_mode, memory_order_relaxed) ||
+        frame_rate_is_inter_frame() || LD8(MAIN_BASE + G_MAP_JUMP_FLAG)) {
+        return false;
+    }
+    uint32_t emit_gen = LD32(emitter_set + 0x2c);
+    uint32_t gen = atomic_load_explicit(&g_emit_gen, memory_order_acquire);
+    uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    uint32_t h = (uint32_t)(((emitter_set >> 6) * 11400714819323198485ull) >> (64 - EMIT_TAB_BITS));
+    uint32_t base = h & ~7u;
+    _Atomic bool *lk = &g_emit_locks[(base >> 3) & (EMIT_STRIPES - 1)];
+    bool mixed = false;
+    spin_lock(lk);
+    EmitEntry *e = NULL, *empty = NULL, *oldest = &g_emits[base];
+    for (uint32_t i = 0; i < 8; i++) {
+        EmitEntry *p = &g_emits[base + i];
+        if (p->gen == gen && p->key == emitter_set) { e = p; break; }
+        if (p->gen != gen && !empty) empty = p;
+        if (p->last_tick < oldest->last_tick) oldest = p;
+    }
+    if (!e) {
+        e = empty ? empty : oldest;
+        e->key = emitter_set;
+        e->gen = gen;
+        e->emit_gen = emit_gen;
+        e->last_tick = 0;
+        e->has_prev = 0;
+    } else if (e->emit_gen != emit_gen) {
+        e->emit_gen = emit_gen;
+        e->last_tick = 0;
+        e->has_prev = 0;
+    }
+    if (e->last_tick != tk) {
+        if (e->last_tick && e->last_tick + 1 == tk) {
+            memcpy(e->prev, e->cur, 64u);
+            e->has_prev = 1;
+        } else {
+            e->has_prev = 0;
+        }
+        e->last_tick = tk;
+    }
+    memcpy(e->cur, cur, 64u);
+    if (e->has_prev && atomic_load_explicit(&g_step_is_60, memory_order_acquire)) {
+        bool moved = false;
+        if (emit_should_cut(e->prev, cur, &moved)) {
+            atomic_fetch_add(&g_emit_cut_cnt, 1);
+        } else if (moved) {
+            mix_bone_mat4(e->prev, cur, out);
+            atomic_fetch_add(&g_emit_mix_cnt, 1);
+            mixed = true;
+        }
+    }
+    spin_unlock(lk);
+    return mixed;
+}
+
 static void skel_on_update(Cpu *c, uint64_t skel) {
     uint64_t bone_buf = LD64(skel + 0x2a8);
     uint64_t bone_end = LD64(skel + 0x2b0);
@@ -981,6 +1135,7 @@ static void hook_job_graph(Cpu *c) {
         skel_restore_all(map_jump);
         if (map_jump) {
             obj_clear_history();
+            emit_clear_history();
             g_drop_ring = 0;
             g_hold_backoff = 60;
         }
@@ -1415,6 +1570,94 @@ static void hook_skel_dtor(Cpu *c) {
     __attribute__((musttail)) return g_orig_skel_dtor(c);
 }
 
+// ---- Step 5c VFX camera & emitter hooks
+static inline void vfx_view_force_slot0(uint64_t view_entry) {
+    uint64_t job = view_entry ? LD64(view_entry + 0x168) : 0;
+    if (job && LD32(job + 0x398) != 0) ST32(job + 0x398, 0);
+}
+
+static GuestFn g_orig_vfx_view_init;
+static void hook_vfx_view_init(Cpu *c) {
+    uint64_t mgr = c->x[0];
+    g_orig_vfx_view_init(c);
+    if (mgr && atomic_load_explicit(&g_mode, memory_order_relaxed)) {
+        uint64_t beg = LD64(mgr + 0x460), end = LD64(mgr + 0x468);
+        if (beg && end > beg && end - beg <= 0x178ull * 64ull) {
+            for (uint64_t p = beg; p + 0x178ull <= end; p += 0x178ull)
+                vfx_view_force_slot0(p);
+        }
+    }
+}
+
+static GuestFn g_orig_vfx_view_upd;
+static void hook_vfx_view_upd(Cpu *c) {
+    uint64_t arg = c->x[0];
+    uint64_t view_entry = arg ? LD64(arg + 8) : 0;
+    if (view_entry && atomic_load_explicit(&g_mode, memory_order_relaxed))
+        vfx_view_force_slot0(view_entry);
+    g_orig_vfx_view_upd(c);
+    if (view_entry) {
+        if (atomic_load_explicit(&g_log, memory_order_relaxed))
+            atomic_fetch_add(&g_vfx_view_cnt, 1);
+        if (g_csv_fp && LD32(view_entry + 0x170) == 0) {
+            float p[3];
+            memcpy(p, (const void *)(uintptr_t)(view_entry + 0x110), sizeof p);
+            csv_record_vfx_cam(p);
+        }
+    }
+}
+
+static GuestFn g_orig_vfx_comp_late;
+static void hook_vfx_comp_late(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed)) {
+        __attribute__((musttail)) return g_orig_vfx_comp_late(c);
+    }
+    bool prev = g_in_vfx_comp_late;
+    g_in_vfx_comp_late = true;
+    g_orig_vfx_comp_late(c);
+    g_in_vfx_comp_late = prev;
+}
+
+static GuestFn g_orig_vfx_comp_xfm;
+static void hook_vfx_comp_xfm(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame() ||
+        !atomic_load_explicit(&g_step_is_60, memory_order_acquire)) {
+        __attribute__((musttail)) return g_orig_vfx_comp_xfm(c);
+    }
+    bool prev = g_in_vfx_attach;
+    g_in_vfx_attach = true;
+    g_orig_vfx_comp_xfm(c);
+    g_in_vfx_attach = prev;
+}
+
+static GuestFn g_orig_skel_get_bone;
+static void hook_skel_get_bone(Cpu *c) {
+    if (!g_in_vfx_attach) {
+        __attribute__((musttail)) return g_orig_skel_get_bone(c);
+    }
+    uint64_t skel = c->x[0];
+    g_orig_skel_get_bone(c);
+    if (c->x[0] && skel_copy_cur_bone(skel, c->x[0], g_vfx_unmixed_bone))
+        c->x[0] = (uint64_t)(uintptr_t)g_vfx_unmixed_bone;
+}
+
+static GuestFn g_orig_vfx_set_mat;
+static void hook_vfx_set_mat(Cpu *c) {
+    if (!g_in_vfx_comp_late || !c->x[0] || !c->x[1]) {
+        __attribute__((musttail)) return g_orig_vfx_set_mat(c);
+    }
+    uint64_t orig_x1 = c->x[1];
+    float cur[16];
+    memcpy(cur, (const void *)(uintptr_t)orig_x1, sizeof cur);
+    if (emit_on_set_mat(c->x[0], cur, g_vfx_mix_mat)) {
+        c->x[1] = (uint64_t)(uintptr_t)g_vfx_mix_mat;
+        g_orig_vfx_set_mat(c);
+        c->x[1] = orig_x1;
+        return;
+    }
+    __attribute__((musttail)) return g_orig_vfx_set_mat(c);
+}
+
 // CSV-only observers (installed only when CEUS_SMOOTH60_CSV is set): identify player mesh & skeleton by owner.
 static GuestFn g_orig_model_late;
 static void hook_model_late(Cpu *c) {
@@ -1516,6 +1759,7 @@ RT_ON_RESET(frame_rate_reset) {
     g_cam_rt_checked = false;
     pthread_mutex_unlock(&g_cam_lock);
     obj_clear_history();
+    emit_clear_history();
     skel_reset_cache();
     g_csv_player_obj = 0;
     atomic_store_explicit(&g_csv_player_mesh, 0, memory_order_relaxed);
@@ -1561,13 +1805,19 @@ void frame_rate_boot(void) {
         ok = ok && game_hook(MAIN_BASE + FN_MESH_SET_MAT, hook_mesh_set_mat, &g_orig_mesh_set_mat, "smooth60_mesh");
         ok = ok && game_hook(MAIN_BASE + FN_SKEL_UPDATE, hook_skel_update, &g_orig_skel_update, "smooth60_skel");
         ok = ok && game_hook(MAIN_BASE + FN_SKEL_DTOR, hook_skel_dtor, &g_orig_skel_dtor, "smooth60_skel_dtor");
+        ok = ok && game_hook(MAIN_BASE + FN_VFX_VIEW_INIT, hook_vfx_view_init, &g_orig_vfx_view_init, "smooth60_vfx_vinit");
+        ok = ok && game_hook(MAIN_BASE + FN_VFX_VIEW_UPD, hook_vfx_view_upd, &g_orig_vfx_view_upd, "smooth60_vfx_view");
+        ok = ok && game_hook(MAIN_BASE + FN_VFX_COMP_LATE, hook_vfx_comp_late, &g_orig_vfx_comp_late, "smooth60_vfx_late");
+        ok = ok && game_hook(MAIN_BASE + FN_VFX_COMP_XFM, hook_vfx_comp_xfm, &g_orig_vfx_comp_xfm, "smooth60_vfx_xfm");
+        ok = ok && game_hook(MAIN_BASE + FN_SKEL_GET_BONE, hook_skel_get_bone, &g_orig_skel_get_bone, "smooth60_skel_bone");
+        ok = ok && game_hook(MAIN_BASE + FN_VFX_SET_MAT, hook_vfx_set_mat, &g_orig_vfx_set_mat, "smooth60_vfx_mat");
         ok = ok && game_hook(MAIN_BASE + FN_JOB_GRAPH, hook_job_graph, &g_orig_job_graph, "smooth60_job_graph");
         if (!ok) {
             LOG("[smooth60] required hook failed; staying at 30 fps\n");
             atomic_store_explicit(&g_mode, 0, memory_order_release);
             mode60 = false;
         } else {
-            LOG("[smooth60] enabled (30 Hz ticks, 60 Hz draw; slot 1+3 gated at main+%llx, 19/19 hooks)\n",
+            LOG("[smooth60] enabled (30 Hz ticks, 60 Hz draw; slot 1+3 gated at main+%llx, 25/25 hooks)\n",
                 (unsigned long long)FN_JOB_GRAPH);
         }
     }
@@ -1577,7 +1827,7 @@ void frame_rate_boot(void) {
         if (!g_csv_fp) {
             FILE *f = fopen(csv_path, "w");
             if (f) {
-                fprintf(f, "frame,phase,drop_i,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,player_x,player_y,player_z,bone_x,bone_y,bone_z\n");
+                fprintf(f, "frame,phase,drop_i,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,player_x,player_y,player_z,bone_x,bone_y,bone_z,vfx_cam_x,vfx_cam_y,vfx_cam_z\n");
                 fflush(f);
                 g_csv_fp = f;
                 LOG("[smooth60] csv logging to %s (mode=%s)\n", csv_path, mode60 ? "60" : "30");
@@ -1598,6 +1848,8 @@ void frame_rate_boot(void) {
                 game_hook(MAIN_BASE + FN_MESH_SET_MAT, hook_mesh_set_mat, &g_orig_mesh_set_mat, "smooth60_mesh");
             if (!g_orig_skel_update)
                 game_hook(MAIN_BASE + FN_SKEL_UPDATE, hook_skel_update, &g_orig_skel_update, "smooth60_skel");
+            if (!g_orig_vfx_view_upd)
+                game_hook(MAIN_BASE + FN_VFX_VIEW_UPD, hook_vfx_view_upd, &g_orig_vfx_view_upd, "smooth60_vfx_view");
             game_hook(MAIN_BASE + FN_MODEL_LATE, hook_model_late, &g_orig_model_late, "smooth60_csv_model");
             game_hook(MAIN_BASE + FN_SKEL_LATE, hook_skel_late, &g_orig_skel_late, "smooth60_csv_skel");
         }
@@ -1671,11 +1923,13 @@ static void smooth60_report(void) {
         (unsigned long long)(u - u0), (u - u0) / wall,
         (unsigned long long)(v - v0), (v - v0) / wall);
     LOG("[smooth60] step3: water_dt=%.4f/s (val=%.3f) cloud_dt=%.6f/s star_dt=%.6f/s exp_a=%.5f | "
-        "cam %llu/%llu obj %llu/%llu skel %llu/%llu\n",
+        "cam %llu/%llu obj %llu/%llu skel %llu/%llu vfx_view %llu emit %llu/%llu\n",
         dw / wall, wat, dc / wall, ds / wall, expa,
         (unsigned long long)atomic_load(&g_cam_mix_cnt), (unsigned long long)atomic_load(&g_cam_cut_cnt),
         (unsigned long long)atomic_load(&g_obj_mix_cnt), (unsigned long long)atomic_load(&g_obj_cut_cnt),
-        (unsigned long long)atomic_load(&g_skel_mix_cnt), (unsigned long long)atomic_load(&g_skel_cut_cnt));
+        (unsigned long long)atomic_load(&g_skel_mix_cnt), (unsigned long long)atomic_load(&g_skel_cut_cnt),
+        (unsigned long long)atomic_load(&g_vfx_view_cnt),
+        (unsigned long long)atomic_load(&g_emit_mix_cnt), (unsigned long long)atomic_load(&g_emit_cut_cnt));
 #ifndef FRAME_RATE_TEST
     if (frame_rate_is_60()) log_frame_i_summary();
 #endif
