@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline checks for the live screenshot queue, comparison math and movie encoder."""
 import json
+from importlib.util import find_spec
 from pathlib import Path
 import shutil
 import subprocess
@@ -55,6 +56,26 @@ class Shots(unittest.TestCase):
                 with shots.session(args):
                     self.fail("Conflicting or invalid still accepted")
             self.assertFalse((self.root / "game-slot").exists())
+
+    def test_embedded_excludes_developer_folder(self):
+        args = SimpleNamespace(slots=self.root, out=self.root, embedded=True, remaster=self.root)
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            with shots.session(args):
+                self.fail("Developer folder accepted for embedded test")
+
+    @unittest.skipUnless(find_spec("scipy"), "motion analysis requires SciPy")
+    def test_motion_midpoint(self):
+        import numpy as np
+        from water_motion import jitter
+
+        # Constant translation should cancel. One displaced frame should
+        # leave a measurable subpixel error even if brightness stays fixed.
+        x = np.broadcast_to(np.arange(47, dtype=float), (9, 1, 29, 47))
+        shift = np.arange(9, dtype=float) * 0.2
+        shift[4] += 0.35
+        residual = jitter(x - shift[:, None, None, None], slice(None))
+        self.assertAlmostEqual(abs(residual[3, 0]), 0.35, delta=0.005)
+        self.assertAlmostEqual(residual[0, 0], 0, delta=0.005)
 
     def test_delta(self):
         a, b = self.root / "a", self.root / "b"

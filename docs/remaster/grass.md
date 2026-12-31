@@ -130,9 +130,15 @@ through 200% and rises proportionally to 135 cm at 500%.
 The default is 225%. Short plants spread their
 roots wider and taper the outer blades from 22 to 43 cm from the plant
 centre. This softens isolated plants along paths. The vertex shader has
-no path mask. Tall grass has a cooler
-palette, a centre close to the original hiding height and shorter outer
-tufts. Only the appearance changes.
+no path mask.
+
+Hiding grass uses a cooler palette and the original plant's height. Its
+two outer tufts use 98% of the centre scale. Each shorter blade gains
+55% of the difference between its tip and the tallest tip in the mesh.
+This fills the band of cover around the player without adding vertices.
+The lower fold receives less light. A fixed factor per blade keeps some
+strokes darker as the wind moves them. The height slider changes only
+short grass. None of these adjustments change where the player can hide.
 
 The [index lists](../../runtime/remaster/grass_tuft.h) select 24 blades
 per tuft up close and 13 at low quality. From 8 to 12 m, alternate blades

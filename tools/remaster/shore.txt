@@ -1,0 +1,14 @@
+pad.stick L -0.529 -0.849 16
+wait 1
+player.warp 404.72946 59.831692 640.73065
+wait 1.5
+pad.hold ZL 8
+wait 1
+wait 1.6
+pad.stick R 0 -1 35
+wait 1.6
+player.warp 406.89615 59.587715 645.83167
+wait 1.2
+wait 1
+wait 7
+record
