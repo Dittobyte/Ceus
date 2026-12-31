@@ -125,7 +125,13 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git make clang lld llvm binutils python3.11 tar gzip
+            ca-certificates curl git make binutils python3.11 tar gzip
+          # The same clang as the game's Linux build (tools/linux/Containerfile): 22.04's is too old for the runtime's headers.
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" > /etc/apt/sources.list.d/llvm.list
+          apt-get update
+          apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-ranlib llvm-strip; do ln -sf "$tool-21" "/usr/bin/$tool"; done
 
       - name: Checkout Code
         uses: actions/checkout@v4
