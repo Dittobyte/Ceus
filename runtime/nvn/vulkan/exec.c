@@ -19,6 +19,7 @@
 #include "../../kernel.h"
 #include "shaders.h"
 #include "vk.h"
+#include "vk_gpl.h"
 #include "record.h"
 #include "exec_perf.h"
 #include "vk_fsr2.h"
@@ -662,6 +663,7 @@ void vk_gpuprof_report(void) {
     gp_n = 0;
 }
 
+static void gpl_drain_dead(bool force);
 // Submit the pending work (if any). wait/signal: binary semaphores for presentation (may be null).
 void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra) {
     (void)extra;
@@ -705,6 +707,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     submit_draws = cum_draws;
     ring_retire();
     vk_collect_dead();
+    gpl_drain_dead(false);
     if (signal) gc_frame();  // (a present: once a frame)
 }
 
@@ -2889,7 +2892,7 @@ typedef struct {
     FixedState fx;    // (no extended dynamic state only: what draw_ sets as dynamic state otherwise)
 } PipeKey;
 
-typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; } Pipe;  // state: 0 building, 1 ready, 2 failed
+typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; VkGplPipeState gpl; } Pipe;  // state: 0 building, 1 ready, 2 failed
 // (record.c, at the bind) the pipeline of a Pipe: NULL while it builds (wait: sleeps until it is done) or failed
 static VkPipeline pipe_resolve(void *obj, bool wait) {
     Pipe *pp = obj;
@@ -2899,7 +2902,9 @@ static VkPipeline pipe_resolve(void *obj, bool wait) {
         struct timespec ts = {0, 200000};
         nanosleep(&ts, NULL);
     }
-    return st_ == 1 ? pp->pipe : VK_NULL_HANDLE;
+    if (st_ != 1) return VK_NULL_HANDLE;
+    uint64_t gh = vk_gpl_pipe_load(&pp->gpl);
+    return gh ? (VkPipeline)(uintptr_t)gh : pp->pipe;
 }
 // (key memo, see get_program) everything pipe_key_fill reads besides the program: the pass's formats and the PipeIn.
 // One per program (draws often alternate between a few programs): the last pipeline that program drew with.
@@ -3191,6 +3196,358 @@ static void build_pipeline(void *arg) {
     slow_build(t0, "pipeline vs/fs", k->prog->code[0], k->prog->code[1]);
     atomic_store(&pp->state, r == VK_SUCCESS ? 1 : 2);
 }
+
+// ================================================================== active VK_EXT_graphics_pipeline_library fast-link
+#ifdef VK_EXT_graphics_pipeline_library
+typedef struct {
+    VkPipeline pipe;
+    uint64_t seq;
+} GplDeadPipe;
+
+static pthread_mutex_t gpl_dead_lock = PTHREAD_MUTEX_INITIALIZER;
+static GplDeadPipe *gpl_dead;
+static uint32_t gpl_dead_n, gpl_dead_cap;
+static _Atomic uint32_t gpl_dead_pending;
+static _Atomic int gpl_lto_inflight;
+static _Atomic uint64_t gpl_epoch;
+
+static void vk_defer_pipeline(VkPipeline p) {
+    if (!p) return;
+    pthread_mutex_lock(&gpl_dead_lock);
+    if (gpl_dead_n == gpl_dead_cap) {
+        gpl_dead_cap = gpl_dead_cap ? gpl_dead_cap * 2 : 128;
+        gpl_dead = realloc(gpl_dead, (size_t)gpl_dead_cap * sizeof *gpl_dead);
+    }
+    gpl_dead[gpl_dead_n++] = (GplDeadPipe){ .pipe = p, .seq = vk_pending_seq() + VK_DEAD_MARGIN };
+    atomic_store_explicit(&gpl_dead_pending, gpl_dead_n, memory_order_release);
+    pthread_mutex_unlock(&gpl_dead_lock);
+}
+
+static void gpl_drain_dead(bool force) {
+    if (!force && (atomic_load_explicit(&gpl_dead_pending, memory_order_acquire) == 0 ||
+                   atomic_load_explicit(&gpl_lto_inflight, memory_order_acquire) > 0))
+        return;
+    pthread_mutex_lock(&gpl_dead_lock);
+    if (gpl_dead_n == 0) {
+        atomic_store_explicit(&gpl_dead_pending, 0, memory_order_release);
+        pthread_mutex_unlock(&gpl_dead_lock);
+        return;
+    }
+    uint64_t done = force ? UINT64_MAX : vk_completed_seq();
+    uint32_t keep = 0;
+    for (uint32_t i = 0; i < gpl_dead_n; i++) {
+        if (force || gpl_dead[i].seq <= done) {
+            if (gpl_dead[i].pipe) vkDestroyPipeline(g_vk.dev, gpl_dead[i].pipe, NULL);
+        } else {
+            gpl_dead[keep++] = gpl_dead[i];
+        }
+    }
+    gpl_dead_n = keep;
+    atomic_store_explicit(&gpl_dead_pending, gpl_dead_n, memory_order_release);
+    pthread_mutex_unlock(&gpl_dead_lock);
+}
+
+static pthread_mutex_t gpl_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool gpl_inited;
+static bool gpl_lto_enabled;
+
+static VkGplSlot  gpl_vi_slots[VK_GPL_VI_CAP];
+static VkGplViKey gpl_vi_keys[VK_GPL_VI_CAP];
+static int32_t    gpl_vi_buckets[VK_GPL_VI_BUCKETS];
+
+static VkGplSlot   gpl_pre_slots[VK_GPL_PRE_CAP];
+static VkGplPreKey gpl_pre_keys[VK_GPL_PRE_CAP];
+static int32_t     gpl_pre_buckets[VK_GPL_PRE_BUCKETS];
+
+static VkGplSlot  gpl_fs_slots[VK_GPL_FS_CAP];
+static VkGplFsKey gpl_fs_keys[VK_GPL_FS_CAP];
+static int32_t    gpl_fs_buckets[VK_GPL_FS_BUCKETS];
+
+static VkGplSlot  gpl_fo_slots[VK_GPL_FO_CAP];
+static VkGplFoKey gpl_fo_keys[VK_GPL_FO_CAP];
+static int32_t    gpl_fo_buckets[VK_GPL_FO_BUCKETS];
+
+static VkGplPartCache gpl_caches[VK_GPL_PART_COUNT];
+
+static void gpl_init_locked(void) {
+    if (gpl_inited) return;
+    VkGplEnv env = vk_gpl_parse_env(getenv("CEUS_VK_GPL"), getenv("CEUS_VK_GPL_LTO"));
+    gpl_lto_enabled = env.lto;
+    vk_gpl_cache_init(&gpl_caches[VK_GPL_PART_VI], gpl_vi_slots, gpl_vi_keys, gpl_vi_buckets,
+                      VK_GPL_VI_CAP, VK_GPL_VI_BUCKETS, (uint32_t)sizeof(VkGplViKey));
+    vk_gpl_cache_init(&gpl_caches[VK_GPL_PART_PRE], gpl_pre_slots, gpl_pre_keys, gpl_pre_buckets,
+                      VK_GPL_PRE_CAP, VK_GPL_PRE_BUCKETS, (uint32_t)sizeof(VkGplPreKey));
+    vk_gpl_cache_init(&gpl_caches[VK_GPL_PART_FS], gpl_fs_slots, gpl_fs_keys, gpl_fs_buckets,
+                      VK_GPL_FS_CAP, VK_GPL_FS_BUCKETS, (uint32_t)sizeof(VkGplFsKey));
+    vk_gpl_cache_init(&gpl_caches[VK_GPL_PART_FO], gpl_fo_slots, gpl_fo_keys, gpl_fo_buckets,
+                      VK_GPL_FO_CAP, VK_GPL_FO_BUCKETS, (uint32_t)sizeof(VkGplFoKey));
+    gpl_inited = true;
+}
+
+static void gpl_destroy_cb(uint64_t handle, void *ctx) {
+    (void)ctx;
+    if (handle) vkDestroyPipeline(g_vk.dev, (VkPipeline)(uintptr_t)handle, NULL);
+}
+
+static void gpl_reset(void) {
+    atomic_fetch_add(&gpl_epoch, 1);
+    while (atomic_load_explicit(&gpl_lto_inflight, memory_order_acquire) > 0) {
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+    }
+    pthread_mutex_lock(&gpl_lock);
+    if (gpl_inited) {
+        for (int i = 0; i < VK_GPL_PART_COUNT; i++)
+            vk_gpl_cache_clear(&gpl_caches[i], gpl_destroy_cb, NULL);
+    }
+    pthread_mutex_unlock(&gpl_lock);
+    gpl_drain_dead(true);
+}
+
+static VkPipeline gpl_get_or_build_part(int part_idx, const void *key, const PipeCI *c, const PipeKey *k) {
+    static const VkGraphicsPipelineLibraryFlagsEXT part_flags[VK_GPL_PART_COUNT] = {
+        VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
+    };
+    pthread_mutex_lock(&gpl_lock);
+    gpl_init_locked();
+    uint64_t cached = 0;
+    bool hit = vk_gpl_cache_get(&gpl_caches[part_idx], key, &cached);
+    bool lto = gpl_lto_enabled;
+    pthread_mutex_unlock(&gpl_lock);
+    if (hit && cached) return (VkPipeline)(uintptr_t)cached;
+
+    VkPipelineRenderingCreateInfo ri_pre = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    VkPipelineRenderingCreateInfo ri_fs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .depthAttachmentFormat = k->depth,
+        .stencilAttachmentFormat = k->stencil,
+    };
+    VkGraphicsPipelineLibraryCreateInfoEXT li = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+        .flags = part_flags[part_idx],
+    };
+    VkGraphicsPipelineCreateInfo pi = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &li,
+        .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR |
+                 (lto ? VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT : 0),
+        .pDynamicState = &c->dy,
+    };
+    switch (part_idx) {
+    case VK_GPL_PART_VI:
+        li.pNext = NULL;
+        pi.layout = VK_NULL_HANDLE;
+        pi.pVertexInputState = c->pi.pVertexInputState;
+        pi.pInputAssemblyState = &c->ia;
+        break;
+    case VK_GPL_PART_PRE:
+        li.pNext = &ri_pre;
+        pi.layout = c->pi.layout;
+        pi.stageCount = 1;
+        pi.pStages = &c->stages[0];
+        pi.pViewportState = &c->vs;
+        pi.pRasterizationState = &c->rs;
+        break;
+    case VK_GPL_PART_FS:
+        li.pNext = &ri_fs;
+        pi.layout = c->pi.layout;
+        pi.stageCount = 1;
+        pi.pStages = &c->stages[1];
+        pi.pDepthStencilState = &c->ds;
+        pi.pMultisampleState = &c->ms;
+        break;
+    case VK_GPL_PART_FO:
+        li.pNext = &c->ri;
+        pi.layout = VK_NULL_HANDLE;
+        pi.pColorBlendState = &c->cb;
+        pi.pMultisampleState = &c->ms;
+        break;
+    }
+
+    VkPipeline built = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &built);
+    if (r != VK_SUCCESS || !built) return VK_NULL_HANDLE;
+
+    uint64_t evicted = 0;
+    bool existed = false;
+    pthread_mutex_lock(&gpl_lock);
+    uint64_t stored = vk_gpl_cache_put(&gpl_caches[part_idx], key, (uint64_t)(uintptr_t)built, &evicted, &existed);
+    pthread_mutex_unlock(&gpl_lock);
+    if (existed) vk_defer_pipeline(built);
+    if (evicted) vk_defer_pipeline((VkPipeline)(uintptr_t)evicted);
+    return (VkPipeline)(uintptr_t)stored;
+}
+
+typedef struct {
+    Pipe *pp;
+    VkPipeline lib[VK_GPL_PART_COUNT];
+    VkPipelineLayout layout;
+    uint64_t epoch;
+} GplLtoJob;
+
+static void gpl_lto_worker(void *arg) {
+    GplLtoJob *j = arg;
+    if (atomic_load_explicit(&gpl_epoch, memory_order_acquire) != j->epoch) {
+        free(j);
+        atomic_fetch_sub(&gpl_lto_inflight, 1);
+        return;
+    }
+    VkPipelineLibraryCreateInfoKHR lci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
+        .libraryCount = VK_GPL_PART_COUNT,
+        .pLibraries = j->lib,
+    };
+    VkGraphicsPipelineCreateInfo lpi = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &lci,
+        .flags = VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT,
+        .layout = j->layout,
+    };
+    VkPipeline lto = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &lpi, NULL, &lto);
+    if (r == VK_SUCCESS && lto) {
+        if (atomic_load_explicit(&gpl_epoch, memory_order_acquire) == j->epoch) {
+            uint64_t old_fast = vk_gpl_pipe_complete_lto(&j->pp->gpl, (uint64_t)(uintptr_t)lto);
+            if (old_fast) vk_defer_pipeline((VkPipeline)(uintptr_t)old_fast);
+            else vk_defer_pipeline(lto);
+        } else {
+            vk_defer_pipeline(lto);
+        }
+    } else {
+        if (atomic_load_explicit(&gpl_epoch, memory_order_acquire) == j->epoch)
+            vk_gpl_pipe_fail_lto(&j->pp->gpl);
+    }
+    free(j);
+    atomic_fetch_sub(&gpl_lto_inflight, 1);
+}
+
+static bool gpl_try_fast_link(Pipe *pp) {
+    if (!g_vk.gpl || g_vkc.render_pass) return false;
+    extern bool g_vk_no_opt;
+    extern bool vk_shader_bad(uint64_t vs, uint64_t fs);
+    const PipeKey *k = &pp->k;
+    if (g_vk_no_opt || !k->prog || !k->prog->vs || !k->prog->fs || !k->prog->layout) return false;
+    if (vk_shader_bad(k->prog->hash[0], k->prog->hash[1])) return false;
+
+    PipeCI c;
+    pipe_ci_fill(&c, k);
+
+    VkGplViKey vi_key = {0};
+    vi_key.topo_class = k->topo_class;
+    vi_key.restart = k->restart;
+    vi_key.fx_topo = g_vkc.no_eds1 ? k->fx.topo : 0;
+    vi_key.vids = g_vk.vids ? 1 : 0;
+    if (!g_vk.vids) {
+        vi_key.attr_mask = k->attr_mask;
+        vi_key.used_streams = k->used_streams;
+        memcpy(vi_key.attr_fmt, k->attr_fmt, sizeof vi_key.attr_fmt);
+        memcpy(vi_key.attr_off, k->attr_off, sizeof vi_key.attr_off);
+        memcpy(vi_key.attr_bind, k->attr_bind, sizeof vi_key.attr_bind);
+        memcpy(vi_key.stride, k->stride, sizeof vi_key.stride);
+        memcpy(vi_key.divisor, k->divisor, sizeof vi_key.divisor);
+    }
+
+    VkGplPreKey pre_key = {0};
+    pre_key.vs_module = (uint64_t)(uintptr_t)c.stages[0].module;
+    pre_key.layout = (uint64_t)(uintptr_t)c.pi.layout;
+    pre_key.poly_fill = k->poly_fill;
+    pre_key.depth_clamp = k->depth_clamp;
+    pre_key.no_eds1 = g_vkc.no_eds1 ? 1 : 0;
+    pre_key.no_eds2 = g_vkc.no_eds2 ? 1 : 0;
+    if (g_vkc.no_eds1) {
+        pre_key.fx_cull = k->fx.cull;
+        pre_key.fx_ff = k->fx.ff;
+    }
+
+    VkGplFsKey fs_key = {0};
+    fs_key.fs_module = (uint64_t)(uintptr_t)c.stages[1].module;
+    fs_key.layout = (uint64_t)(uintptr_t)c.pi.layout;
+    fs_key.depth_fmt = (uint32_t)k->depth;
+    fs_key.stencil_fmt = (uint32_t)k->stencil;
+    fs_key.samples = k->samples;
+    fs_key.a2c = k->a2c;
+    fs_key.alpha_func = k->alpha_func;
+    fs_key.no_eds1 = g_vkc.no_eds1 ? 1 : 0;
+    if (g_vkc.no_eds1) {
+        fs_key.fx_dt = k->fx.dt;
+        fs_key.fx_dw = k->fx.dw;
+        fs_key.fx_dop = k->fx.dop;
+        fs_key.fx_sten = k->fx.sten;
+        memcpy(fs_key.fx_sop, k->fx.sop, sizeof fs_key.fx_sop);
+    }
+
+    VkGplFoKey fo_key = {0};
+    fo_key.ncolor = k->ncolor;
+    fo_key.samples = k->samples;
+    fo_key.a2c = k->a2c;
+    fo_key.blend_on = k->blend_on;
+    fo_key.depth_fmt = (uint32_t)k->depth;
+    fo_key.stencil_fmt = (uint32_t)k->stencil;
+    for (uint32_t i = 0; i < k->ncolor && i < 8; i++) {
+        fo_key.color_fmt[i] = (uint32_t)k->color[i];
+        fo_key.write_mask[i] = k->write_mask[i];
+        memcpy(fo_key.blend[i], k->blend[i], sizeof fo_key.blend[i]);
+    }
+
+    const void *keys[VK_GPL_PART_COUNT] = { &vi_key, &pre_key, &fs_key, &fo_key };
+    VkPipeline lib[VK_GPL_PART_COUNT];
+    for (int i = 0; i < VK_GPL_PART_COUNT; i++) {
+        lib[i] = gpl_get_or_build_part(i, keys[i], &c, k);
+        if (!lib[i]) return false;
+    }
+
+    VkPipelineLibraryCreateInfoKHR lci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
+        .libraryCount = VK_GPL_PART_COUNT,
+        .pLibraries = lib,
+    };
+    VkGraphicsPipelineCreateInfo lpi = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &lci,
+        .flags = 0,
+        .layout = c.pi.layout,
+    };
+    VkPipeline fast = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &lpi, NULL, &fast);
+    if (r != VK_SUCCESS || !fast) {
+        static bool logged_fail;
+        if (!logged_fail) {
+            logged_fail = true;
+            LOG("[vk] GPL fast-link failed (%d); falling back to monolithic pipeline build\n", r);
+        }
+        return false;
+    }
+
+    vk_gpl_pipe_init(&pp->gpl);
+    vk_gpl_pipe_publish_fast(&pp->gpl, (uint64_t)(uintptr_t)fast);
+    pp->pipe = fast;
+    atomic_store(&pp->state, 1);
+    atomic_fetch_add(&stat_compiles, 1);
+    atomic_fetch_add(&builds_done, 1);
+
+    if (gpl_lto_enabled && vk_gpl_pipe_mark_lto_queued(&pp->gpl)) {
+        GplLtoJob *job = malloc(sizeof *job);
+        if (job) {
+            job->pp = pp;
+            memcpy(job->lib, lib, sizeof lib);
+            job->layout = c.pi.layout;
+            job->epoch = atomic_load_explicit(&gpl_epoch, memory_order_acquire);
+            atomic_fetch_add(&gpl_lto_inflight, 1);
+            run_job(gpl_lto_worker, job, NULL);
+        } else {
+            vk_gpl_pipe_fail_lto(&pp->gpl);
+        }
+    }
+    return true;
+}
+#else
+static void gpl_drain_dead(bool force) { (void)force; }
+static void gpl_reset(void) {}
+static bool gpl_try_fast_link(Pipe *pp) { (void)pp; return false; }
+#endif
 
 typedef struct RemasterPipe {
     Pipe pipe;
@@ -6560,6 +6917,7 @@ void vk_exec_reset(void) {
     memset(tuft_span, 0, sizeof tuft_span);
     kv_clear(&prog_kv);
     kv_clear(&live_content);
+    gpl_reset();
     kv_clear(&pipe_kv);
     key_gen++;  // (the key memo: the tables' answers are gone)
     ds_gen++;   // (set reuse: the heap import below is destroyed at once)
@@ -8248,7 +8606,8 @@ static void draw_(CmdRec *r, bool indexed) {
                 }
                 pp = calloc(1, sizeof *pp);
                 pp->k = k;
-                run_job(build_pipeline, pp, &pp->state);
+                if (!gpl_try_fast_link(pp))
+                    run_job(build_pipeline, pp, &pp->state);
             }
             kv_set(&pipe_kv, pslot, ph, pp);
         }

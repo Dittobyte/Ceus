@@ -16,6 +16,7 @@
 #include "../rqueue.h"
 #include "present_recover.h"
 #include "vk.h"
+#include "vk_gpl.h"
 #include "record.h"
 #include "../../frame_rate.h"
 #include "../output_scale.h"
@@ -802,6 +803,9 @@ static void create_device(void) {
     x_pw = x_pw && have_pid.presentId && have_pw.presentWait;
     if (x_pw) ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME, ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
     if (!have12.shaderOutputLayer) LOG("[vk] warning: no shaderOutputLayer (vertex shaders choosing the render target layer)\n");
+#ifdef VK_EXT_graphics_pipeline_library
+    bool gpl_fast_linking = false;
+#endif
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -818,10 +822,12 @@ static void create_device(void) {
 #endif
         vkGetPhysicalDeviceProperties2(g_vk.phys, &pr);
 #ifdef VK_EXT_graphics_pipeline_library
-        if (gpl_ext)
+        if (gpl_ext) {
+            gpl_fast_linking = gplp.graphicsPipelineLibraryFastLinking != VK_FALSE;
             snprintf(gpl, sizeof gpl, "%s (fast linking %s, independent interpolation decoration %s)",
                      have_gpl.graphicsPipelineLibrary ? "yes" : "no", gplp.graphicsPipelineLibraryFastLinking ? "yes" : "no",
                      gplp.graphicsPipelineLibraryIndependentInterpolationDecoration ? "yes" : "no");
+        }
 #endif
 #ifdef VK_EXT_extended_dynamic_state3
         if (eds3_ext)
@@ -862,17 +868,33 @@ static void create_device(void) {
                  !vids_ext ? "no VK_EXT_vertex_input_dynamic_state" : "vertexInputDynamicState not supported");
     }
 #ifdef VK_EXT_graphics_pipeline_library
-    {   // CEUS_VK_GPL_PROBE=1: library builds timed after shader preparation (exec.c gpl_probe); nothing else uses it
+    {   // Active GPL fast-link (exec.c) + optional CEUS_VK_GPL_PROBE=1 measurement
+        VkGplEnv ge = vk_gpl_parse_env(getenv("CEUS_VK_GPL"), getenv("CEUS_VK_GPL_LTO"));
+        bool gpl_avail = gpl_ext && have_gpl.graphicsPipelineLibrary != VK_FALSE;
+        g_vk.gpl_fast_link = gpl_avail && gpl_fast_linking;
+        g_vk.gpl = vk_gpl_should_enable(&ge, gpl_ext, have_gpl.graphicsPipelineLibrary != VK_FALSE, gpl_fast_linking);
         const char *e = getenv("CEUS_VK_GPL_PROBE");
         if (e && atoi(e)) {
-            g_vk.gpl_probe = gpl_ext && have_gpl.graphicsPipelineLibrary;
-            if (g_vk.gpl_probe) {
-                ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
-                ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
-            } else LOG("[gpl] probe: the driver has no graphics pipeline library; skipped\n");
+            g_vk.gpl_probe = gpl_avail;
+            if (!g_vk.gpl_probe) LOG("[gpl] probe: the driver has no graphics pipeline library; skipped\n");
         }
+        if (g_vk.gpl || g_vk.gpl_probe) {
+            ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
+            ext[n_ext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
+        }
+        if (g_vk.gpl)
+            LOG("[vk] graphics pipeline library fast-link: on (fast linking %s, background LTO %s; CEUS_VK_GPL=0: off)\n",
+                g_vk.gpl_fast_link ? "yes" : "no (forced via CEUS_VK_GPL=1)", ge.lto ? "on" : "off (CEUS_VK_GPL_LTO=0)");
+        else
+            LOG("[vk] graphics pipeline library fast-link: off (%s)\n",
+                ge.gpl_mode == VK_GPL_ENV_OFF ? "CEUS_VK_GPL=0" :
+                !gpl_ext ? "no VK_EXT_graphics_pipeline_library" :
+                !have_gpl.graphicsPipelineLibrary ? "graphicsPipelineLibrary feature not supported" :
+                "driver lacks graphicsPipelineLibraryFastLinking (CEUS_VK_GPL=1 to force)");
     }
 #else
+    if (getenv("CEUS_VK_GPL") && atoi(getenv("CEUS_VK_GPL")))
+        LOG("[vk] graphics pipeline library fast-link: off (this build's Vulkan headers have no graphics pipeline library)\n");
     if (getenv("CEUS_VK_GPL_PROBE") && atoi(getenv("CEUS_VK_GPL_PROBE"))) LOG("[gpl] probe: this build's Vulkan headers have no graphics pipeline library; skipped\n");
 #endif
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
@@ -955,7 +977,7 @@ static void create_device(void) {
 #ifdef VK_EXT_graphics_pipeline_library
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT en_gpl = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
-    if (g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
+    if (g_vk.gpl || g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
 #endif
     VkPhysicalDeviceFeatures *b = &f.features, *h = &have.features;
     b->independentBlend = h->independentBlend;

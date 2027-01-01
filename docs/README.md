@@ -29,6 +29,9 @@
 - [Render queue and pool registration performance](rqueue-pool-performance.md) — lock-free `rqueue` completion fast path (`CEUS_RQ_FAST_SYNC`), no-op texture/sampler pool registration skip (`CEUS_POOL_REG_SKIP_SAME`), and `tools/test_rqueue_pool_perf.c`
 - [Vulkan replay CPU performance](vk-replay-performance.md) — selective uniform range invalidation (`CEUS_VK_GCOPY_RANGE`), fragment descriptor fast-skip (`CEUS_VK_FRAG_SKIP`), redundant bind filter (`CEUS_VK_BIND_FILTER`), 4-way `SetCache` LRU, dirty draw keys (`CEUS_VK_DRAWCUT`), and `tools/test_vk_exec_perf.c`
 - [Texture ASTC and RomFS performance](textures-fs-performance.md) — multi-threaded ASTC decode offload (`CEUS_TEX_ASTC_MT`), discrete `<= 4 GB` VRAM budget guard (`CEUS_VK_TEX_BUDGET`), RomFS `dir_hash` root validation, parallel RomFS reads (`CEUS_FS_PARALLEL_READ`), and `tools/test_romfs_perf.c`
+- [Vulkan graphics pipeline library fast-link](vk-gpl.md) — active `VK_EXT_graphics_pipeline_library` fast-link (`CEUS_VK_GPL`, `CEUS_VK_GPL_LTO`), bounded 4-part caches, async LTO upgrade, and `tools/test_vk_gpl.c`
+- [GPU compute ASTC texture decoder](vk-astc.md) — Vulkan compute ASTC LDR decoder (`CEUS_VK_ASTC=auto|gpu|cpu|check`), 32 MiB bounded scratch buffer, CPU fallback, and `tools/test_vk_astc.c`
+- [Runtime performance hooks](perf-hooks.md) — boot/loading spin-yield (`CEUS_PERF_SPIN_YIELD`), interpolated-frame far shadow cascade skip (`CEUS_PERF_SHADOW_SKIP`), opt-in grass density LOD (`CEUS_GRASS_DENSITY_LOD`), and `tools/test_perf_hooks.c`
 
 ## Testing
 

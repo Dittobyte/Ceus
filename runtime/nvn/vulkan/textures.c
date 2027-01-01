@@ -18,6 +18,7 @@
 #include "../rqueue.h"
 #include "vk.h"
 #include "record.h"
+#include "vk_astc.h"
 #include "../astc.h"
 #include "../tex_hash.h"
 #include "../renderer.h"
@@ -652,6 +653,7 @@ void vk_textures_reset(void) {
         free(b);
     }
     vk_collect_dead();
+    vk_astc_shutdown();
     LOG("[vk] reboot: %d textures released%s\n", n, stale ? " (some without their texture: see below)" : "");
     if (stale) LOG("[vk] reboot: %d of them belonged to textures already gone (#70)\n", stale);
 }
@@ -1149,6 +1151,7 @@ static void *unpack_helper(void *arg) {
 }
 
 void vk_tex_unpack_finish(void) {
+    vk_astc_reset_batch();
     if (!up_n) return;
     int n = unpack_threads();
     bool wake = n >= 2 && up_n >= 2 && (up_bytes >= (2u << 20) || up_astc_bytes >= (64u << 10));
@@ -1292,6 +1295,81 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
                 bool patch = b->tp > 0 && layer == 0;
                 uint64_t out_sz = (uint64_t)l.w * l.h * 4;
+                uint32_t copy_w = l.w < level_w(b, lv) ? l.w : level_w(b, lv);
+                uint32_t copy_h = l.h < level_h(b, lv) ? l.h : level_h(b, lv);
+                if (!patch && vk_astc_can_decode(l.w, l.h, b->astc_bw, b->astc_bh)) {
+                    uint64_t blk_sz = (uint64_t)l.wb * l.hb * 16;
+                    VkSpan s = vk_transient(blk_sz, vk_astc_input_align());
+                    if (vk_astc_mode() == VK_ASTC_MODE_CHECK) {
+                        uint8_t *blocks = malloc((size_t)blk_sz);
+                        uint8_t *cpu_rgba = malloc((size_t)out_sz);
+                        if (blocks && cpu_rgba) {
+                            if (linear) {
+                                for (uint32_t y = 0; y < l.hb; y++)
+                                    memcpy(blocks + (uint64_t)y * l.wb * 16, src + (uint64_t)y * t->stride, l.wb * 16);
+                            } else {
+                                tegra_deswizzle(src, blocks, l.wb, l.hb, 1, 16, l.block_height_log2, l.block_depth_log2);
+                            }
+                            memcpy(s.ptr, blocks, (size_t)blk_sz);
+                            astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, cpu_rgba);
+                            VkSpan rb = vk_readback(out_sz);
+                            if (vk_astc_record_decode(cb, s.buf, s.off, blk_sz, b->image, lv, layer,
+                                                      l.w, l.h, copy_w, copy_h, b->astc_bw, b->astc_bh,
+                                                      b->astc_srgb, rb.buf, rb.off)) {
+                                extern void renderer_flush(void);
+                                vk_dl_note_upload((void *)b->image, copy_w, copy_h, lv);
+                                renderer_flush();
+                                cb = vk_upload_cmd();
+                                static uint64_t chk_ok, chk_bad;
+                                const uint8_t *gpu_rgba = (const uint8_t *)rb.ptr;
+                                if (memcmp(gpu_rgba, cpu_rgba, (size_t)out_sz) != 0) {
+                                    chk_bad++;
+                                    if (chk_bad <= 16) {
+                                        for (uint64_t pi = 0; pi < (uint64_t)l.w * l.h; pi++) {
+                                            if (memcmp(gpu_rgba + pi * 4, cpu_rgba + pi * 4, 4) != 0) {
+                                                uint32_t px = (uint32_t)(pi % l.w), py = (uint32_t)(pi / l.w);
+                                                LOG("[vk] ASTC check MISMATCH %ux%u (%ux%u%s) at (%u,%u): gpu=%02x%02x%02x%02x cpu=%02x%02x%02x%02x\n",
+                                                    l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb ? " srgb" : "",
+                                                    px, py, gpu_rgba[pi*4], gpu_rgba[pi*4+1], gpu_rgba[pi*4+2], gpu_rgba[pi*4+3],
+                                                    cpu_rgba[pi*4], cpu_rgba[pi*4+1], cpu_rgba[pi*4+2], cpu_rgba[pi*4+3]);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    chk_ok++;
+                                    if (chk_ok == 1 || (chk_ok & 255u) == 0)
+                                        LOG("[vk] ASTC check: %llu matched, %llu mismatched\n",
+                                            (unsigned long long)chk_ok, (unsigned long long)chk_bad);
+                                }
+                                free(blocks);
+                                free(cpu_rgba);
+                                continue;
+                            }
+                        }
+                        free(blocks);
+                        free(cpu_rgba);
+                    } else if (vk_astc_record_decode(cb, s.buf, s.off, blk_sz, b->image, lv, layer,
+                                                     l.w, l.h, copy_w, copy_h, b->astc_bw, b->astc_bh,
+                                                     b->astc_srgb, VK_NULL_HANDLE, 0)) {
+                        Unpack u = {
+                            .src = src, .dst = s.ptr,
+                            .wb = l.wb, .hb = l.hb, .d = 1, .bpb = 16,
+                            .bh = l.block_height_log2, .bd = l.block_depth_log2,
+                            .row = l.wb * 16, .stride = t->stride,
+                            .linear = linear,
+                        };
+                        if (unpack_threads()) {
+                            if (up_n == up_cap) up_q = realloc(up_q, sizeof *up_q * (up_cap = up_cap ? up_cap * 2 : 256));
+                            up_q[up_n++] = u;
+                            up_bytes += blk_sz;
+                        } else {
+                            unpack_one(&u, &up_render_scratch);
+                        }
+                        vk_dl_note_upload((void *)b->image, copy_w, copy_h, lv);
+                        continue;
+                    }
+                }
                 VkSpan s = vk_transient(out_sz, 16);
                 Unpack u = {
                     .src = src, .dst = s.ptr,
@@ -1330,7 +1408,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 }
                 VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
-                                        .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv), l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
+                                        .imageExtent = {copy_w, copy_h, 1}};
                 vk_dl_note_upload((void *)b->image, rg.imageExtent.width, rg.imageExtent.height, rg.imageSubresource.mipLevel);
                 rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
                 continue;

@@ -140,6 +140,10 @@ typedef struct {
     // baked into each pipeline - fewer pipelines. Off: no extension / feature, or CEUS_VK_DYN_VERTEX=0.
     bool vids;
     PFN_vkCmdSetVertexInputEXT set_vertex_input;
+    // VK_EXT_graphics_pipeline_library (exec.c): fast-link cached library parts on runtime misses,
+    // with optional background LTO replacement (CEUS_VK_GPL=auto/0/1, CEUS_VK_GPL_LTO=1/0).
+    bool gpl;
+    bool gpl_fast_link;
     // CEUS_VK_GPL_PROBE=1 only (exec.c gpl_probe, measurement): VK_EXT_graphics_pipeline_library enabled
     bool gpl_probe;
     bool map_placed, unmap_reserve;  // VK_EXT_map_memory_placed: driver memory mapped at a given address (exec.c guest_heap_dmabuf)
