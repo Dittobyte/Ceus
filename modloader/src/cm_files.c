@@ -533,14 +533,19 @@ static void entry_finish(Entry *e) {
         orig.data = original(e->game, e->pack0, e->npacks, e->path, &orig.size);
         CmHost host = {.user = &m, .conflict = merge_conflict, .note = merge_note, .other = merge_other};
         int rc = n ? cm_merge(e->path, orig, in, n, &host, &e->mem, &e->size) : CM_NOTHING;
-        if (rc == CM_NO_MEMORY && last >= 0) entry_file(e, &e->src[last]);
+        if (rc != CM_OK && last >= 0) entry_file(e, &e->src[last]);
         else if (rc != CM_OK) e->dropped = true;
         if (rc == CM_OK) {
             MtBuf who = {0};
             for (int i = 0; i < n; i++) mt_buf_fmt(&who, "%s%s", i ? ", " : "", in[i].mod);
             mt_log(L, MT_LOG_INFO, "%s: merged from %s", e->path, who.p);
             free(who.p);
-        } else mt_log(L, MT_LOG_WARN, "%s: %s", e->path, e->dropped ? "left as the game has it" : "not enough memory to merge it: the last mod's file is used");
+        } else {
+            const char *why = e->dropped ? "left as the game has it"
+                : rc == CM_NO_MEMORY ? "not enough memory to merge it: the last mod's file is used"
+                : "could not be merged: the last mod's file is used";
+            mt_log(L, MT_LOG_WARN, "%s: %s", e->path, why);
+        }
         for (int i = 0; i < n; i++) free((void *)in[i].data.data);
         for (int i = 0; i < m.ntmp; i++) free(m.tmp[i]);
         free((void *)orig.data), free(in), free(src);

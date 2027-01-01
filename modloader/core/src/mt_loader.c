@@ -359,14 +359,33 @@ static void layered_manifest(Mod *m, const char *display) {
     m->layered_name = mt_strdup(display);
 }
 
-/* The data root inside a LayeredFS folder: romfs/, one named folder with romfs/ inside, atmosphere/contents/<title>/romfs, or the folder itself */
-typedef struct { const char *dir; int ndirs; char *only; int has_romfs, has_exefs, has_atmo; } lf_scan;
+/* The data root inside a LayeredFS folder: romfs/ (any case), atmosphere/contents/<title>/romfs, or nested up to 3 wrapper folders, else the folder itself */
+static int strieq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++)
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+    return *a == *b;
+}
+typedef struct { const char *want; char *found; } ci_dir_t;
+static int ci_dir_entry(void *u, const char *name, int is_dir) {
+    ci_dir_t *d = u;
+    if (is_dir && !d->found && strieq(name, d->want)) d->found = mt_strdup(name);
+    return 0;
+}
+static char *find_dir_ci(const char *parent, const char *want) {
+    ci_dir_t d = {want, NULL};
+    mt_list_dir(parent, ci_dir_entry, &d);
+    if (!d.found) return NULL;
+    char *joined = mt_path_join(parent, d.found);
+    free(d.found);
+    return joined;
+}
+typedef struct { int ndirs; char *only; char *romfs; char *atmo; int has_exefs; } lf_scan;
 static int lf_entry(void *u, const char *name, int is_dir) {
     lf_scan *s = u;
     if (!is_dir) return 0;
-    if (!strcmp(name, "romfs")) s->has_romfs = 1;
-    else if (!strcmp(name, "exefs")) s->has_exefs = 1;
-    else if (!strcmp(name, "atmosphere")) s->has_atmo = 1;
+    if (!s->romfs && strieq(name, "romfs")) s->romfs = mt_strdup(name);
+    else if (strieq(name, "exefs")) s->has_exefs = 1;
+    else if (!s->atmo && strieq(name, "atmosphere")) s->atmo = mt_strdup(name);
     s->ndirs++;
     free(s->only);
     s->only = mt_strdup(name);
@@ -377,33 +396,45 @@ static int atmo_entry(void *u, const char *name, int is_dir) {
     if (is_dir && !*out) *out = mt_strdup(name);
     return 0;
 }
-static char *layered_root(MtLoader *L, Mod *m, const char *dir) {
-    lf_scan s = {dir, 0, NULL, 0, 0, 0};
+static char *layered_root_walk(const char *dir, int depth, int *has_exefs) {
+    lf_scan s = {0};
     mt_list_dir(dir, lf_entry, &s);
     char *root = NULL;
-    if (s.has_romfs) root = mt_path_join(dir, "romfs");
-    else if (s.has_atmo) {
-        char *c = mt_path_join(dir, "atmosphere/contents"), *title = NULL;
-        mt_list_dir(c, atmo_entry, &title);
-        if (title) {
-            char *t = mt_path_join(c, title), *r = mt_path_join(t, "romfs");
-            if (mt_is_dir(r)) root = r; else free(r);
-            free(t);
+    if (s.romfs) {
+        root = mt_path_join(dir, s.romfs);
+        if (s.has_exefs) *has_exefs = 1;
+    } else if (s.atmo) {
+        char *atmo = mt_path_join(dir, s.atmo);
+        char *contents = find_dir_ci(atmo, "contents");
+        if (contents) {
+            char *title = NULL;
+            mt_list_dir(contents, atmo_entry, &title);
+            if (title) {
+                char *t = mt_path_join(contents, title);
+                root = find_dir_ci(t, "romfs");
+                char *ex = find_dir_ci(t, "exefs");
+                if (ex) { *has_exefs = 1; free(ex); }
+                free(t);
+            }
+            free(title);
+            free(contents);
         }
-        free(c);
-        free(title);
-    } else if (s.ndirs == 1 && s.only) {
-        char *sub = mt_path_join(dir, s.only), *r = mt_path_join(sub, "romfs");
-        if (mt_is_dir(r)) {
-            root = r;
-            char *ex = mt_path_join(sub, "exefs");
-            if (mt_is_dir(ex)) s.has_exefs = 1;
-            free(ex);
-        } else free(r);
+        free(atmo);
+    } else if (depth < 3 && s.ndirs == 1 && s.only) {
+        char *sub = mt_path_join(dir, s.only);
+        root = layered_root_walk(sub, depth + 1, has_exefs);
         free(sub);
     }
-    if (s.has_exefs) mt_mod_message(m, -1, "its exefs folder (code patches made for emulators) is not used: only its game files are");
+    if (!root && depth == 0 && s.has_exefs) *has_exefs = 1;
     free(s.only);
+    free(s.romfs);
+    free(s.atmo);
+    return root;
+}
+static char *layered_root(MtLoader *L, Mod *m, const char *dir) {
+    int has_exefs = 0;
+    char *root = layered_root_walk(dir, 0, &has_exefs);
+    if (has_exefs) mt_mod_message(m, -1, "its exefs folder (code patches made for emulators) is not used: only its game files are");
     (void)L;
     return root ? root : mt_strdup(dir);
 }

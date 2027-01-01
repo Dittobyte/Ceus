@@ -360,6 +360,22 @@ def test_files(new, lib):
         pc.put(f'm{i:02}/romfs/bin/many/{i}.bin', str(i))
     differ(pc.files(), {f'bin/many/{i}.bin': str(i).encode() for i in range(40)})
 
+    # legacy LayeredFS layouts: mixed-case RomFS/ExeFS, Atmosphere/Contents/<title>/RomFS, and double-nested wrapper folders
+    pc = new(lib)
+    pc.put('cap/RomFS/bin/misc/plain.txt', 'from cap')
+    pc.put('cap/ExeFS/main.ips', 'unused')
+    pc.put('atmo/Atmosphere/Contents/01001F5010DFA000/RomFS/bin/misc/other.dat', b'from atmo')
+    pc.put('nested/Wrapper/01001F5010DFA000/RomFS/top.bin', 'from nested')
+    pc.put('nested_atmo/Wrapper/Atmosphere/Contents/01001F5010DFA000/RomFS/bin/new/wrapped.bin', 'from nested atmo')
+    files = pc.files('rows')
+    differ(files, {
+        'bin/misc/plain.txt': b'from cap',
+        'bin/misc/other.dat': b'from atmo',
+        'top.bin': b'from nested',
+        'bin/new/wrapped.bin': b'from nested atmo',
+    })
+    assert 'exefs' in pc.rows['mods.on.fs-cap'][1].lower(), pc.rows['mods.on.fs-cap']
+
 
 def test_order(new, lib):
     # Legacy ceus.ini mods_order (first wins) and mods_off are imported once into mods/mods.toml when mods.toml does

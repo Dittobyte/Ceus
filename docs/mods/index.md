@@ -13,7 +13,7 @@ Ceus has a mod loader, the **Ceus Mod Loader**. You put mods in a folder and pla
 1. Open your Ceus data folder: the one with `ceus.ini` and `save` in it. If there is no `mods` folder yet, make one.
 2. Put the mod in `mods`. Any of these works:
    - a folder with `mod.toml` in it, or a `.pkmod` or `.zip` file of one, as you downloaded it;
-   - an older mod for this game: a folder with a `romfs` folder in it.
+   - an older Switch / LayeredFS mod for this game (as a folder or a `.zip` archive): a `romfs/` folder (any capitalization, such as `RomFS/`), an `atmosphere/contents/<title-id>/romfs/` layout, or one inside an extra wrapper folder (up to three levels deep).
 3. Start the game.
 
 ```

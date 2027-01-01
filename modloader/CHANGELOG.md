@@ -1,5 +1,11 @@
 # Ceus Mod Loader Changelog
 
+## [modloader-v0.1.1](https://github.com/Dittobyte/Ceus/releases/tag/modloader-v0.1.1)
+
+- Existing Switch / LayeredFS mods using capitalized `RomFS/`, `Atmosphere/Contents/<title-id>/RomFS/`, or `ExeFS/` folders now load properly on both Windows and Linux.
+- Legacy mods packaged inside extra wrapper folders (up to three levels deep) are now detected automatically.
+- When merging a file edited by multiple mods fails, the loader now falls back to the last mod's file instead of dropping all mods' changes to that file.
+
 ## [modloader-v0.1.0](https://github.com/Dittobyte/Ceus/releases/tag/modloader-v0.1.0)
 
 - Initial standalone release of the Ceus Mod Loader, built on Modtopia core.
