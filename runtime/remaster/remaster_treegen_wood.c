@@ -7,9 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const int SIDES[4][5] = {{28, 11, 6, 4, 3}, {10, 6, 4, 3, 3}, {5, 3, 3, 3, 3}, {3, 3, 3, 3, 3}};
-static const double THIN[4] = {0, .06, .09, 9};  // limbs thinner than this at the base are left out per level
-enum { MAX_SIDES = 28, MAX_RINGS = 160 };
+static const int SIDES[4][5] = {{20, 9, 6, 4, 3}, {8, 5, 4, 3, 3}, {5, 3, 3, 3, 3}, {3, 3, 3, 3, 3}};
+static const double THIN[4] = {0, .075, .11, 9};  // limbs thinner than this at the base are left out per level
+enum { MAX_SIDES = 20, MAX_RINGS = 160 };
 
 static int sides_for(int level, double r, bool trunk) {
     return SIDES[level][trunk ? 0 : r > .24 ? 1 : r > .11 ? 2 : r > .05 ? 3 : 4];
@@ -122,7 +122,7 @@ static void prepare_limb(Tree *t, Stream *r, Limb *l) {
         f->fade = range(r, 2.5, 7);
     }
     l->ridge = tg_alloc(t->mem, l->nkid * sizeof(Ridge));
-    l->has_twigs = l->pad >= 0 && t->big[l->pad].rx > 0;
+    l->has_twigs = !t->R->layers && !t->R->wood_only && l->pad >= 0 && t->big[l->pad].rx > 0;
     if (l->has_twigs) for (int i = 0; i < 6; i++) l->twig[i] = next(r);
 }
 
@@ -194,10 +194,12 @@ static void prepare_extras(Tree *t, Stream *r, Taken *used) {
 void tg_prepare_wood(Tree *t) {
     const Recipe *R = t->R;
     Stream r = tg_stream(t->seed, 2);
-    for (int i = 0; i < t->nlimb; i++) prepare_limb(t, &r, &t->limb[i]);
+    for (int i = 0; i < t->nlimb; i++) if (!t->limb[i].dead) prepare_limb(t, &r, &t->limb[i]);
     // A branch is held by a ridge that runs down the parent below it.
     for (int i = 1; i < t->nlimb; i++) {
-        Limb *l = &t->limb[i], *q = &t->limb[l->parent];
+        Limb *l = &t->limb[i];
+        if (l->dead) continue;
+        Limb *q = &t->limb[l->parent];
         int k = l->knot;
         double a = azimuth_of(q, k, unit(sub(l->p[1], l->p[0]))), share = clampd(l->r[0] / q->r[k], .15, 1);
         q->ridge[q->nridge++] = (Ridge){.a = a, .s = q->s[k] + q->r[k] * .5, .h = .12 + .30 * share, .w = .30 + .42 * share,
@@ -316,17 +318,21 @@ static void strand(Tree *t, Out *out, Rings *rings, const V3 *path, const double
     }
     mesh(t, out, rings, M, (Skin){band + 3, TG_PI * rs[0], kind});
 }
-// Thin twigs fan out inside the pad. They show against the sky from below and carry the eye from
-// the branch into the leaves.
+// Thin twigs fan out inside the limb's own leaf groups. They show against the sky from below
+// and carry the eye from the branch into the leaves without ever poking outside the foliage.
 static void twigs(Tree *t, const Limb *l, Out *out, Rings *rings, int kind, int band) {
-    const Pad *a = &t->big[l->pad];
+    if (!l->ngroup) return;
     int n = l->n;
-    V3 root = l->p[n - 1 - l->cut], end = l->p[n - 1], d = unit(sub(end, root)), side = across(TG_UP, d);
-    for (int i = 0; i < 2; i++) {
-        double s = i ? 1 : -1, f = .30 + .4 * l->twig[i], r = lerpd(l->r[n - 1 - l->cut], l->r[n - 1], f) * .74;
+    V3 root = l->p[n - 1 - l->cut], end = l->p[n - 1];
+    int want = l->ngroup < 2 ? l->ngroup : 2;
+    for (int i = 0; i < want; i++) {
+        int gi = l->group[(int)floor(l->twig[i] * l->ngroup) % l->ngroup];
+        const Pad *g = &t->pad[gi];
+        if (t->walk && g->c.y < 5.05 && g->c.x * g->c.x + g->c.z * g->c.z < 9.8) continue;
+        double f = .35 + .45 * l->twig[i + 2];
+        double r = lerpd(l->r[n - 1 - l->cut], l->r[n - 1], f) * .68;
         V3 p0 = mix(root, end, f);
-        V3 h = unit(add(add(mul(d, .75), mul(cross(d, side), s * (.55 + .5 * l->twig[i + 2]))), v3(0, .15 + .35 * l->twig[i + 4], 0)));
-        V3 p1 = mad(p0, h, a->rx * .42), p2 = mad(p1, unit(add(h, v3(0, .30, 0))), a->rx * .36);
+        V3 p2 = mix(p0, g->c, .94);
         strand(t, out, rings, (V3[]){p0, p2}, (double[]){r, 0}, 2, 3, kind, band);
     }
 }
@@ -404,8 +410,8 @@ static int ascending(const void *a, const void *b) {
 // Arc lengths of the rings: every knot, and near ones at the collars and the foot. The points
 // between the knots only where the curve would show.
 static int ring_heights(const Tree *t, const Limb *l, int level, double *S) {
-    static const double foot[4][9] = {{-.45, -.02, .09, .22, .40, .66, 1.05, 1.6, 2.3}, {-.45, .08, .45, 1.3}, {-.45, .4}, {-.45}};
-    static const int feet[4] = {9, 4, 2, 1};
+    static const double foot[4][7] = {{-.45, -.02, .12, .32, .65, 1.15, 1.9}, {-.45, .08, .45, 1.3}, {-.45, .4}, {-.45}};
+    static const int feet[4] = {7, 4, 2, 1};
     double L = l->s[l->n - 1];
     int n = 0;
     if (level == 3) {
@@ -418,17 +424,19 @@ static int ring_heights(const Tree *t, const Limb *l, int level, double *S) {
         S[2] = L;
         n = 3;
     } else {
-        bool fine = level == 0 ? !l->order || l->r[0] > .13 : level == 1 && !l->order;
-        for (int i = 0; i < l->n; i++) if (fine || i % l->cut == 0) S[n++] = l->s[i];
+        bool fine = level == 0 ? (!l->order || (l->r[0] > .16 && !t->R->layers)) : level == 1 && !l->order;
+        double fine_hi = !l->order && !t->R->wood_only ? t->clear + 1.5 : 1e9;
+        for (int i = 0; i < l->n; i++)
+            if ((fine && l->p[i].y <= fine_hi) || i % l->cut == 0 || i == l->n - 1) S[n++] = l->s[i];
         if (!l->order) {
-            for (int i = 0; i < feet[level]; i++) S[n++] = foot[level][i] + .55;
+            for (int i = 0; i < feet[level]; i++) if (foot[level][i] + .55 < L) S[n++] = foot[level][i] + .55;
             int m = 0;
             for (int i = 0; i < n; i++) if (S[i] > .05) S[m++] = S[i];
             n = m;
         }
         if (level == 0) for (int c = 0; c < l->nkid; c++) {
             const Limb *b = &t->limb[l->kid[c]];
-            if (!(b->r[0] > .09)) continue;
+            if (!(b->r[0] > .10)) continue;
             S[n++] = l->s[b->knot] - 1.5 * b->r[0] - .5 * l->r[b->knot];
             S[n++] = l->s[b->knot] + 1.6 * b->r[0];
         }
@@ -437,12 +445,30 @@ static int ring_heights(const Tree *t, const Limb *l, int level, double *S) {
     return n;
 }
 
+// Broken/snapped top cap for stumps and dead poles, using the broken-wood shader band (V < -4, kind 6).
+static void broken_cap(Out *out, const Ring *edge, int M, V3 tip, V3 dir, double r) {
+    uint32_t k = out->nv;
+    V3 n = unit(mad(dir, TG_UP, .2));
+    V3 sink = mad(tip, dir, -r * .25);
+    for (int j = -1; j < M; j++) {
+        V3 p = j < 0 ? sink : edge->p[j];
+        double w = j < 0 ? 0 : .97;
+        tg_vertex(out, (double[16]){p.x, p.y, p.z, 0, 0, 0, w, -5, 0, 6, n.x, n.y, n.z, 0, 0, 0});
+    }
+    for (int j = 0; j < M; j++) {
+        tg_index(out, 0, k);
+        tg_index(out, 0, k + 1 + j);
+        tg_index(out, 0, k + 1 + (j + 1) % M);
+    }
+}
+
 void tg_wood(Tree *t, int level, Out *out) {
     const Recipe *R = t->R;
     int kind = R->wood_kind, band = R->bark;
     Rings rings = {tg_alloc(t->mem, MAX_RINGS * sizeof(Ring)), 0};
     for (int i = 0; i < t->nlimb && !t->bad; i++) {
         Limb *l = &t->limb[i];
+        if (l->dead) continue;
         if (l->order && l->r[0] < THIN[level]) continue;
         int M = sides_for(level, l->r[0], !l->order);
         double L = l->s[l->n - 1];
@@ -452,24 +478,38 @@ void tg_wood(Tree *t, int level, Out *out) {
         double wide = mind(TG_PI * l->r[l->order ? 0 : l->cut] * R->grain[0], (l->order ? 12 : 15) * (band < 48 ? 1 : .33));
         rings.n = 0;
         double last = l->order ? collar(t, l, M, level, &rings) : -1;
+        bool snapped = !l->order && (R->stump || R->pole);
         for (int k = 0; k < n; k++) {
             double s = S[k];
-            if (s <= last + (s >= L ? 0 : .12 * (level ? 1 : .6))) continue;
+            if (s <= last + (s >= L ? 0 : .12 * (level ? 1.2 : .85))) continue;
             last = s;
             if (s >= L) {
                 Ring *tip = new_ring(t, &rings, L + (l->order ? 1 : -.55));
-                for (int j = 0; j < M; j++) tip->p[j] = l->p[l->n - 1];
+                if (snapped) {
+                    double jag = l->r[l->n - 1] * (R->stump ? .28 : .45);
+                    for (int j = 0; j < M; j++) {
+                        double a = TG_TAU * j / M;
+                        double up = jag * (.55 * tg_sin(2 * a + t->seed * .1) + .45 * tg_sin(5 * a + t->seed * .3));
+                        SurfacePoint sp = surface_point(t, l, L, a, 1, level > 1);
+                        tip->p[j] = mad(sp.p, l->t[l->n - 1], up);
+                    }
+                } else {
+                    for (int j = 0; j < M; j++) tip->p[j] = l->p[l->n - 1];
+                }
                 break;
             }
             Ring *ring = new_ring(t, &rings, l->order ? 1 + R->grain[1] * s : R->grain[1] * (s - .55));
             for (int j = 0; j < M; j++) ring->p[j] = surface_point(t, l, s, TG_TAU * j / M, 1, level > 1).p;
         }
         mesh(t, out, &rings, M, (Skin){band + (l->order ? 3 : 0), wide, kind});
+        if (snapped && rings.n > 0)
+            broken_cap(out, &rings.ring[rings.n - 1], M, l->p[l->n - 1], l->t[l->n - 1], l->r[l->n - 1]);
         if (level) continue;
-        // A thin twig holds every second group that sits beside the branch.
-        if (!R->layers) for (int g = 0; g < l->ngroup; g++) if (l->group[g] % 2) {
+        // A thin twig holds every third group that sits beside the branch, ending inside the foliage.
+        if (!R->layers && !R->wood_only) for (int g = 0; g < l->ngroup; g++) if (l->group[g] % 3 == 0) {
             const Pad *a = &t->pad[l->group[g]];
-            strand(t, out, &rings, (V3[]){a->foot, mad(a->c, TG_UP, a->ry * .2)}, (double[]){mind(.022, l->r[0] * .5), 0}, 2, 3, kind, band);
+            if (t->walk && a->c.y < 5.05 && a->c.x * a->c.x + a->c.z * a->c.z < 9.8) continue;
+            strand(t, out, &rings, (V3[]){a->foot, a->c}, (double[]){mind(.020, l->r[0] * .45), 0}, 2, 3, kind, band);
         }
         if (l->has_twigs) twigs(t, l, out, &rings, kind, band);
     }

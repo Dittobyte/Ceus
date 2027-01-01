@@ -291,8 +291,10 @@ static void tree_mount(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         0x12502ff92c781cd2ull,0x76294129a750ec25ull,0x9b05ee0e1d78165eull,
         0xbe7538de5d7f2761ull,0x83cfd9bda5852553ull,0x960dca7b0919470bull
     };
-    if (!settings_remaster_trees()) return;
-    int percent = remaster_tree_density();
+    bool trees_on = settings_remaster_trees();
+    remaster_variety_enable(trees_on);
+    int percent = trees_on ? remaster_tree_density() : 100;
+    int scenery = trees_on ? remaster_debris_amount() : 0;
     const char *shared = "bin/archive/field/resident_release.gfpak";
     TreeInputs input = {0};
     TreeArchive *resident = &tree_archives[TREE_RESIDENT];
@@ -304,7 +306,6 @@ static void tree_mount(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         return;
     }
     resident->terrain = *base;
-    int scenery = remaster_debris_amount();
     for (int area = 0; area < 6; ++area) {
         TreeInputs in = {0};
         RemasterTreeFiles files = {&in,tree_read,tree_release};

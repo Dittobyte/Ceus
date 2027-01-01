@@ -1392,8 +1392,13 @@ typedef struct {
     bool dropped;  // no scratch copy either: the writes are dropped (fd: the committed file read-only, or -1)
 } HostFile;
 
+static _Atomic uint64_t g_save_commits, g_save_failures;
+uint64_t fs_save_commits(void) { return atomic_load(&g_save_commits); }
+uint64_t fs_save_failures(void) { return atomic_load(&g_save_failures); }
+
 // Saving failed: say so loudly in the log, and once per run in a dialog (the game itself still says "Game saved").
 static void save_failed(HostFs *fs, const char *what, const char *path, int error) {
+    atomic_fetch_add(&g_save_failures, 1);
     LOG("[save] SAVE FAILED: %s %s (%s) - not saved, the last committed save is kept\n", what, path,
         error ? strerror(error) : "earlier error");
     static bool told;
@@ -1902,7 +1907,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 10:  // Commit (always succeeds for the game: see save_failed)
         commit(fs);
-        if (strcmp(fs->root + strlen(fs->root) - 6, "sdcard")) modloader_save_written();
+        if (strcmp(fs->root + strlen(fs->root) - 6, "sdcard")) {
+            atomic_fetch_add(&g_save_commits, 1);
+            modloader_save_written();
+        }
         break;
     case 11: case 12: OUT(int64_t, 0) = 0x40000000; resp_size(resp, 8); break;
     case 13: rm_rf(p, true); break;

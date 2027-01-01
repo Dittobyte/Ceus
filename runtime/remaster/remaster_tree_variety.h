@@ -25,6 +25,10 @@ static inline void remaster_variety_move(float world[16], RemasterTreePick pick)
 // world: the game's own instance matrices. The same place always gets the same answer.
 void remaster_variety_pick(int area, int kind, const float (*world)[16], unsigned n, RemasterTreePick *out);
 
+// Any thread. Enable or disable background tree growth when areas open.
+void remaster_variety_enable(bool on);
+bool remaster_variety_enabled(void);
+
 // Any thread. Grow the 12 trees of these kinds on a thread of their own. Asking twice is free.
 void remaster_variety_want(unsigned kinds);
 void remaster_variety_want_area(int area);

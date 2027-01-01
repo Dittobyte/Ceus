@@ -93,10 +93,22 @@ int main(void) {
         puts("");
         remaster_variety_forget(k);
     }
-    printf("all 108 trees: %.0f ms on one thread, %.1f MB\n", now() - t, bytes / 1048576.);
-    remaster_variety_want(1u << TREEGEN_OAK);  // and again after they were given back
+    printf("all %d trees: %.0f ms on one thread, %.1f MB\n", TREEGEN_KINDS * TREE_VARIANTS, now() - t, bytes / 1048576.);
+    // Disabled live-toggle gate: remaster_variety_want_area must not grow trees while disabled.
+    remaster_variety_enable(false);
+    assert(!remaster_variety_enabled());
+    list[0].size++;
+    assert(remaster_variety_places(1, &field));
+    remaster_variety_want_area(1);
+    wait_ms(20);
+    assert(!remaster_variety_take(TREEGEN_OAK, NULL));
+    remaster_variety_enable(true);
+    assert(remaster_variety_enabled());
+    remaster_variety_want_area(1);
     while (!remaster_variety_take(TREEGEN_OAK, NULL)) wait_ms(1);
+    while (!remaster_variety_take(TREEGEN_BIRCH, NULL)) wait_ms(1);
     remaster_variety_forget(TREEGEN_OAK);
+    remaster_variety_forget(TREEGEN_BIRCH);
     remaster_variety_clear();
     return 0;
 }
