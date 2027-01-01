@@ -33,7 +33,7 @@ def check_bush_meshes():
         nv, f0, f1, f2 = struct.unpack_from('<IIII', data, 16)
         assert f0 == 0 and f1 == 0 and f2 % 3 == 0
         tris = f2 // 3
-        assert 120 <= tris <= 180, f'{path.name} expected 120..180 tris, got {tris}'
+        assert 180 <= tris <= 260, f'{path.name} expected 180..260 tris, got {tris}'
         expected_size = 32 + nv * 64 + f2 * 2
         assert len(data) == expected_size, f'{path.name} size mismatch {len(data)} != {expected_size}'
 
@@ -48,16 +48,16 @@ def check_bush_meshes():
             rrx, own, role = v[13], v[14], v[15]
             min_y = min(min_y, y)
             max_y = max(max_y, y)
-            assert y >= 0.0, f'{path.name} vertex below y=0: {y}'
+            if y < 0: assert tip == 0 and abs(y + .08) < 1e-5
             if y == 0.0:
                 assert tip == 0.0, f'{path.name} pinned base vertex must have tip == 0'
                 pinned += 1
-            assert 0.0 <= u < 1.0 and 0.0 <= tv < 1.0, f'{path.name} UV out of leaf.rgba 3x3 range'
-            assert 0.0 <= tip <= 1.0 and kind == 3.0 and rrx == 0.0 and 0.0 <= own <= 1.0 and role == 2.0
+            assert 1.0 <= u < 4/3 and 0.0 <= tv < 1.0, f'{path.name} UV outside seeded broadleaf cells'
+            assert 0.0 <= tip <= 1.0 and kind == 3.0 and 0.7 <= rrx <= 1.0 and 0.0 <= own <= 1.0 and role == 2.0
             nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
             assert abs(nlen - 1.0) < 1e-3, f'{path.name} non-unit normal {nlen}'
 
-        assert min_y == 0.0 and abs(max_y - 1.0) < 1e-4, f'{path.name} bad y bounds [{min_y}, {max_y}]'
+        assert abs(min_y + .08) < 1e-5 and abs(max_y - 1.0) < 1e-4, f'{path.name} bad y bounds [{min_y}, {max_y}]'
         assert pinned >= 12, f'{path.name} expected >= 12 pinned base verts, got {pinned}'
 
         idx_off = 32 + nv * 64

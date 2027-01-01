@@ -1,11 +1,27 @@
 // Make small plants and rounded leafy bushes from the same leaf sheet and mesh writer as the trees.
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 const here = dirname(fileURLToPath(import.meta.url))
-const folder = process.argv[2] ?? resolve(here, 'trees')
+const folder = process.argv[2]
 const output = process.argv[3] ?? resolve(here, '../../runtime/remaster/painted/trees')
-const { model, write } = await import(pathToFileURL(resolve(folder, 'cvm.mjs')))
+// A clean checkout has no tree authoring tools. These plants only need
+// the single-level CVM1 layout. Keep the optional shared writer for artists.
+function writePlant(dir, name, [{v, f}]) {
+    const indices = f.flat()
+    const bytes = Buffer.alloc(32 + v.length * 64 + indices.length * 2)
+    bytes.write('CVM1')
+    const header = [1, 64, 0, v.length, ...f.map(list => list.length)]
+    header.forEach((x, i) => bytes.writeUInt32LE(x, 4 + 4*i))
+    v.forEach((row, i) => {
+        if (row.length !== 16 || !row.every(Number.isFinite)) throw Error(name)
+        row.forEach((x, j) => bytes.writeFloatLE(x, 32 + 64*i + 4*j))
+    })
+    indices.forEach((x, i) => bytes.writeUInt16LE(x, 32 + v.length*64 + 2*i))
+    writeFileSync(resolve(dir, name + '.cvm'), bytes)
+}
+const { model, write } = folder ? await import(pathToFileURL(resolve(folder, 'cvm.mjs')))
+    : { model: () => ({v: [], f: [[], [], []], sprays: 0}), write: writePlant }
 mkdirSync(output, { recursive: true })
 
 // Each frond has its own curved spine and a crease down the middle.
@@ -152,8 +168,7 @@ function brier(variant) {
 for (let variant=0; variant<3; variant++) write(output, 'brier_'+variant, [brier(variant)])
 
 // Multi-dome painterly rounded leafy bushes (role 2 cards, kind 3).
-// Reuses leaf.rgba cells 4, 7 and 1 (0 extra texture VRAM), smooth outward dome
-// normals for light/shade wrap, and y == 0 pinned bases for wind shake.
+// Seeded broadleaf sprays in the extended right column of the shared atlas.
 function bushLush(variant) {
     const m = model()
     let seed = 4817 + 733 * variant
@@ -172,19 +187,19 @@ function bushLush(variant) {
     ]
     // [cx, cz, cy, rx, ry, innerCards, outerCards]
     const specs = [
-        // 0: Broad 3-dome rounded meadow / boulder bush (72 cards = 144 tris)
-        [[0.00, 0.00, 0.42, 0.52, 0.46, 12, 22],
-         [0.38, 0.14, 0.30, 0.38, 0.34,  6, 13],
-         [-0.36, -0.18, 0.27, 0.36, 0.30, 6, 13]],
-        // 1: Taller billowing 4-dome trunk / forest-edge bush (82 cards = 164 tris)
-        [[0.04, -0.02, 0.48, 0.46, 0.50, 12, 22],
-         [-0.34, 0.16, 0.33, 0.35, 0.35,  6, 12],
-         [0.33, 0.20, 0.28, 0.33, 0.30,   5, 11],
-         [0.05, -0.35, 0.24, 0.32, 0.26,  4, 10]],
-        // 2: Low wide 3-dome cushion / companion shrub (66 cards = 132 tris)
-        [[0.00, 0.00, 0.34, 0.58, 0.38, 10, 20],
-         [-0.42, 0.12, 0.24, 0.40, 0.27,  6, 12],
-         [0.40, -0.16, 0.22, 0.38, 0.25,  6, 12]],
+        // 0: Broad 3-dome rounded meadow / boulder bush
+        [[0.00, 0.00, 0.42, 0.52, 0.46, 20, 36],
+         [0.38, 0.14, 0.30, 0.38, 0.34,  10, 20],
+         [-0.36, -0.18, 0.27, 0.36, 0.30, 10, 20]],
+        // 1: Taller billowing 4-dome trunk / forest-edge bush
+        [[0.04, -0.02, 0.48, 0.46, 0.50, 20, 36],
+         [-0.34, 0.16, 0.33, 0.35, 0.35,  9, 18],
+         [0.33, 0.20, 0.28, 0.33, 0.30,   8, 16],
+         [0.05, -0.35, 0.24, 0.32, 0.26,  7, 14]],
+        // 2: Low wide 3-dome cushion / companion shrub
+        [[0.00, 0.00, 0.34, 0.58, 0.38, 18, 34],
+         [-0.42, 0.12, 0.24, 0.40, 0.27,  9, 18],
+         [0.40, -0.16, 0.22, 0.38, 0.25,  9, 18]],
     ][variant]
 
     const lobeNorms = []
@@ -229,12 +244,11 @@ function bushLush(variant) {
                 side = nrm(...cross(upv, ln))
 
                 const sizeScale = (layer === 0 ? 1.12 : 0.96) * (0.86 + 0.28 * rand())
-                const halfW = avgR * 0.44 * sizeScale
-                const halfH = avgR * 0.46 * sizeScale
+                const halfW = avgR * 0.37 * sizeScale
+                const halfH = avgR * 0.39 * sizeScale
 
-                // Cell 4 (4-cluster dense oak) fills domes cleanly; cells 7 & 1 add leafy rim detail.
-                const cell = layer === 0 ? 4 : (i % 3 === 0 ? 7 : i % 3 === 1 ? 4 : 1)
-                const col = cell % 3, row = Math.floor(cell / 3)
+                // Match remaster_treegen_leaves.c cells 0, 1 and 2.
+                const col = 3, row = layer && i % 4 === 0 ? 2 : (i + li) % 2
                 const own = rand()
                 const flipU = rand() < 0.5
                 const start = m.v.length
@@ -247,14 +261,14 @@ function bushLush(variant) {
                         let vx = px + side[0] * su + upv[0] * sv
                         let vy = (skirt ? 0 : py) + side[1] * su + upv[1] * sv
                         let vz = pz + side[2] * su + upv[2] * sv
-                        if (skirt && j === 0) vy = 0
                         if (vy < 0.045) vy = 0
+                        if (skirt && j === 0 && i % 2) vy = -0.08
                         const u = (col + 0.015 + 0.97 * (flipU ? 1 - k : k)) / 3
                         const v = (row + 0.015 + 0.97 * j) / 3
                         const vn = nrm((vx - cx) / rx, (vy - cy) / ry, (vz - cz) / rx)
                         lobeNorms.push(vn)
                         m.v.push([vx, vy, vz, px, Math.max(0, py), pz, u, v, j, 3,
-                                  vn[0], vn[1], vn[2], 0, own, 2])
+                                  vn[0], vn[1], vn[2], .78 + .22*own, own, 2])
                     }
                 }
                 m.f[2].push(start, start + 1, start + 3, start, start + 3, start + 2)
@@ -269,8 +283,8 @@ function bushLush(variant) {
     let maxR = 0
     for (const v of m.v) {
         for (let i = 0; i < 6; i++) v[i] *= scale
-        if (v[1] < 1e-5) v[1] = 0
-        if (v[4] < 0) v[4] = 0
+        if (v[1] < 0) v[1] = -.08
+
         maxR = Math.max(maxR, Math.hypot(v[0], v[2]))
     }
     const rRef = Math.max(0.45, maxR * 0.88)
@@ -285,8 +299,7 @@ function bushLush(variant) {
         v[11] = dn[1]
         v[12] = dn[2]
         // Pin wind tip = 0 at y == 0 base; ramp smoothly toward outer upper leaves.
-        const cardV = v[8]
-        v[8] = v[1] === 0 ? 0 : Math.min(1, 0.12 + 0.88 * Math.pow(v[1], 0.85) * (0.72 + 0.28 * cardV))
+        v[8] = Math.max(0, v[1])
     }
     return m
 }

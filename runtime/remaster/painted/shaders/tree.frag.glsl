@@ -313,74 +313,44 @@ void main(){
             float tone=fract(blendData.w);
             int area=int(veg.time.z+.5);
             if(kind==3 && paint.a<2.5){
-                // Painterly multi-dome rounded bushes: biome-matched shadow/mid/highlight
-                // ramps wrapping around smooth outward dome normals.
-                float lum=dot(c,vec3(.27,.64,.09));
-                float detail=mix(.56,1.38,smoothstep(.018,.24,lum));
-                float sunward=smoothstep(-.45,.88,dot(n,SUN)+.22*n.y);
-                float height=max(0.,p.y-blendData.z);
-                float patchN=cloud(p.xz*2.6+p.y*1.9);
-                float dappled=.88+.20*uvTipPool.w;
-                vec3 belly,midCol,litCol;
+                // Linear pigment, before the game's short-grass lighting. Use
+                // local height so the shaded skirt follows the ground on slopes.
+                float h=uvTipPool.z;
+                float patchN=cloud(p.xz*3.1+p.y*1.9);
+                float hue=clamp(tone+.16*(patchN-.5),0.,1.);
+                float facing=smoothstep(-.35,.96,dot(n,SUN)+.12*n.y);
+                float leaf=dot(sampleLeaf.rgb,vec3(.27,.64,.09));
+                float detail=.71+.28*leaf+.27*(blendData.y-.5)+.22*(patchN-.5);
+                vec3 baseCol,midCol,crest;
                 if(area==2){
-                    // Crimson Mirelands: fiery crimson, burnt orange & warm amber clusters.
-                    float hue=clamp(tone+.14*(patchN-.5),0.,1.);
-                    if(hue<.5){
-                        float t=hue*2.;
-                        belly=mix(vec3(.115,.016,.014),vec3(.135,.034,.010),t);
-                        midCol=mix(vec3(.365,.046,.018),vec3(.415,.112,.016),t);
-                        litCol=mix(vec3(.590,.125,.032),vec3(.640,.245,.036),t);
-                    }else{
-                        float t=(hue-.5)*2.;
-                        belly=mix(vec3(.135,.034,.010),vec3(.125,.052,.012),t);
-                        midCol=mix(vec3(.415,.112,.016),vec3(.385,.185,.022),t);
-                        litCol=mix(vec3(.640,.245,.036),vec3(.615,.365,.058),t);
-                    }
+                    baseCol=vec3(.034,.009,.012);
+                    midCol=mix(vec3(.145,.015,.012),vec3(.163,.062,.013),hue);
+                    crest=mix(vec3(.252,.040,.025),vec3(.277,.132,.028),hue);
                 }else if(area==3){
-                    // Cobalt Coastlands: coastal deep green & warm sage scrub.
-                    belly=vec3(.020,.072,.066);
-                    midCol=mix(vec3(.048,.158,.092),vec3(.105,.192,.098),tone);
-                    litCol=mix(vec3(.165,.265,.122),vec3(.235,.295,.135),tone);
+                    baseCol=vec3(.010,.030,.028);
+                    midCol=mix(vec3(.027,.069,.041),vec3(.052,.086,.044),hue);
+                    crest=vec3(.114,.148,.072);
                 }else if(area==4){
-                    // Coronet Highlands: russet & golden-olive alpine scrub.
-                    float hue=clamp(tone+.12*(patchN-.5),0.,1.);
-                    belly=vec3(.048,.045,.028);
-                    midCol=mix(vec3(.195,.085,.028),vec3(.175,.165,.046),hue);
-                    litCol=mix(vec3(.345,.175,.052),vec3(.325,.275,.078),hue);
+                    baseCol=vec3(.025,.021,.016);
+                    midCol=mix(vec3(.100,.039,.018),vec3(.070,.073,.025),hue);
+                    crest=mix(vec3(.188,.081,.028),vec3(.133,.129,.047),hue);
                 }else if(area==5){
-                    // Alabaster Icelands: dark evergreen shrubs with snow-frosted upper caps.
-                    belly=vec3(.014,.028,.042);
-                    midCol=mix(vec3(.028,.062,.068),vec3(.042,.078,.064),tone);
-                    litCol=vec3(.078,.122,.105);
+                    baseCol=vec3(.008,.017,.024);
+                    midCol=vec3(.018,.043,.044);
+                    crest=vec3(.045,.076,.071);
                 }else{
-                    // Obsidian Fieldlands (1) & Jubilife Village (6): lush sunlit summer
-                    // emerald & warm olive highlights with deep cool shaded bellies.
-                    belly=area==6?vec3(.030,.090,.062):vec3(.026,.082,.056);
-                    midCol=mix(vec3(.068,.195,.062),vec3(.125,.245,.058),tone);
-                    litCol=mix(vec3(.225,.345,.078),vec3(.315,.385,.092),tone);
-                    if(area==6){
-                        midCol*=vec3(.96,1.04,1.02);
-                        litCol*=vec3(.96,1.03,1.04);
-                    }
+                    baseCol=vec3(.016,.040,.027);
+                    midCol=mix(vec3(.030,.078,.028),vec3(.053,.091,.028),hue);
+                    crest=mix(vec3(.081,.140,.043),vec3(.115,.158,.046),hue);
                 }
-                vec3 bushCol=sunward<.5
-                    ?mix(belly,midCol,sunward*2.)
-                    :mix(midCol,litCol,(sunward-.5)*2.);
-                c=bushCol*detail*dappled*(.92+.16*patchN);
+                float level=.68*h+.24*facing+.08*patchN;
+                c=mix(baseCol,midCol,smoothstep(.12,.59,level));
+                c=mix(c,crest,smoothstep(.55,1.,level));
                 if(area==5){
-                    // Crisp snow-frosted upper cap driven by dome normal, height & cloud breakup.
-                    float snowField=n.y*.78+smoothstep(.18,.85,height)*.34
-                                   +.28*(patchN-.5)+.10*(tone-.5);
-                    float snowCap=smoothstep(.50,.74,snowField);
-                    vec3 snowCol=mix(vec3(.30,.38,.50),vec3(.72,.79,.88),sunward)
-                                *mix(.86,1.08,smoothstep(.02,.22,lum));
-                    c=mix(c,snowCol,snowCap*.90);
-                }else{
-                    // Ease bright midday glare gently so deferred lighting never clips.
-                    float midday=smoothstep(.32,.68,SUN.y)*(1.-veg.eye.w);
-                    float glare=smoothstep(.26,.58,dot(c,vec3(.2126,.7152,.0722)));
-                    c*=1.-.18*midday*glare;
+                    float snow=smoothstep(.50,.79,.55*n.y+.45*h+.30*(patchN-.5));
+                    c=mix(c,mix(vec3(.142,.183,.237),vec3(.373,.418,.481),facing),snow);
                 }
+                c*=detail;
             }else{
                 // Warm the shaded leaves away from the blue hiding grass.
                 c*=mix(vec3(1.45,1.21,.65),vec3(2.05,1.36,.41),tone);

@@ -14,6 +14,7 @@ static uint64_t revision = 1;
 static uint8_t cover = 255;
 static bool mask_enabled = true;
 static bool mask_zones;
+static int reject_x = -1, reject_z = -1;
 
 static void set_env_var(const char *k, const char *v) {
 #ifdef _WIN32
@@ -70,6 +71,7 @@ uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *
     if (previous != revision) {
         memset(bits, cover, 1024*1024/8);
         memset(bits + 1024*1024/8, 0, 1024*1024/8);
+        memset(bits + 2 * (1024*1024/8), 255, 1024*1024/8);
         if (ground == 4) {
             // Grass on one side of the trunk at (391, 400).
             unsigned cell = 390 + 400*1024;
@@ -80,6 +82,8 @@ uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *
             for (int z = 385; z <= 415; ++z) {
                 for (int x = 385; x <= 415; ++x) {
                     unsigned cell = (unsigned)x + 1024u * (unsigned)z;
+                    if (in_path_zone(x, z) || in_protected_zone(x, z) || in_hiding_zone(x, z))
+                        bits[2 * (1024*1024/8) + cell / 8] &= (uint8_t)~(1u << (cell % 8));
                     if (in_path_zone(x, z) || in_protected_zone(x, z)) {
                         bits[cell / 8] &= (uint8_t)~(1u << (cell % 8));
                     } else if (in_hiding_zone(x, z)) {
@@ -94,10 +98,11 @@ uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *
 }
 
 bool remaster_tree_ground(float x, float z, float *y, float n[3]) {
+    if ((int)(x*1024/1025) == reject_x && (int)(z*1024/1025) == reject_z) return false;
     *y = 0;
     n[0] = n[2] = 0;
-    n[1] = ground == 2 ? .70f : (ground == 5 ? .84f : 1.f);
-    return ground == 0 || ground == 4 || ground == 5 || (ground == 3 && x < 400 && z > 400);
+    n[1] = ground == 2 ? .70f : (ground == 5 ? .80f : ground == 6 ? .799f : 1.f);
+    return ground == 0 || ground == 4 || ground == 5 || ground == 6 || (ground == 3 && x < 400 && z > 400);
 }
 
 static unsigned bush_count(const RemasterUndergrowth *u) {
@@ -161,7 +166,7 @@ static void check_inner(void) {
     // Verify bush matrices carry valid tone in (0, 1) and reasonable heights.
     for (unsigned i = before.first[UNDERGROWTH_BUSH_FIRST]; i < before.first[UNDERGROWTH_TYPES]; ++i) {
         const float *m = before.world[i];
-        assert(m[5] > 0.35f && m[5] < 1.65f);
+        assert(m[5] >= .45f && m[5] <= .85f);
         assert(m[7] >= 0.01f && m[7] <= 0.99f);
     }
 }
@@ -207,22 +212,13 @@ static void check_all_six_areas(void) {
             assert(after.first[8] > 0);
         }
     }
-    // Areas 4..6 must also work safely in terrain-reject fallback mode when
-    // remaster_tree_grass returns 0, and still respect steep cliffs.
+    // Never spawn against an absent or stale mask during field changes.
     mask_enabled = false;
-    for (int area = 4; area <= 6; ++area) {
+    for (int area = 1; area <= 6; ++area) {
         g.time[2] = (float)area;
         remaster_undergrowth(&after, &g, NULL, 100, 12);
-        assert(bush_count(&after) > 0);
-        ground = 2; // steep cliff
-        remaster_undergrowth(&after, &g, NULL, 100, 12);
         assert(after.count == 0);
-        ground = 0;
     }
-    // Areas 1..3 still require a published mask.
-    g.time[2] = 1;
-    remaster_undergrowth(&after, &g, NULL, 100, 12);
-    assert(after.count == 0);
     mask_enabled = true;
 
     // Unsupported areas (0 and 7) produce nothing.
@@ -238,19 +234,15 @@ static void check_all_six_areas(void) {
 
 static void check_boulder_bushes(void) {
     trees = 0;
-    boulders = 3;
+    boulders = 1;
     for (int area = 1; area <= 6; ++area) {
         g.time[2] = (float)area;
         ++revision;
-        remaster_undergrowth(&after, &g, NULL, 100, 12);
-        assert(bush_count(&after) >= 2 && after.count == bush_count(&after));
-        for (unsigned i = after.first[UNDERGROWTH_BUSH_FIRST]; i < after.first[UNDERGROWTH_TYPES]; ++i) {
-            float x = after.world[i][12], z = after.world[i][14];
-            float d0 = hypotf(x - 395.f, z - 396.f);
-            float d1 = hypotf(x - 404.f, z - 398.f);
-            float d2 = hypotf(x - 400.f, z - 405.f);
-            float best = fminf(d0, fminf(d1, d2));
-            assert(best >= 0.55f && best <= 2.30f);
+        remaster_undergrowth(&after, &g, NULL, 200, 12);
+        assert(after.count >= 2 && after.count <= 3 && after.count == bush_count(&after));
+        for (unsigned i = 0; i < after.count; ++i) {
+            float d = hypotf(after.world[i][12] - 395.f, after.world[i][14] - 396.f);
+            assert(d >= 2.999f && d <= 9.001f);
         }
     }
     boulders = 0;
@@ -270,17 +262,59 @@ static void check_mask_exclusions(void) {
         remaster_undergrowth(&after, &g, NULL, 200, 12);
         for (unsigned i = after.first[UNDERGROWTH_BUSH_FIRST]; i < after.first[UNDERGROWTH_TYPES]; ++i) {
             float x = after.world[i][12], z = after.world[i][14];
-            int cx = (int)(x * (1024.f / 1025.f));
-            int cz = (int)(z * (1024.f / 1025.f));
-            assert(!in_path_zone(cx, cz));
-            assert(!in_hiding_zone(cx, cz));
-            assert(!in_protected_zone(cx, cz));
+            for (int u = -1; u <= 1; ++u) for (int v = -1; v <= 1; ++v) {
+                int cx = (int)((x + u*.78f) * (1024.f / 1025.f));
+                int cz = (int)((z + v*.78f) * (1024.f / 1025.f));
+                assert(!in_path_zone(cx, cz));
+                assert(!in_hiding_zone(cx, cz));
+                assert(!in_protected_zone(cx, cz));
+            }
         }
     }
     mask_zones = false;
     boulders = 0;
     g.time[2] = 1;
     ++revision;
+}
+
+static void check_trunk_edge(void) {
+    trees = 1;
+    offset = 1;
+    remaster_undergrowth(&before, &g, NULL, 200, 12);
+    assert(bush_count(&before) >= 2 && bush_count(&before) <= 3);
+    for (unsigned i = before.first[8]; i < before.count; ++i) {
+        float d = hypotf(before.world[i][12] - 391, before.world[i][14] - 400);
+        assert(d >= 1.799f && d <= 4.501f);
+    }
+    // Reject a cell grazed by the lead shrub but containing no cluster root.
+    const float *lead = before.world[before.first[8]];
+    int x = (int)(lead[12]*1024/1025), z = (int)(lead[14]*1024/1025);
+    bool tested = false;
+    for (int side = 0; side < 4 && !tested; ++side) {
+        float step = side & 1 ? .5f : -.5f;
+        reject_x = (int)((lead[12] + (side < 2 ? step : 0))*1024/1025);
+        reject_z = (int)((lead[14] + (side < 2 ? 0 : step))*1024/1025);
+        if (reject_x == x && reject_z == z) continue;
+        unsigned k = before.first[8];
+        for (; k < before.count; ++k) {
+            if ((int)(before.world[k][12]*1024/1025) == reject_x &&
+                (int)(before.world[k][14]*1024/1025) == reject_z) break;
+        }
+        if (k != before.count) continue;
+        remaster_undergrowth(&after, &g, NULL, 200, 12);
+        assert(bush_count(&after) == bush_count(&before));
+        assert(!memcmp(lead, after.world[after.first[8]], bush_count(&after)*sizeof after.world[0]));
+        tested = true;
+    }
+    assert(tested);
+    reject_x = x;
+    reject_z = z;
+    remaster_undergrowth(&after, &g, NULL, 200, 12);
+    for (unsigned i = after.first[8]; i < after.count; ++i)
+        assert((int)(after.world[i][12]*1024/1025) != x || (int)(after.world[i][14]*1024/1025) != z);
+    reject_x = reject_z = -1;
+    offset = 0;
+    trees = 5;
 }
 
 static void check_bushes_toggle(void) {
@@ -320,6 +354,7 @@ int main(void) {
     check_all_six_areas();
     check_boulder_bushes();
     check_mask_exclusions();
+    check_trunk_edge();
     check_bushes_toggle();
 
     // Actor footprint and sightline clearance for both herbs and lush bushes.
@@ -373,10 +408,13 @@ int main(void) {
         remaster_undergrowth(&after, &g, NULL, 100, 12);
         assert(!after.count);
     }
-    // Gentle hillsides (n.y = 0.84 >= 0.78) receive bushes while keeping herbs flat-sloped.
+    // Gentle hillsides (n.y = 0.80) receive bushes while keeping herbs flat-sloped.
     ground = 5;
     remaster_undergrowth(&after, &g, NULL, 100, 12);
     assert(bush_count(&after) > 0 && after.first[8] == 0);
+    ground = 6;
+    remaster_undergrowth(&after, &g, NULL, 100, 12);
+    assert(!after.count);
     ground = 0;
     cover = 0;
     ++revision;

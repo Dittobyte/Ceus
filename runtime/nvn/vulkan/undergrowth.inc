@@ -48,6 +48,8 @@ static Pipe *understory_prepare(Pipe *base) {
         return NULL;
     bool color = (base->k.write_mask[0] | base->k.write_mask[1] | base->k.write_mask[2] |
                   base->k.write_mask[3] | base->k.write_mask[4]) != 0;
+    const ShaderInfo *fs = base->k.prog->fi;
+    if (!fs || (color ? (fs->out_mask & 0xfffffu) != 0xfffffu : fs->out_mask != 0)) return NULL;
     unsigned pass = color ? 1 : 2;
     if (!understory_amount || (understory_passes & pass)) return NULL;
     if (!understory_built) {

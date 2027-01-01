@@ -4155,7 +4155,7 @@ static Pipe *remaster_pipeline_ex(Pipe *base, const RemasterPlant *plant, const 
     bool undergrowth = vegetation == VEG_TREE && pass == UNDERGROWTH_PASS;
     if (undergrowth) {
         index = 20;
-        pass = 0;
+        pass = pr->fi && pr->fi->out_mask ? 0 : 2;
     }
     RemasterProgram **slot = &pr->alternate[index];
     RemasterProgram *a = *slot;
@@ -9052,7 +9052,9 @@ static void draw_(CmdRec *r, bool indexed) {
             if (candidate == pp) mesh_waiting |= bit;
             if (!(mesh_ready & bit)) candidate = pp;
         }
-        if (bit && candidate != pp && candidate->k.prog->grass && understory_amount)
+        if (understory_amount && !shadow_pass &&
+            ((bit && candidate != pp && candidate->k.prog->grass) || (plant && plant->kind == 4) ||
+             (vd.model && candidate != pp && candidate->k.prog->vegetation == VEG_TREE && vd.part.pass != 1)))
             understory_pipe = understory_prepare(pp);
         if (g_lawn.enabled && ((plant && plant->kind == 4) || (bit && candidate != pp && candidate->k.prog->grass)))
             lawn_pipe = lawn_prepare(pp, pr, shadow_pass);

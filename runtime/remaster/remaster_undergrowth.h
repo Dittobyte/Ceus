@@ -13,7 +13,7 @@ typedef struct {
 } RemasterUndergrowth;
 
 extern const char *const remaster_plant_models[UNDERGROWTH_TYPES];
-// Two 1024 by 1024 bit planes, short grass followed by hiding grass and its border.
+// Three 1024² bit planes: eligible roots, hiding grass, and safe bush overhang.
 uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *extent);
 int remaster_undergrowth_amount(void);
 int remaster_undergrowth_distance(void);

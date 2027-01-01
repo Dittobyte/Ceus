@@ -13,23 +13,17 @@ Open **Settings > Graphics** and turn on the graphics remaster, painted trees an
 
 Use numbers without units. For example, set the first key to 50 and the second to 3 for smaller, sparser patches. Saved distances from 2 through 12 still work. At the default 12 meters, the first 6 meters keep the original groups. The outer 6 meters add mostly single ferns, sedges and low leaves, with an occasional pair. Leaves can extend beyond a root.
 
-## Painterly bushes (all 6 areas)
+## Painterly bushes
 
-Rounded multi-dome leafy bushes (`bush_lush_0`, `bush_lush_1`, `bush_lush_2`) scatter across all six outdoor areas: Obsidian Fieldlands (1), Crimson Mirelands (2), Cobalt Coastlands (3), Coronet Highlands (4), Alabaster Icelands (5) and Jubilife Village (6).
+Groups of two or three shrubs grow around trees and on the open side of groves. Each group has a taller mound and one or two lower companions, 45–85 cm tall overall. Trunk groups grow 1.8–4.5 m from the trunk. Grove edges and nearby rock, stone and log sites use a 3–9 m range. The distance slider caps the tree groups.
 
-- **Clusters of 2–4 shrubs:** Rather than isolated dots, bushes grow in overlapping clusters of one hero mound plus 1–3 lower cushion companions around original and procedurally generated tree bases, outward-facing forest edges and clearing margins, and boulder/rock/fallen-log debris anchors.
-- **Zero extra texture VRAM:** All three bush meshes (~132–164 triangles each) reuse the shared tree leaf atlas (`leaf.rgba` + `leaf_nrm.rgba`), with smooth outward dome normals for painterly light/shade wrap and `y == 0` pinned bases (`tip == 0`) so gusts shake them cleanly from the ground up.
-- **Biome palettes (`tree.frag.glsl`):**
-  - *Fieldlands & Jubilife Village:* sunlit summer emerald and warm olive highlights with deep cool shaded bellies.
-  - *Mirelands:* fiery autumn crimson, burnt orange and warm golden-amber clusters with per-cluster hue cohesion.
-  - *Coastlands:* coastal deep green and warm sage scrub.
-  - *Highlands:* russet and golden-olive alpine scrub.
-  - *Icelands:* dark boreal evergreen shrubs with crisp snow-frosted upper caps driven by dome normal, height and world-space cloud breakup.
-- **Environment toggle:** Set `CEUS_UNDERGROWTH_BUSHES=0` to disable the procedural bushes while keeping the original woodland ferns, sedges and briers in areas 1–3 (default `1` whenever undergrowth is active).
+The three meshes share the seeded tree leaf atlas and normal map. Their bases stay pinned in wind, with a skirt below ground. The shader blends a cool shaded base into the local foliage colour and a soft crest. Fieldlands and Village shrubs range from emerald to olive. Mirelands shrubs vary from crimson to amber by group. The Coastlands use sage, the Highlands use russet and olive, and the Icelands use evergreen with frost on upper leaves.
+
+Set `CEUS_UNDERGROWTH_BUSHES=0` to disable bushes while keeping the original ferns, sedges and briers in areas 1–3.
 
 ## Placement and rendering
 
-The Fieldlands, Mirelands and Coastlands use the short-grass and hiding-grass detail masks published at field load, excluding hiding grass and its border, paths, steep slopes, protected events, item and NPC sites, water and rejected terrain. All six areas enforce terrain rejection, 4-point perimeter footprint clearance, gentle slope limits (`n.y >= 0.91`) and actor proximity/sightline fading so bushes never block roads, stealth patches, items, NPCs or cameras. Areas 4–6 use their published mask when available and fall back safely to terrain-reject plus 4-point ground/slope clearance otherwise. The renderer leaves the game's plant records, collision, navigation and saves untouched.
+All six areas publish a placement mask. Areas 1–3 require short grass at the root. The Highlands, Icelands and Village use eligible terrain cover, including snow. The renderer skips placement until the mask is ready. A root must pass the terrain check and have a ground normal with `n.y >= 0.80`. The footprint checks paths, protected ground, camps, water and hiding grass separately so leaves can brush a trunk or boulder. Each group tries other directions before giving up. Visibility and actor fades apply after choosing the site.
 
 The renderer queries nearby tree instances (including extra scenery trees) and boulder/rock/log debris anchors. A tree's stable ID seeds independent groups, with low plants close to the trunk, smaller companions around larger shrubs, cohesive bush clusters hugging trunks, forest edges and boulders, and fewer companions at the edge. At a clearing, the first group tries other directions around the trunk if its original side has no grass. Roots still need eligible ground. Raising the amount enables more groups and clusters monotonically without rerolling existing ones. The renderer checks each root against the mask and interpolated ground, then bins visible matrices by model for instanced draws. The outer half uses separate seeds. Density just outside the inner half is about a fifth to a quarter of the inner average per square meter and tapers to zero at the rim. A grid of nearby trunks prevents outer plants from appearing in another tree's inner half. Both halves follow the amount setting. The renderer considers the nearest 512 trees and 256 boulder/log anchors. If more than 4,096 plants are visible, the nearest roots take priority.
 
@@ -43,19 +37,19 @@ The placement service supplies grounded transforms for short logs, branches, fla
 
 ## Make a plant
 
-Run Node from the repository root (defaults to `tools/remaster/trees` and `runtime/remaster/painted/trees`):
+Run Node from the repository root to write the meshes into `runtime/remaster/painted/trees`.
 
 ```sh
 node tools/remaster/undergrowth.mjs
 ```
 
-Explicit paths are also supported:
+To use an external `cvm.mjs` writer, supply its directory and the output directory.
 
 ```sh
 node tools/remaster/undergrowth.mjs tools/remaster/trees runtime/remaster/painted/trees
 ```
 
-The script writes nine CVM1 files: `bracken`, `dock`, `sedge`, `brier_0..2` and `bush_lush_0..2`. Most small plants stay between 22 and 61 cm; briers reach 1 m with open gaps between branches; `bush_lush_0..2` are normalized to 1 m height with `y == 0` pinned bases, outward dome normals and 132–164 triangles each. Bracken, dock and sedge use curved strips. The three briers have separate stems and leaf fans. The low and upright shrubs use existing scenery meshes. No atlas is rewritten. To add another plant, add a seeded call to the generator, register the basename and measured height in `remaster_undergrowth.c`, update the type count in the header, and select it in the group loop.
+The script writes nine CVM1 files including `bracken`, `dock`, `sedge`, `brier_0..2` and `bush_lush_0..2`. Most small plants stay between 22 and 61 cm; briers reach 1 m with open gaps between branches; `bush_lush_0..2` are normalized to 1 m height with `y == 0` pinned bases, outward dome normals and 232, 256 and 212 triangles respectively. Bracken, dock and sedge use curved strips. The three briers have separate stems and leaf fans. The low and upright shrubs use existing scenery meshes. No atlas is rewritten. To add another plant, add a seeded call to the generator, register the basename and measured height in `remaster_undergrowth.c`, update the type count in the header, and select it in the group loop.
 
 ## Check placement
 
