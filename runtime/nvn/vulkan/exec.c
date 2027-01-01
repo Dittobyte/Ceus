@@ -9418,7 +9418,7 @@ static void draw_(CmdRec *r, bool indexed) {
     VkDescriptorSet sets[2] = {vset, fset_ds};
     if (lawn_pipe) { lawn_draw(cb, lawn_pipe, pp, &vl, cm, tp, pre); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
     if (debris_pipe) { debris_draw(cb,debris_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
-    if (understory_pipe) { understory_draw(cb,understory_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
+    if (understory_pipe) { understory_draw(cb,understory_pipe,pp,&vl,cm,tp,pre); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
     if (vk_perf_bind_filter_need(&ss_ds, bind_filter_mode(), (uint64_t)(uintptr_t)pr->layout,
                                  (uint64_t)(uintptr_t)sets[0], (uint64_t)(uintptr_t)sets[1], ndyn, dyn))
         rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, ndyn, ndyn ? dyn : NULL);

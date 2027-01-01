@@ -167,7 +167,11 @@ void main(){
             vec2 bark=uv*vec2(27.,7.2);
             float field=cloud(bark);
             float fleck=cloud(vec2(1.88,2.35)*bark+field);
+#ifndef VIEWER
             float grain=1.-smoothstep(.012,.036,max(abs(du.x),abs(dv.x)));
+#else
+            float grain=1.-smoothstep(.012,.036,max(abs(dFdx(uv).x),abs(dFdy(uv).x)));
+#endif
             float mark=.72*(field-.5)+.69*grain*(fleck-.5);
             c*=1.+clamp(mark,-.46,.54);
         }
@@ -305,21 +309,95 @@ void main(){
                 }else c*=vec3(.52,.57,.64);
             }
         }else if(palette==13){
-            // Warm the shaded leaves away from the blue hiding grass.
             // Variation comes from the root, independent of draw order.
             float tone=fract(blendData.w);
-            c*=mix(vec3(1.45,1.21,.65),vec3(2.05,1.36,.41),tone);
-            if(int(veg.time.z)==2) c*=vec3(1.32,.88,.87);
-            // Keep the light tips closer to the surrounding grass.
-            c*=mix(vec3(1.),vec3(.86,.98,1.28),smoothstep(.11,.34,c.g));
-            // Ease the bright yellow-green fronds toward the grass.
-            // Keep the light on their lower leaves and on flowering stems.
-            if(paint.a<2.5){
-                float light=smoothstep(.045,.19,c.g);
-                float value=dot(c,vec3(.2126,.7152,.0722));
-                c=mix(c,vec3(value),.085*light)*(1.-.31*light);
+            int area=int(veg.time.z+.5);
+            if(kind==3 && paint.a<2.5){
+                // Painterly multi-dome rounded bushes: biome-matched shadow/mid/highlight
+                // ramps wrapping around smooth outward dome normals.
+                float lum=dot(c,vec3(.27,.64,.09));
+                float detail=mix(.56,1.38,smoothstep(.018,.24,lum));
+                float sunward=smoothstep(-.45,.88,dot(n,SUN)+.22*n.y);
+                float height=max(0.,p.y-blendData.z);
+                float patchN=cloud(p.xz*2.6+p.y*1.9);
+                float dappled=.88+.20*uvTipPool.w;
+                vec3 belly,midCol,litCol;
+                if(area==2){
+                    // Crimson Mirelands: fiery crimson, burnt orange & warm amber clusters.
+                    float hue=clamp(tone+.14*(patchN-.5),0.,1.);
+                    if(hue<.5){
+                        float t=hue*2.;
+                        belly=mix(vec3(.115,.016,.014),vec3(.135,.034,.010),t);
+                        midCol=mix(vec3(.365,.046,.018),vec3(.415,.112,.016),t);
+                        litCol=mix(vec3(.590,.125,.032),vec3(.640,.245,.036),t);
+                    }else{
+                        float t=(hue-.5)*2.;
+                        belly=mix(vec3(.135,.034,.010),vec3(.125,.052,.012),t);
+                        midCol=mix(vec3(.415,.112,.016),vec3(.385,.185,.022),t);
+                        litCol=mix(vec3(.640,.245,.036),vec3(.615,.365,.058),t);
+                    }
+                }else if(area==3){
+                    // Cobalt Coastlands: coastal deep green & warm sage scrub.
+                    belly=vec3(.020,.072,.066);
+                    midCol=mix(vec3(.048,.158,.092),vec3(.105,.192,.098),tone);
+                    litCol=mix(vec3(.165,.265,.122),vec3(.235,.295,.135),tone);
+                }else if(area==4){
+                    // Coronet Highlands: russet & golden-olive alpine scrub.
+                    float hue=clamp(tone+.12*(patchN-.5),0.,1.);
+                    belly=vec3(.048,.045,.028);
+                    midCol=mix(vec3(.195,.085,.028),vec3(.175,.165,.046),hue);
+                    litCol=mix(vec3(.345,.175,.052),vec3(.325,.275,.078),hue);
+                }else if(area==5){
+                    // Alabaster Icelands: dark evergreen shrubs with snow-frosted upper caps.
+                    belly=vec3(.014,.028,.042);
+                    midCol=mix(vec3(.028,.062,.068),vec3(.042,.078,.064),tone);
+                    litCol=vec3(.078,.122,.105);
+                }else{
+                    // Obsidian Fieldlands (1) & Jubilife Village (6): lush sunlit summer
+                    // emerald & warm olive highlights with deep cool shaded bellies.
+                    belly=area==6?vec3(.030,.090,.062):vec3(.026,.082,.056);
+                    midCol=mix(vec3(.068,.195,.062),vec3(.125,.245,.058),tone);
+                    litCol=mix(vec3(.225,.345,.078),vec3(.315,.385,.092),tone);
+                    if(area==6){
+                        midCol*=vec3(.96,1.04,1.02);
+                        litCol*=vec3(.96,1.03,1.04);
+                    }
+                }
+                vec3 bushCol=sunward<.5
+                    ?mix(belly,midCol,sunward*2.)
+                    :mix(midCol,litCol,(sunward-.5)*2.);
+                c=bushCol*detail*dappled*(.92+.16*patchN);
+                if(area==5){
+                    // Crisp snow-frosted upper cap driven by dome normal, height & cloud breakup.
+                    float snowField=n.y*.78+smoothstep(.18,.85,height)*.34
+                                   +.28*(patchN-.5)+.10*(tone-.5);
+                    float snowCap=smoothstep(.50,.74,snowField);
+                    vec3 snowCol=mix(vec3(.30,.38,.50),vec3(.72,.79,.88),sunward)
+                                *mix(.86,1.08,smoothstep(.02,.22,lum));
+                    c=mix(c,snowCol,snowCap*.90);
+                }else{
+                    // Ease bright midday glare gently so deferred lighting never clips.
+                    float midday=smoothstep(.32,.68,SUN.y)*(1.-veg.eye.w);
+                    float glare=smoothstep(.26,.58,dot(c,vec3(.2126,.7152,.0722)));
+                    c*=1.-.18*midday*glare;
+                }
+            }else{
+                // Warm the shaded leaves away from the blue hiding grass.
+                c*=mix(vec3(1.45,1.21,.65),vec3(2.05,1.36,.41),tone);
+                if(area==2) c*=vec3(1.32,.88,.87);
+                else if(area==4) c*=vec3(1.24,.94,.72);
+                else if(area==5) c*=vec3(.62,.78,.94);
+                // Keep the light tips closer to the surrounding grass.
+                c*=mix(vec3(1.),vec3(.86,.98,1.28),smoothstep(.11,.34,c.g));
+                // Ease the bright yellow-green fronds toward the grass.
+                // Keep the light on their lower leaves and on flowering stems.
+                if(paint.a<2.5){
+                    float light=smoothstep(.045,.19,c.g);
+                    float value=dot(c,vec3(.2126,.7152,.0722));
+                    c=mix(c,vec3(value),.085*light)*(1.-.31*light);
+                }
+                if(paint.a>2.5) c=vec3(1.45,1.24,.53)*min(.38,c.g*2.3);
             }
-            if(paint.a>2.5) c=vec3(1.45,1.24,.53)*min(.38,c.g*2.3);
         }else if(palette==12){
             if(role==0)c*=2.45;
             else{
@@ -431,8 +509,9 @@ void main(){
     }
     form=normalize(form+slope-form*dot(slope,form));
     bool woodland=blendData.w<2. || (blendData.w>=6. && blendData.w<10.);
-    if(woodland && !prop && (role==2 || role==0))
-        form=limitRim(form,normalize(veg.eye.xyz-p),role==2?.40:.40);
+    bool lushBush=int(blendData.w)==13 && int(normalKind.w+.5)==3;
+    if((woodland || lushBush) && !prop && (role==2 || role==0))
+        form=limitRim(form,normalize(veg.eye.xyz-p),lushBush?.34:.40);
     normal=vec4(packNormal(form),1.);
     objectId=vec4(0.,0.,float(id>>8u),float(id&255u))/255.;
     extra=vec4(residual,1.);
