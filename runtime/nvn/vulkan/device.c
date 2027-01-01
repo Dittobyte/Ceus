@@ -319,6 +319,9 @@ static void pick_device(void) {
         g_vk.smaa_stencil ? "on" : "off", g_vk.no_frame_clear ? "off" : "on", igpu ? "integrated" : "not an integrated");
 }
 
+static bool g_vk_has_depth_clamp;
+bool vk_has_depth_clamp(void) { return g_vk_has_depth_clamp; }
+
 static bool g_fault_ext;
 
 // ------------------------------------------------------------------ GPU address bindings (VK_EXT_device_address_binding_report)
@@ -994,6 +997,7 @@ static void create_device(void) {
     b->shaderInt64 = h->shaderInt64;
     b->depthBiasClamp = h->depthBiasClamp;
     b->depthClamp = h->depthClamp;
+    g_vk_has_depth_clamp = h->depthClamp != VK_FALSE;
     b->largePoints = h->largePoints;
     b->wideLines = h->wideLines;
     b->imageCubeArray = h->imageCubeArray;

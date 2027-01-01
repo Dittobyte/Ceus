@@ -87,8 +87,12 @@ typedef struct {
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     bool game_ao;        // the game's own ambient occlusion, which it ships switched off (hle/light_values.c)
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
-    int shadow_res;    // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
-    int shadow_sharp;  // 1-4: the game's shadow filter that many times narrower, up to shadow_res (vulkan/exec.c)
+    int shadow_res;          // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
+    bool shadow_res_auto;    // never chosen: GPU-tier default (settings_video_recommend)
+    int shadow_sharp;        // 1-4: the game's shadow filter that many times narrower, up to shadow_res (vulkan/exec.c)
+    bool shadow_sharp_auto;  // never chosen: follows shadow_res
+    bool shadow_tall_casters; // keep shadows from tall and distant casters (depth clamp + caster-bounds near-plane fit)
+    float shadow_distance;   // 0 = auto (2x when shadow_res >= 2, else 1x), or explicit 1.0..3.0 distance multiplier
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
@@ -235,16 +239,21 @@ typedef struct {
     int profile;         // VPROF_*
     int res_mode;        // RES_*
     bool aniso16;
+    int shadow_res;      // 1, 2, or 4: GPU-tier default shadow resolution
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
+int settings_shadow_default_for_gpu(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name);
+float settings_shadow_distance_effective(void);
+bool settings_shadow_tall_casters_effective(void);
 void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name);
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 bool settings_video_matches_recommended(void);
 const char *settings_res_name(int res_mode);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise
+extern int g_default_shadow_res;  // 1..4: GPU-tier default shadow scale (settings_video_recommend)
 // An integrated GPU (as settings_resolve_defaults was told): the fixed 1x renders 1280x720 there, what the game itself
 // picked on such a GPU (runtime/nvn/output_scale.c)
 extern bool g_gpu_integrated;

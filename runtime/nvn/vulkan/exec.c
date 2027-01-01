@@ -69,6 +69,118 @@ static uint64_t prof_hook_draws, prof_hook_known;  // (VK_PROF) draws through th
 // sets = descriptor sets incl. cbuf copies, vtx = index scan + vertex copies, submit = vkQueueSubmit2)
 static int prof = -1;
 
+// ---- shadow distance, cascade split, and tall-caster runtime hooks (PRs #69, #70; no game-code rebuild)
+// Keeps cascade fit and shader lighting constants strictly synchronized:
+//   - Open-field ShadowFadeDistance (50 m) scales by mult (~100 m at 2x); larger cave ranges (100 m) stay >= 50*mult.
+//   - Cascade 0 split divides by the effective scale so near-field texel density stays crisp while cascade 1 extends.
+//   - ShadowFadePow softens from 10.0 to 4.5 when extended so distant shadows fade gradually without a hard edge.
+//   - ShadowNearPlaneOffset returns -1.0 when tall casters are enabled, activating the engine's caster-bounds auto-fit.
+static float shadow_scaled_distance(float orig_dist, float mult) {
+    if (mult <= 1.0f || orig_dist <= 0.0f || !isfinite(orig_dist) || !isfinite(mult)) return orig_dist;
+    float target = 50.0f * mult;
+    if (orig_dist <= 60.0f) return orig_dist * mult;
+    return orig_dist >= target ? orig_dist : target;
+}
+
+static float shadow_scaled_split0(float orig_split0, float eff_scale) {
+    if (eff_scale <= 1.0f || !isfinite(orig_split0) || !isfinite(eff_scale)) return orig_split0;
+    float s = orig_split0 / eff_scale;
+    return s < 0.08f ? 0.08f : s > 0.95f ? 0.95f : s;
+}
+
+static float shadow_softened_fade_pow(float orig_pow, float eff_scale) {
+    if (eff_scale <= 1.0f || !isfinite(orig_pow) || orig_pow <= 0.0f) return orig_pow;
+    return orig_pow > 4.5f ? 4.5f : orig_pow;
+}
+
+static bool shadow_guest_ok(uint64_t a) { return a >= GUEST_LO && a < GUEST_HI; }
+static float shadow_get_f32(uint64_t a) { uint32_t u = LD32(a); float f; memcpy(&f, &u, 4); return f; }
+static void shadow_put_f32(uint64_t a, float f) { uint32_t u; memcpy(&u, &f, 4); ST32(a, u); }
+
+#define SHADOW_HASH_FADE_DIST  0xd780927e607fc640ull
+#define SHADOW_HASH_SPLITS     0x357152db8e0fe284ull
+#define SHADOW_HASH_NEAR_OFF   0x15905d512fcd4350ull
+
+static _Thread_local bool tl_in_shadow_update;
+static _Thread_local float tl_shadow_eff_k = 1.0f;
+
+GAME_HOOK(shadow_update_hook, MAIN_BASE + 0x2a09014ull) {
+    tl_in_shadow_update = true;
+    tl_shadow_eff_k = 1.0f;
+    shadow_update_hook_original(c);
+    tl_in_shadow_update = false;
+    tl_shadow_eff_k = 1.0f;
+}
+
+GAME_HOOK(shadow_light_get_float, MAIN_BASE + 0x2a22400ull) {
+    if (!tl_in_shadow_update) {
+        __attribute__((musttail)) return shadow_light_get_float_original(c);
+    }
+    uint64_t name = c->x[2], out = c->x[3];
+    uint64_t hash = shadow_guest_ok(name) ? LD64(name) : 0;
+    if (hash == SHADOW_HASH_NEAR_OFF && settings_shadow_tall_casters_effective() && shadow_guest_ok(out)) {
+        uint64_t sp = LD64(name + 8);
+        if (shadow_guest_ok(sp) && !strncmp((const char *)(uintptr_t)sp, "ShadowNearPlaneOffset", 22)) {
+            shadow_put_f32(out, -1.0f);
+            c->x[0] = 1;
+            return;
+        }
+    }
+    shadow_light_get_float_original(c);
+    if ((c->x[0] & 1) && hash == SHADOW_HASH_FADE_DIST && shadow_guest_ok(out)) {
+        uint64_t sp = LD64(name + 8);
+        if (shadow_guest_ok(sp) && !strncmp((const char *)(uintptr_t)sp, "ShadowFadeDistance", 19)) {
+            float mult = settings_shadow_distance_effective();
+            float orig_d = shadow_get_f32(out);
+            float new_d = shadow_scaled_distance(orig_d, mult);
+            if (orig_d > 1e-3f && new_d != orig_d) {
+                shadow_put_f32(out, new_d);
+                tl_shadow_eff_k = new_d / orig_d;
+            }
+        }
+    }
+}
+
+GAME_HOOK(shadow_light_get_vec4, MAIN_BASE + 0x2a2256cull) {
+    if (!tl_in_shadow_update || tl_shadow_eff_k <= 1.0f) {
+        __attribute__((musttail)) return shadow_light_get_vec4_original(c);
+    }
+    uint64_t name = c->x[2], out = c->x[3];
+    uint64_t hash = shadow_guest_ok(name) ? LD64(name) : 0;
+    shadow_light_get_vec4_original(c);
+    if ((c->x[0] & 1) && hash == SHADOW_HASH_SPLITS && shadow_guest_ok(out)) {
+        uint64_t sp = LD64(name + 8);
+        if (shadow_guest_ok(sp) && !strncmp((const char *)(uintptr_t)sp, "ShadowCascadeSplits", 20)) {
+            float s0 = shadow_get_f32(out);
+            shadow_put_f32(out, shadow_scaled_split0(s0, tl_shadow_eff_k));
+        }
+    }
+}
+
+GAME_HOOK(shadow_cbuf_update_hook, MAIN_BASE + 0x29c42fcull) {
+    uint64_t writer = c->x[0];
+    shadow_cbuf_update_hook_original(c);
+    float mult = settings_shadow_distance_effective();
+    if (mult <= 1.0f || !shadow_guest_ok(writer)) return;
+    uint64_t at = LD64(writer + 0x58);
+    if (!shadow_guest_ok(at)) return;
+    float orig_d = shadow_get_f32(at + 0x6f4);
+    float new_d = shadow_scaled_distance(orig_d, mult);
+    if (orig_d > 1e-3f && new_d != orig_d) {
+        float eff_k = new_d / orig_d;
+        shadow_put_f32(at + 0x6f4, new_d);
+        shadow_put_f32(at + 0x6f8, shadow_softened_fade_pow(shadow_get_f32(at + 0x6f8), eff_k));
+        shadow_put_f32(at + 0x704, shadow_scaled_split0(shadow_get_f32(at + 0x704), eff_k));
+        static float logged_d;
+        if (fabsf(new_d - logged_d) > 0.5f) {
+            logged_d = new_d;
+            LOG("[shadow] distance %.0fm -> %.0fm (%.2fx), split0 %.3f, fade pow %.1f\n",
+                orig_d, new_d, eff_k, shadow_get_f32(at + 0x704), shadow_get_f32(at + 0x6f8));
+        }
+    }
+}
+
+
 // Replay CPU optimizations (exec_perf.h; each accepts 0, 1, or "check", default 1)
 static int gcopy_range_mode(void) {
     static int m = -1;

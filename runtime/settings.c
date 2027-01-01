@@ -88,7 +88,11 @@ Settings g_settings = {
     .draw_distance = DRAW_DISTANCE_HIGH, // High (2.5x - Recommended)
     .fov = 60,                // 60° (Default)
     .shadow_res = 1,
+    .shadow_res_auto = true,
     .shadow_sharp = 1,
+    .shadow_sharp_auto = true,
+    .shadow_tall_casters = true,
+    .shadow_distance = 0.0f,
     .inv_keys = true,
     .tracker = true,
     .tracker_filters = -1,
@@ -170,6 +174,7 @@ const char *settings_language_name(void) {
 int g_default_upscaler = UPSCALE_SHARP;
 static const char *const sharpen_names[SHARPEN_N] = {"auto", "off", "low", "medium", "high"};  // (the ini)
 int g_default_res_mode = RES_DYNAMIC;
+int g_default_shadow_res = 1;
 bool g_gpu_integrated;
 
 static const char *res_name(int m) {
@@ -228,8 +233,9 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
         if (model_after(name, "GTX ")) return VPROF_MEDIUM;  // (GTX 10 / 16)
     } else if (vendor == 0x1002) {  // AMD
         if ((m = model_after(name, "RX "))) {
-            if (m >= 6000 && m % 1000 >= 700 && gb >= 10) return VPROF_ULTRA;  // (RX 6700+, 7700+, 9070+)
-            if (m >= 6000 && m % 1000 >= 600 && gb >= 8) return VPROF_HIGH;    // (RX 6600, 7600, 9060)
+            int tier = m >= 9000 ? (m % 1000) * 10 : m % 1000;  // (RX 9060 -> 600, RX 9070 -> 700)
+            if (m >= 6000 && tier >= 700 && gb >= 10) return VPROF_ULTRA;  // (RX 6700+, 7700+, 9070+)
+            if (m >= 6000 && tier >= 600 && gb >= 8) return VPROF_HIGH;    // (RX 6600, 7600, 9060)
             return VPROF_MEDIUM;  // (RX 400 / 500 / Vega / 5000, 6500...)
         }
     } else if (vendor == 0x8086) {  // Intel Arc
@@ -237,6 +243,44 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
         if (strstr(name, "Arc") && gb >= 8) return VPROF_HIGH;
     }
     return gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;  // (other dedicated GPUs: unknown names)
+}
+
+int settings_shadow_default_for_gpu(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name) {
+    const char *e = getenv("CEUS_INTEGRATED");
+    if (e && *e) integrated = atoi(e) != 0;
+    uint64_t gb = (vram + (512ull << 20)) >> 30;
+    int p = gpu_profile(vendor, integrated, vram, gpu_name ? gpu_name : "");
+    if (integrated || p == VPROF_LIGHT || gb < 4) return 1;
+    if (p >= VPROF_HIGH && gb >= 8) return 4;
+    return 2;
+}
+
+float settings_shadow_distance_effective(void) {
+    const char *e = getenv("CEUS_SHADOW_DISTANCE");
+    if (e && *e) {
+        if (strcasecmp(e, "auto") != 0) {
+            char *end = NULL;
+            float v = strtof(e, &end);
+            if (end != e && isfinite(v)) return v < 1.0f ? 1.0f : v > 3.0f ? 3.0f : v;
+        }
+    }
+    if (g_settings.shadow_distance >= 1.0f && isfinite(g_settings.shadow_distance)) {
+        float v = g_settings.shadow_distance;
+        return v > 3.0f ? 3.0f : v;
+    }
+    int k = g_settings.shadow_res;
+    const char *se = getenv("CEUS_SHADOW_SCALE");
+    if (se && *se) {
+        int sk = atoi(se);
+        if (sk >= 1 && sk <= 4) k = sk;
+    }
+    return k >= 2 ? 2.0f : 1.0f;
+}
+
+bool settings_shadow_tall_casters_effective(void) {
+    const char *e = getenv("CEUS_SHADOW_TALL_CASTERS");
+    if (e && *e) return atoi(e) != 0;
+    return g_settings.shadow_tall_casters;
 }
 
 void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name) {
@@ -256,11 +300,17 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     r->profile = p;
     r->res_mode = RES_DYNAMIC;
     r->aniso16 = true;
+    r->shadow_res = settings_shadow_default_for_gpu(vendor, integrated, vram, gpu_name);
+    g_default_shadow_res = r->shadow_res;
+    if (g_settings.shadow_res_auto) {
+        g_settings.shadow_res = g_default_shadow_res;
+        if (g_settings.shadow_sharp_auto) g_settings.shadow_sharp = g_default_shadow_res;
+    }
     snprintf(r->gpu, sizeof r->gpu, "%s", gpu_name ? gpu_name : "");
     r->known = true;
-    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, 30 fps\n",
+    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, shadows %dx (%s), 30 fps\n",
         video_profile_name(p, false), r->gpu, (unsigned long long)((vram + (512ull << 20)) >> 30), threads, ram_gb,
-        res_name(r->res_mode));
+        res_name(r->res_mode), g_settings.shadow_res, g_settings.shadow_res_auto ? "auto" : "chosen");
 }
 
 void settings_video_apply_recommended(void) {
@@ -365,8 +415,37 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_grass_ground")) s->painted_grass.ground = slider_value(val, s->painted_grass.ground, 0, 1, 1) != 0;
         else if (!strcmp(key, "aniso16")) s->aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "tex_hd")) s->tex_hd = atoi(val) != 0;
-        else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); s->shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
-        else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); s->shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
+        else if (!strcmp(key, "shadow_resolution")) {
+            if (!strcmp(val, "auto")) {
+                s->shadow_res_auto = true;
+                s->shadow_res = g_default_shadow_res;
+                if (s->shadow_sharp_auto) s->shadow_sharp = g_default_shadow_res;
+            } else {
+                int v = atoi(val);
+                s->shadow_res = v < 1 ? 1 : v > 4 ? 4 : v;
+                s->shadow_res_auto = false;
+                if (s->shadow_sharp_auto) s->shadow_sharp = s->shadow_res;
+            }
+        }
+        else if (!strcmp(key, "shadow_sharpness")) {
+            if (!strcmp(val, "auto")) {
+                s->shadow_sharp_auto = true;
+                s->shadow_sharp = s->shadow_res;
+            } else {
+                int v = atoi(val);
+                s->shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v;
+                s->shadow_sharp_auto = false;
+            }
+        }
+        else if (!strcmp(key, "shadow_tall_casters")) s->shadow_tall_casters = atoi(val) != 0;
+        else if (!strcmp(key, "shadow_distance")) {
+            if (!strcmp(val, "auto")) s->shadow_distance = 0.0f;
+            else {
+                char *end = NULL;
+                float v = strtof(val, &end);
+                s->shadow_distance = (end != val && isfinite(v) && v >= 1.0f) ? (v > 3.0f ? 3.0f : v) : 0.0f;
+            }
+        }
         else if (!strcmp(key, "game_ao")) s->game_ao = atoi(val) != 0;
         else if (!strcmp(key, "tex_dump")) s->tex_dump = atoi(val) != 0;
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, resolves to RES_DYNAMIC)
@@ -610,6 +689,9 @@ static void write_settings(FILE *f) {
     fprintf(f, "tex_hd = %d\n", g_settings.tex_hd);
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
     fprintf(f, "shadow_sharpness = %d\n", g_settings.shadow_sharp);
+    fprintf(f, "shadow_tall_casters = %d\n", g_settings.shadow_tall_casters);
+    if (g_settings.shadow_distance >= 1.0f) fprintf(f, "shadow_distance = %.2f\n", g_settings.shadow_distance);
+    else fprintf(f, "shadow_distance = auto\n");
     fprintf(f, "game_ao = %d\n", g_settings.game_ao);
     fprintf(f, "tex_dump = %d\n", g_settings.tex_dump);
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
