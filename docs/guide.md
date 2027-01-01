@@ -43,14 +43,15 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 - **AMD FidelityFX FSR 1, FSR 2 (temporal)**, and **SMAA** anti-aliasing.
 - **AMD FSR 3.1 (temporal) — 🧪 Experimental**: **Settings > Graphics > Temporal anti-aliasing > AMD FSR 3.1**. More detail in motion and fewer trails than FSR 2. Fast-moving objects can still leave a slight trail (motion is estimated from the camera only).
 - **Contrast-Adaptive Sharpening (RCAS)**: Real-time image clarity adjustment.
-- **Custom Shading & Lighting**: Screen-space ambient occlusion (XeGTAO), water reflections (SSR), screen-space indirect lighting (SSGI), and high-resolution shadow mapping (up to 4x).
+- **Ambient occlusion (off by default)**: **Settings > Graphics > Ambient occlusion** turns on the game's own soft shadows in corners and under objects. See [Ambient occlusion](remaster/ambient-occlusion.md).
+- **Custom Shading & Lighting**: Water reflections (SSR), screen-space indirect lighting (SSGI), and high-resolution shadow mapping (up to 4x).
 - **HDR Display Output**: scRGB / HDR10 support with peak brightness tuning.
 - **HD Texture Pack Loader**: Direct loading from `textures/hd/`.
 - **Ultrawide 21:9 / 32:9 (Hor+) — 🧪 Experimental**: with **Settings > Video > Aspect ratio > Unlocked (ultrawide)** the image fills any window shape: wider screens show more of the world at the sides, with no stretching. The window's shape is detected automatically. *Tested on a real 32:9 monitor in the open world, but battles, cutscenes, interiors and menus are not fully tested yet — bugs may occur* (objects popping in at the screen edges, effects or UI out of place). Please report them in [issue #1](https://github.com/Dittobyte/Ceus/issues/1). *Original 16:9* keeps the game's framing with side bars.
 
 - **HUD that follows the world in ultrawide** ([#15](https://github.com/Dittobyte/Ceus/issues/15)): the capture reticle, the "!" over a Pokémon that saw you, speech bubbles and map markers now sit on the Pokémon or place they mark at 21:9 / 32:9; the rest of the HUD stays in its 16:9 layout.
 
-- **Graphics remaster (off by default)**: **Settings > Graphics > Graphics remaster** draws painted water and grass in place of the original. Choose **Water** and **Grass** separately, and set the water's vibrance and the grass's height, distance and wind while you play. Hiding grass keeps its original height. See [Graphics remaster](remaster/README.md).
+- **Graphics remaster (off by default)**: **Settings > Graphics > Graphics remaster** draws painted water and grass in place of the original. Choose **Water**, **Grass** and **Light** separately (**Light** starts as the original), and set the water's vibrance and the grass's height, distance and wind while you play. Hiding grass keeps its original height. See [Graphics remaster](remaster/README.md).
 
 - **Field of view slider**: **Settings > Graphics > Field of view** (45–90) widens the game's own camera. Scenery, particles, torch fire, Pokémon eyes and alert marks and the damage vignette all follow it, and the title screen keeps its framing.
 

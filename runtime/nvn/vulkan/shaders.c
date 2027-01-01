@@ -714,6 +714,7 @@ static const char *builtin_src(const char *name, int *stage) {
         "  return n.x * pc.m0 + n.y * pc.m1 + d * pc.m2 + pc.m3;\n"
         "}\n"
         "vec3 wpos(vec2 uv, float d) { vec4 p = wpos4(uv, d); return p.xyz / p.w; }\n";
+    if (!strncmp(name, "light_", 6)) { *stage = STAGE_FRAGMENT; return remaster_light_source(name); }
     if (!strcmp(name, "gtao.frag")) {  // t0 = the scene depth; out .r = visibility (1 = open)
         *stage = STAGE_FRAGMENT;
         static char *src;

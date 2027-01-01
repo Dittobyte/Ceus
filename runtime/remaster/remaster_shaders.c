@@ -286,6 +286,27 @@ static const char *lookup(const char *name) {
 
 uint64_t remaster_grass_revision(void) { return grass_revision; }
 
+// The painted light's passes (nvn/vulkan/light.inc). Built once per start, so the text is kept.
+const char *remaster_light_source(const char *name) {
+    const char *include = "#include \"light_common.glsl\"", *common = lookup("light_common.glsl");
+    char file[64];
+    snprintf(file, sizeof file, "%s.glsl", name);
+    const char *root = getenv("CEUS_REMASTER_DIR"), *text = NULL;
+    if (root && *root) {  // (a developer's copy)
+        FILE *f = open_shader(file);
+        char *buf = f ? calloc(1, 65536) : NULL;
+        if (buf) text = fread(buf, 1, 65535, f) ? buf : NULL;
+        if (f) fclose(f);
+    }
+    if (!text) text = lookup(file);
+    const char *at = text ? strstr(text, include) : NULL;
+    if (!common || !at) return NULL;
+    size_t size = strlen(common) + strlen(at) + 1;
+    char *out = malloc(size);
+    if (out) snprintf(out, size, "%s%s", common, at + strlen(include));
+    return out;
+}
+
 // Ground wraps the live translation so all material blends and hole tests
 // still run. Never embed an extracted shader or write one to the source tree.
 char *remaster_grass_source(const RemasterPlant *plant, bool vertex, const char *original,

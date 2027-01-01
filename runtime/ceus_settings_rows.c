@@ -14,6 +14,7 @@
 #include "paths.h"
 #include "settings.h"
 #include "settings_api.h"
+#include "hle/light_values.h"
 
 #define TR(en, pt) UI_TR(en, pt)
 #define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
@@ -196,10 +197,9 @@ static bool scaled(void *u) { return settings_picture().res_mode != RES_MATCH; }
 
 LISTED(shadow_res, shadow_res, 1, 2, 3, 4)
 LISTED(shadow_sharp, shadow_sharp, 1, 2, 3, 4)
-LISTED(gtao_strength, gtao_strength, 25, 50, 75, 100)
 LISTED(ssgi_strength, ssgi_strength, 50, 100, 150, 200, 300)
 static bool shadow_big(void *u) { return g_settings.shadow_res != 1; }  // (nothing to narrow at the game's size)
-static bool gtao_on(void *u) { return g_settings.gtao != 0; }
+static bool game_ao_visible(void *u) { (void)u; return light_ao_available(); }
 static bool ssgi_on(void *u) { return g_settings.ssgi != 0; }
 
 static void graphics(void) {
@@ -238,14 +238,10 @@ static void graphics(void) {
         .description = TR("How sharp the edges are. Needs Shadow resolution at 2x or more.",
                           "A nitidez das bordas. Precisa da Resolução das sombras em 2x ou mais."));
     const char *levels[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
-    ADD(.id = "ceus.ambient_occlusion", .tab = "graphics", .label = TR("Ambient occlusion", "Oclusão ambiente"), CHOICES(levels),
-        INT(gtao), .default_value = 1,
-        .description = TR("Soft shadows in corners and where things touch the ground. Higher costs more GPU time.",
-                          "Sombras suaves nos cantos e onde as coisas tocam o chão. Maior usa mais a GPU."));
-    const char *ao[] = {"25%", "50%", "75%", "100%"};
-    ADD(.id = "ceus.ambient_occlusion_strength", .tab = "graphics", .label = TR("Occlusion strength", "Intensidade da oclusão"),
-        CHOICES(ao), VIA(gtao_strength), .enabled = gtao_on, .default_value = 3,
-        .description = TR("How dark the ambient occlusion shadows are.", "O quanto as sombras da oclusão ambiente são escuras."));
+    ADD(.id = "ceus.game_ao", .tab = "graphics", .label = TR("Ambient occlusion", "Oclusão ambiente"), TOGGLE,
+        BOOL(game_ao), .on_change = on_remaster, .visible = game_ao_visible, .default_value = 0,
+        .description = TR("Soft shadows in corners and where things touch the ground.",
+                          "Sombras suaves nos cantos e onde as coisas tocam o chão."));
     ADD(.id = "ceus.indirect_light", .tab = "graphics", .label = TR("Indirect light", "Luz indireta"), CHOICES(levels), INT(ssgi),
         .description = TR("Light bounces off sunlit ground and walls into the shade. Higher costs more GPU time.",
                           "A luz reflete do chão e das paredes ao sol para a sombra. Maior usa mais a GPU."));
@@ -295,6 +291,10 @@ static void graphics(void) {
         TOGGLE, BOOL(remaster), .on_change = on_remaster,
         .description = TR("This new feature may cause visual glitches.", "Esta novidade pode ter falhas visuais."));
     const char *painted[] = {"Original", TR("Painted", "Pintada")};
+    ADD(.id = "ceus.remaster_light", .tab = "graphics", .label = TR("Light", "Luz"), CHOICES(painted),
+        BOOL(remaster_light), .on_change = on_remaster, .default_value = 0, .enabled = remaster_enabled,
+        .description = TR("Clearer sky, cooler shade and a softer distance. May need a restart.",
+                          "Céu mais limpo, sombras frias e distância suave. Pode exigir reinício."));
     ADD(.id = "ceus.remaster_water", .tab = "graphics", .label = TR("Water", "Água"), CHOICES(painted),
         BOOL(remaster_water), .on_change = on_remaster,
         .default_value = 1, .enabled = remaster_enabled,

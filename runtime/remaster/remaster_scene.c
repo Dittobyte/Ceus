@@ -56,6 +56,7 @@ static struct {
     bool inter, unknown;
     unsigned probes;
     int area;
+    bool open;  // (not a cave or a room)
     Contact wet[256];
     unsigned count;
     Track tracks[REMASTER_BODIES];
@@ -146,6 +147,7 @@ static bool field_area(uint64_t modules) {
         scene.unknown = true;
     }
     scene.area = area;
+    scene.open = area && !name[9];
     return true;
 }
 
@@ -315,7 +317,7 @@ static void advance(bool smooth, bool inter, uint64_t modules) {
 }
 
 static void main_scene(Cpu *cpu) {
-    if (armed && (remaster_on("water") || remaster_on("grass"))) {
+    if (armed && (remaster_on("water") || remaster_on("light") || remaster_on("grass"))) {
         uint64_t modules = field_modules();
         pthread_mutex_lock(&lock);
         advance(frame_rate_is_60(), frame_rate_is_inter_frame(), modules);
@@ -333,10 +335,17 @@ static bool supported(void) {
 void remaster_scene_boot(void) {
     memset(&scene, 0, sizeof scene);
     trace = getenv("CEUS_REMASTER_SCENE_LOG") != NULL;
-    armed = supported() && (remaster_on("water") || remaster_on("grass")) &&
+    armed = supported() && (remaster_on("water") || remaster_on("light") || remaster_on("grass")) &&
             game_hook(MAIN_SCENE, main_scene, &scene_original, "remaster scene") &&
             game_hook(DEPTH_LATE, depth_late, &depth_original, "remaster contacts");
     if (trace) LOG("[remaster] scene observers %s\n", armed ? "on" : "off");
+}
+
+bool remaster_scene_open(void) {
+    pthread_mutex_lock(&lock);
+    bool open = armed && scene.frame.time[3] && scene.open;
+    pthread_mutex_unlock(&lock);
+    return open;
 }
 
 void remaster_scene_fill(RemasterFrame *f) {

@@ -198,6 +198,8 @@ $(B)/rt/remaster/remaster_shaders.o: $(B)/inc/remaster_areas.inc $(B)/inc/remast
 $(B)/rt/remaster/remaster_shaders.o: RTFLAGS += -I$(B)/inc
 $(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/main.o $(B)/rt/nvn/vulkan/exec.o $(B)/rt/nvn/vulkan/shaders.o: runtime/remaster/remaster.h runtime/remaster/remaster_grass.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/grass_tuft.h
+$(B)/rt/nvn/vulkan/exec.o $(B)/rt/hle/light_values.o $(B)/rt/ceus_settings_rows.o: runtime/hle/light_values.h
+$(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/light.inc
 
 # Packaging scripts check for missing assets even on an incremental build.
 .PHONY: remaster-check
@@ -211,6 +213,9 @@ remaster-check: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc
 	@grep -Fq '"grass.vert.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"grass.frag.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"ground.frag.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"light_common.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"light_sun.frag.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"light_look.frag.glsl"' $(B)/inc/remaster_shaders.inc
 
 # SMAA (third_party/smaa, MIT): the reference shader as a C string for runtime/nvn/smaa_data.c (both backends build
 # their passes from it); the non-ASCII bytes in its comments become '?', and its CRLF line ends plain LF (a CR left in

@@ -10,7 +10,7 @@ static atomic_bool booted;
 _Static_assert(sizeof(RemasterGrass) == 44 * 16, "RemasterGrass must match std140");
 
 void remaster_grass_boot(void) {
-    if (remaster_on("water") || remaster_on("grass")) remaster_scene_boot();
+    if (remaster_on("water") || remaster_on("grass") || remaster_on("light")) remaster_scene_boot();
 }
 
 void remaster_boot(void) {
