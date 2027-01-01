@@ -94,6 +94,7 @@ Settings g_settings = {
     .shadow_sharp_auto = true,
     .shadow_tall_casters = true,
     .shadow_distance = 0.0f,
+    .shadow_cascades = 2,
     .inv_keys = true,
     .tracker = true,
     .tracker_filters = -1,
@@ -284,6 +285,12 @@ bool settings_shadow_tall_casters_effective(void) {
     return g_settings.shadow_tall_casters;
 }
 
+int settings_shadow_cascades_effective(void) {
+    const char *e = getenv("CEUS_SHADOW_CASCADES");
+    if (e && *e) return atoi(e) == 4 ? 4 : 2;
+    return g_settings.shadow_cascades == 4 ? 4 : 2;
+}
+
 void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name) {
     // (the settings file read first: on Linux a game started with --play makes its window before the boot reads it,
     // and the defaults' "auto" would have been applied and saved over the player's own file)
@@ -449,6 +456,7 @@ static bool read_settings(const char *path, Settings *s) {
                 s->shadow_distance = (end != val && isfinite(v) && v >= 1.0f) ? (v > 3.0f ? 3.0f : v) : 0.0f;
             }
         }
+        else if (!strcmp(key, "shadow_cascades")) s->shadow_cascades = atoi(val) == 4 ? 4 : 2;
         else if (!strcmp(key, "game_ao")) s->game_ao = atoi(val) != 0;
         else if (!strcmp(key, "tex_dump")) s->tex_dump = atoi(val) != 0;
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, resolves to RES_DYNAMIC)
@@ -700,6 +708,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "shadow_tall_casters = %d\n", g_settings.shadow_tall_casters);
     if (g_settings.shadow_distance >= 1.0f) fprintf(f, "shadow_distance = %.2f\n", g_settings.shadow_distance);
     else fprintf(f, "shadow_distance = auto\n");
+    fprintf(f, "shadow_cascades = %d\n", g_settings.shadow_cascades == 4 ? 4 : 2);
     fprintf(f, "game_ao = %d\n", g_settings.game_ao);
     fprintf(f, "tex_dump = %d\n", g_settings.tex_dump);
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");

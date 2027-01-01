@@ -68,13 +68,13 @@ static inline bool perf_shadow_mat_finite(const float mat[16]) {
     return true;
 }
 
-// Decides whether cascade `cascade_idx` can safely reuse the previous tick's shadow map and matrix.
+// Decides whether a far cascade (`cascade_idx >= 1`) can safely reuse the previous tick's shadow map and matrix.
 // Always returns false for cascade 0 (near cascade) and for non-interpolated frames.
 // When returning false with a finite `cur_mat`, snapshots `cur_mat` into `st->saved_mat`.
 // When returning true, leaves `st->saved_mat` intact so the caller can restore it into the constant buffer.
 static inline bool perf_shadow_skip_decide(PerfShadowSkipState *st, bool skip_enabled, bool is_inter_frame,
                                            int cascade_idx, const float cur_mat[16]) {
-    if (!st || cascade_idx != 1) return false;
+    if (!st || cascade_idx < 1) return false;
     st->frame_count++;
     const bool finite = perf_shadow_mat_finite(cur_mat);
     bool can_skip = skip_enabled && is_inter_frame && finite &&

@@ -122,14 +122,15 @@ GAME_HOOK(perf_hook_shadow_update, MAIN_BASE + FN_SHADOW_PASS_UPDATE) {
 
     if (!pass) return;
     int32_t cascade_count = (int32_t)LD32(pass + 0x3f8);
-    if (cascade_count < 2) return;
+    if (cascade_count < 2 || cascade_count > 4) return;
     uint64_t views = LD64(pass + 0x3b0);
     uint64_t cb = LD64(pass + 0x3a8);
     if (!views || !cb) return;
-    uint64_t view1 = LD64(views + 8);
-    if (!view1) return;
+    int far_idx = cascade_count - 1;
+    uint64_t view_far = LD64(views + (uint64_t)far_idx * 8u);
+    if (!view_far) return;
 
-    if (LD8(MAIN_BASE + G_MAP_JUMP_FLAG) || !LD8(view1 + 0x240)) {
+    if (LD8(MAIN_BASE + G_MAP_JUMP_FLAG) || !LD8(view_far + 0x240)) {
         pthread_mutex_lock(&g_shadow_lock);
         perf_shadow_skip_reset(&g_shadow_state);
         g_shadow_last_pass = pass;
@@ -137,8 +138,9 @@ GAME_HOOK(perf_hook_shadow_update, MAIN_BASE + FN_SHADOW_PASS_UPDATE) {
         return;
     }
 
+    uint64_t mat_off = 0xa4u + (uint64_t)far_idx * 0x40u;
     float cur_mat[16];
-    memcpy(cur_mat, (const void *)(uintptr_t)(cb + 0xe4), sizeof cur_mat);
+    memcpy(cur_mat, (const void *)(uintptr_t)(cb + mat_off), sizeof cur_mat);
 
     float restored_mat[16];
     bool do_skip = false;
@@ -147,17 +149,17 @@ GAME_HOOK(perf_hook_shadow_update, MAIN_BASE + FN_SHADOW_PASS_UPDATE) {
         perf_shadow_skip_reset(&g_shadow_state);
         g_shadow_last_pass = pass;
     }
-    if (perf_shadow_skip_decide(&g_shadow_state, true, frame_rate_is_inter_frame(), 1, cur_mat)) {
+    if (perf_shadow_skip_decide(&g_shadow_state, true, frame_rate_is_inter_frame(), far_idx, cur_mat)) {
         memcpy(restored_mat, g_shadow_state.saved_mat, sizeof restored_mat);
         do_skip = true;
     }
     pthread_mutex_unlock(&g_shadow_lock);
 
     if (do_skip) {
-        // Clear cascade 1's enabled flag so RenderWorker skips clearing and drawing layer 1,
-        // and restore cascade 1's constant-buffer matrix so shadow sampling matches the preserved map.
-        ST8(view1 + 0x240, 0);
-        memcpy((void *)(uintptr_t)(cb + 0xe4), restored_mat, sizeof restored_mat);
+        // Clear the farthest cascade's enabled flag so RenderWorker skips clearing and drawing its layer,
+        // and restore its constant-buffer matrix so shadow sampling matches the preserved map.
+        ST8(view_far + 0x240, 0);
+        memcpy((void *)(uintptr_t)(cb + mat_off), restored_mat, sizeof restored_mat);
     }
 }
 

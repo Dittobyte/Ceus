@@ -32,6 +32,7 @@
 #include "../screen_filter.h"
 #include "../shader_prep.h"
 #include "../../settings.h"
+#include "../../shadow_math.h"
 #include "../../remaster/remaster.h"
 #include "../../hle/light_values.h"
 #include "../../remaster/remaster_grass.h"
@@ -72,47 +73,54 @@ static uint64_t prof_hook_draws, prof_hook_known;  // (VK_PROF) draws through th
 // sets = descriptor sets incl. cbuf copies, vtx = index scan + vertex copies, submit = vkQueueSubmit2)
 static int prof = -1;
 
-// ---- shadow distance, cascade split, and tall-caster runtime hooks (PRs #69, #70; no game-code rebuild)
-// Keeps cascade fit and shader lighting constants strictly synchronized:
+// ---- shadow distance, cascade count, cascade split, and tall-caster runtime hooks (PRs #69, #70, #71; no game-code rebuild)
+// Keeps cascade allocation, cascade fit, and shader lighting constants strictly synchronized:
+//   - Optional 4-cascade mode (shadow_cascades=4 / CEUS_SHADOW_CASCADES=4; default 2 is 100% untouched):
+//     bumps AvailableShadowCascades (2 -> 4) at graphics init so the engine allocates 4-layer shadow arrays,
+//     4 shadow views/techniques, and wind bindings, then upgrades ShadowCascadeLevel (2 -> 4) with PSSM splits.
 //   - Open-field ShadowFadeDistance (50 m) scales by mult (~100 m at 2x); larger cave ranges (100 m) stay >= 50*mult.
-//   - Cascade 0 split divides by the effective scale so near-field texel density stays crisp while cascade 1 extends.
+//   - In 2-cascade mode, cascade 0 split divides by the effective scale so near-field texel density stays crisp.
 //   - ShadowFadePow softens from 10.0 to 4.5 when extended so distant shadows fade gradually without a hard edge.
 //   - ShadowNearPlaneOffset returns -1.0 when tall casters are enabled, activating the engine's caster-bounds auto-fit.
-static float shadow_scaled_distance(float orig_dist, float mult) {
-    if (mult <= 1.0f || orig_dist <= 0.0f || !isfinite(orig_dist) || !isfinite(mult)) return orig_dist;
-    float target = 50.0f * mult;
-    if (orig_dist <= 60.0f) return orig_dist * mult;
-    return orig_dist >= target ? orig_dist : target;
-}
-
-static float shadow_scaled_split0(float orig_split0, float eff_scale) {
-    if (eff_scale <= 1.0f || !isfinite(orig_split0) || !isfinite(eff_scale)) return orig_split0;
-    float s = orig_split0 / eff_scale;
-    return s < 0.08f ? 0.08f : s > 0.95f ? 0.95f : s;
-}
-
-static float shadow_softened_fade_pow(float orig_pow, float eff_scale) {
-    if (eff_scale <= 1.0f || !isfinite(orig_pow) || orig_pow <= 0.0f) return orig_pow;
-    return orig_pow > 4.5f ? 4.5f : orig_pow;
-}
-
 static bool shadow_guest_ok(uint64_t a) { return a >= GUEST_LO && a < GUEST_HI; }
 static float shadow_get_f32(uint64_t a) { uint32_t u = LD32(a); float f; memcpy(&f, &u, 4); return f; }
 static void shadow_put_f32(uint64_t a, float f) { uint32_t u; memcpy(&u, &f, 4); ST32(a, u); }
 
-#define SHADOW_HASH_FADE_DIST  0xd780927e607fc640ull
-#define SHADOW_HASH_SPLITS     0x357152db8e0fe284ull
-#define SHADOW_HASH_NEAR_OFF   0x15905d512fcd4350ull
+#define SHADOW_HASH_FADE_DIST   0xd780927e607fc640ull
+#define SHADOW_HASH_SPLITS      0x357152db8e0fe284ull
+#define SHADOW_HASH_NEAR_OFF    0x15905d512fcd4350ull
+#define SHADOW_HASH_CASCADE_LVL 0xd4c8aa246d9f2c41ull
+
+static _Atomic int g_shadow_cascades_active = 2;  // latched at graphics init (2 or 4)
 
 static _Thread_local bool tl_in_shadow_update;
 static _Thread_local float tl_shadow_eff_k = 1.0f;
+static _Thread_local float tl_shadow_eff_dist = 50.0f;
+static _Thread_local bool tl_shadow_active_4;
+
+GAME_HOOK(shadow_graphics_init_hook, MAIN_BASE + 0x29d6a64ull) {
+    int want = settings_shadow_cascades_effective();
+    uint64_t cfg = c->x[0];
+    if (want == 4 && shadow_guest_ok(cfg + 0x90) && LD32(cfg + 0x90) == 2u) {
+        ST32(cfg + 0x90, 4u);
+        atomic_store_explicit(&g_shadow_cascades_active, 4, memory_order_release);
+        LOG("[shadow] 4-cascade mode enabled (4-layer shadow map array, +2 shadow passes, 2x shadow VRAM)\n");
+    } else {
+        atomic_store_explicit(&g_shadow_cascades_active, 2, memory_order_release);
+    }
+    __attribute__((musttail)) return shadow_graphics_init_hook_original(c);
+}
 
 GAME_HOOK(shadow_update_hook, MAIN_BASE + 0x2a09014ull) {
     tl_in_shadow_update = true;
     tl_shadow_eff_k = 1.0f;
+    tl_shadow_eff_dist = 50.0f;
+    tl_shadow_active_4 = false;
     shadow_update_hook_original(c);
     tl_in_shadow_update = false;
     tl_shadow_eff_k = 1.0f;
+    tl_shadow_eff_dist = 50.0f;
+    tl_shadow_active_4 = false;
 }
 
 GAME_HOOK(shadow_light_get_float, MAIN_BASE + 0x2a22400ull) {
@@ -130,32 +138,65 @@ GAME_HOOK(shadow_light_get_float, MAIN_BASE + 0x2a22400ull) {
         }
     }
     shadow_light_get_float_original(c);
+    if (hash == SHADOW_HASH_CASCADE_LVL &&
+        atomic_load_explicit(&g_shadow_cascades_active, memory_order_acquire) == 4 &&
+        shadow_guest_ok(out)) {
+        uint64_t sp = LD64(name + 8);
+        if (shadow_guest_ok(sp) && !strncmp((const char *)(uintptr_t)sp, "ShadowCascadeLevel", 19)) {
+            if (c->x[0] & 1) {
+                float orig_lvl = shadow_get_f32(out);
+                if (orig_lvl >= 1.5f) {
+                    shadow_put_f32(out, 4.0f);
+                    tl_shadow_active_4 = true;
+                } else {
+                    tl_shadow_active_4 = false;
+                }
+            } else {
+                // Light omits ShadowCascadeLevel (receiver shaders default to 1.0): avoid wasted passes on layers 1..3.
+                shadow_put_f32(out, 1.0f);
+                tl_shadow_active_4 = false;
+            }
+            return;
+        }
+    }
     if ((c->x[0] & 1) && hash == SHADOW_HASH_FADE_DIST && shadow_guest_ok(out)) {
         uint64_t sp = LD64(name + 8);
         if (shadow_guest_ok(sp) && !strncmp((const char *)(uintptr_t)sp, "ShadowFadeDistance", 19)) {
             float mult = settings_shadow_distance_effective();
             float orig_d = shadow_get_f32(out);
             float new_d = shadow_scaled_distance(orig_d, mult);
+            tl_shadow_eff_dist = new_d > 1e-3f ? new_d : 50.0f;
             if (orig_d > 1e-3f && new_d != orig_d) {
                 shadow_put_f32(out, new_d);
                 tl_shadow_eff_k = new_d / orig_d;
+            } else {
+                tl_shadow_eff_k = 1.0f;
             }
         }
     }
 }
 
 GAME_HOOK(shadow_light_get_vec4, MAIN_BASE + 0x2a2256cull) {
-    if (!tl_in_shadow_update || tl_shadow_eff_k <= 1.0f) {
+    if (!tl_in_shadow_update || (!tl_shadow_active_4 && tl_shadow_eff_k <= 1.0f)) {
         __attribute__((musttail)) return shadow_light_get_vec4_original(c);
     }
     uint64_t name = c->x[2], out = c->x[3];
     uint64_t hash = shadow_guest_ok(name) ? LD64(name) : 0;
     shadow_light_get_vec4_original(c);
-    if ((c->x[0] & 1) && hash == SHADOW_HASH_SPLITS && shadow_guest_ok(out)) {
+    if (hash == SHADOW_HASH_SPLITS && shadow_guest_ok(out) && shadow_guest_ok(out + 12)) {
         uint64_t sp = LD64(name + 8);
         if (shadow_guest_ok(sp) && !strncmp((const char *)(uintptr_t)sp, "ShadowCascadeSplits", 20)) {
-            float s0 = shadow_get_f32(out);
-            shadow_put_f32(out, shadow_scaled_split0(s0, tl_shadow_eff_k));
+            if (tl_shadow_active_4) {
+                float splits[3];
+                shadow_four_cascade_splits(tl_shadow_eff_dist, splits);
+                shadow_put_f32(out + 0, splits[0]);
+                shadow_put_f32(out + 4, splits[1]);
+                shadow_put_f32(out + 8, splits[2]);
+                shadow_put_f32(out + 12, 1.0f);
+            } else if ((c->x[0] & 1) && tl_shadow_eff_k > 1.0f) {
+                float s0 = shadow_get_f32(out);
+                shadow_put_f32(out, shadow_scaled_split0(s0, tl_shadow_eff_k));
+            }
         }
     }
 }
@@ -164,15 +205,34 @@ GAME_HOOK(shadow_cbuf_update_hook, MAIN_BASE + 0x29c42fcull) {
     uint64_t writer = c->x[0];
     shadow_cbuf_update_hook_original(c);
     float mult = settings_shadow_distance_effective();
-    if (mult <= 1.0f || !shadow_guest_ok(writer)) return;
+    bool want_4 = atomic_load_explicit(&g_shadow_cascades_active, memory_order_acquire) == 4;
+    if ((mult <= 1.0f && !want_4) || !shadow_guest_ok(writer)) return;
     uint64_t at = LD64(writer + 0x58);
-    if (!shadow_guest_ok(at)) return;
+    if (!shadow_guest_ok(at) || !shadow_guest_ok(at + 0x710)) return;
     float orig_d = shadow_get_f32(at + 0x6f4);
     float new_d = shadow_scaled_distance(orig_d, mult);
-    if (orig_d > 1e-3f && new_d != orig_d) {
-        float eff_k = new_d / orig_d;
+    float eff_k = (orig_d > 1e-3f && new_d != orig_d) ? (new_d / orig_d) : 1.0f;
+    if (eff_k > 1.0f) {
         shadow_put_f32(at + 0x6f4, new_d);
         shadow_put_f32(at + 0x6f8, shadow_softened_fade_pow(shadow_get_f32(at + 0x6f8), eff_k));
+    }
+    float orig_lvl = shadow_get_f32(at + 0x700);
+    bool active_4 = want_4 && orig_lvl >= 1.5f;
+    if (active_4) {
+        float splits[3];
+        shadow_four_cascade_splits(new_d > 1e-3f ? new_d : 50.0f, splits);
+        shadow_put_f32(at + 0x700, 4.0f);
+        shadow_put_f32(at + 0x704, splits[0]);
+        shadow_put_f32(at + 0x708, splits[1]);
+        shadow_put_f32(at + 0x70c, splits[2]);
+        shadow_put_f32(at + 0x710, 1.0f);
+        static float logged_d4;
+        if (fabsf(new_d - logged_d4) > 0.5f) {
+            logged_d4 = new_d;
+            LOG("[shadow] 4 cascades: distance %.0fm -> %.0fm (%.2fx), splits %.3f / %.3f / %.3f, fade pow %.1f\n",
+                orig_d, new_d, eff_k, splits[0], splits[1], splits[2], shadow_get_f32(at + 0x6f8));
+        }
+    } else if (eff_k > 1.0f) {
         shadow_put_f32(at + 0x704, shadow_scaled_split0(shadow_get_f32(at + 0x704), eff_k));
         static float logged_d;
         if (fabsf(new_d - logged_d) > 0.5f) {
