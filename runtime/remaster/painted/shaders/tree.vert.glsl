@@ -83,7 +83,7 @@ void main(){
         float trunkAmp=veg.look[31].y*seededBoost;
         if(localH>0. && trunkAmp>0.){
             const float H=16.;
-            float cantilever=pow(clamp(localH/H,0.,1.),1.85);
+            float cantilever=pow(clamp(localH/H,0.,1.),2.0);
             float worldH=localH*max(.1,length(basis[1]));
             float harmonic=sin(veg.wind.z+treePhase)*.32+sin(2.*veg.wind.z-treePhase*.7)*.12;
             float crossWave=sin(veg.wind.z+treePhase*1.3+1.57)*.24+sin(veg.wind.y+treePhase)*.08*gust;
@@ -102,20 +102,23 @@ void main(){
         }
 
         // Tier 2: Secondary branch / bough flex driven by radial distance from trunk axis.
+        // Strictly pinned at localPos.y <= 0.0 so trunk bases stay anchored on colliders.
         float branchAmp=veg.look[31].w*seededBoost;
         if(localH>0. && branchAmp>0.){
             float radial=length(localPos.xz);
-            float heightGate=smoothstep(.35,2.2,localH);
-            float limbReach=pow(clamp(radial/4.5,0.,1.),1.35)*heightGate;
+            float heightGate=smoothstep(.25,1.65,localH);
+            float limbReach=pow(clamp(radial/2.8,0.,1.35),1.15)*heightGate;
             if(limbReach>1.e-4){
                 vec2 radialDir=localPos.xz/max(radial,1.e-4);
+                vec2 tangentDir=vec2(-radialDir.y,radialDir.x);
                 float limbPhaseA=dot(radialDir,vec2(1.7,-1.3))+localH*.42+treePhase;
                 float limbPhaseB=dot(radialDir,vec2(-1.1,1.9))+localH*.29-treePhase*.7;
-                float flexWave=sin(veg.wind.y+limbPhaseA)*.62+sin(2.*veg.wind.z+limbPhaseB+gust*2.)*.38;
-                float bobWave=cos(veg.wind.y+limbPhaseB+.9)*.65+sin(2.*veg.wind.z-limbPhaseA)*.35;
-                float limbGain=branchAmp*limbReach*(.30+.70*gust)*calm;
-                vec2 limbXZ=(flow*(.72*flexWave)+side*(.55*bobWave))*limbGain;
-                float limbY=(.58*bobWave-.22*gust*calm)*limbGain;
+                float flexWave=sin(veg.wind.y*1.15+limbPhaseA)*.60+sin(2.*veg.wind.z+limbPhaseB+gust*2.2)*.40;
+                float bobWave=cos(veg.wind.y*1.15+limbPhaseB+.9)*.62+sin(2.*veg.wind.z-limbPhaseA)*.38;
+                float limbCalm=mix(.40,1.,lull);
+                float limbGain=branchAmp*limbReach*(.42+.58*gust)*limbCalm;
+                vec2 limbXZ=(flow*(.85*flexWave+.28*gust)+side*(.55*bobWave)+tangentDir*(.38*flexWave))*limbGain;
+                float limbY=(.78*bobWave-.28*gust*limbCalm)*limbGain;
                 p+=vec3(limbXZ.x,limbY,limbXZ.y);
             }
         }

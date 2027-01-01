@@ -170,7 +170,7 @@ static bool read_look(RemasterVegetation *v, TreeSway *sway, int kind, int area)
     char *ini = remaster_asset(kind, false, kind == VEG_TREE ? "trees.ini" : "flowers.ini", 65536, NULL);
     if (!ini) return false;
     *v = (RemasterVegetation){.look={[29]={35,80,140,.10f}},.debug={0,2046},.sun={1,1,1,1},.sky={1,1,1,1}};
-    *sway = (TreeSway){.trunk = 0.48f, .branch = 0.14f, .flutter = 1.0f, .bush = 1.0f};
+    *sway = (TreeSway){.trunk = 0.78f, .branch = 0.42f, .flutter = 1.35f, .bush = 1.35f};
     int section = 0;
     bool ok = true;
     for (char *p = ini, *end; p; p = end) {
