@@ -34,6 +34,7 @@
 #include "../../hle/light_values.h"
 #include "../../remaster/remaster_grass.h"
 #include "../../remaster/remaster_ground.h"
+#include "../../remaster/remaster_lawn.h"
 #include "../../remaster/remaster_trees.h"
 #include "../../remaster/remaster_undergrowth.h"
 #include "../../remaster/remaster_flowers.h"
@@ -2156,10 +2157,10 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
 // ================================================================== programs
 #define MAX_BIND 96
 typedef struct Prog {
-    struct RemasterProgram *alternate[22]; // original lookup first, then diagnostic, mesh, or rock variant
+    struct RemasterProgram *alternate[23]; // original lookup first, then diagnostic, mesh, or rock variant
     char *replacement;       // immutable source snapshot for a build worker
     char *vertex_source;
-    bool grass, leaf, ground, rock;
+    bool grass, leaf, ground, rock, lawn;
     int vegetation;
     struct Prog *original;
     ShaderInfo *vi, *fi;
@@ -2290,7 +2291,7 @@ static bool spirv_strip_early_tests(uint32_t *w, size_t *nwords) {
 // Only accept a subset of its descriptors plus the per-frame block.
 static bool remaster_bindings(Prog *p, const uint32_t *sv, size_t nv, const uint32_t *sf, size_t nf) {
     Prog *base = p->original;
-    VkRemasterInterface io = {.grass = p->grass, .mesh = sv != NULL, .leaf = p->leaf, .ground = p->ground, .rock = p->rock, .vegetation = p->vegetation};
+    VkRemasterInterface io = {.grass = p->grass, .mesh = sv != NULL, .leaf = p->leaf, .ground = p->ground, .rock = p->rock, .lawn = p->lawn, .vegetation = p->vegetation};
     const VkPhysicalDeviceLimits *limits = &g_vk.props.limits;
     uint32_t samplers = 0;
     for (unsigned set = 0; set < 2; set++) {
@@ -3862,8 +3863,9 @@ static unsigned mesh_slot(const RemasterSpecies *species) {
 // Look up the original first, including prepared programs and pipeline memo hits.
 // Workers only see immutable inputs. Until both jobs succeed the draw keeps the original.
 enum { UNDERGROWTH_PASS = 3 };
+static VtxLayout lawn_layout(void);
 static Pipe *remaster_pipeline_ex(Pipe *base, const RemasterPlant *plant, const RemasterSpecies *species,
-                                  int vegetation, int pass, bool rock) {
+                                  int vegetation, int pass, bool rock, bool lawn) {
     Prog *pr = base->k.prog;
     int mode = (int)grass_data.debug[0];
     RemasterPlant detail;
@@ -3875,18 +3877,18 @@ static Pipe *remaster_pipeline_ex(Pipe *base, const RemasterPlant *plant, const 
         plant = &detail;
     }
     bool marker = plant && (mode == 4 || (mode == 1 && plant->kind != 4));
-    bool mesh = vegetation || rock || (!marker && species);
-    bool grass = rock || (mesh && !vegetation) || (plant && plant->kind == 4 && !marker && mode != 1 && grass_data.time[3]);
-    const char *src = (plant || vegetation || rock) ? NULL : remaster_fragment(pr->hash[1], pr->fi->msl);
+    bool mesh = vegetation || rock || lawn || (!marker && species);
+    bool grass = rock || lawn || (mesh && !vegetation) || (plant && plant->kind == 4 && !marker && mode != 1 && grass_data.time[3]);
+    const char *src = (plant || vegetation || rock || lawn) ? NULL : remaster_fragment(pr->hash[1], pr->fi->msl);
     if (!vegetation && !grass && !marker && !src) return base;
-    if (mesh && !vegetation && !rock) {
+    if (mesh && !vegetation && !rock && !lawn) {
         detail = *plant;
         detail.kind = species->kind;
         detail.tufts = species->tufts;
         plant = &detail;
     }
     uint64_t revision = marker ? (uint64_t)mode : grass ? remaster_grass_revision() : remaster_revision();
-    unsigned index = rock ? 21u : vegetation ? (unsigned)(14 + (vegetation-1)*3 + pass) : mesh ? mesh_slot(species) : marker ? 1 + plant->kind : revision == 0;
+    unsigned index = lawn ? 22u : rock ? 21u : vegetation ? (unsigned)(14 + (vegetation-1)*3 + pass) : mesh ? mesh_slot(species) : marker ? 1 + plant->kind : revision == 0;
     bool undergrowth = vegetation == VEG_TREE && pass == UNDERGROWTH_PASS;
     if (undergrowth) {
         index = 20;
@@ -3914,8 +3916,13 @@ static Pipe *remaster_pipeline_ex(Pipe *base, const RemasterPlant *plant, const 
         p->leaf = leaf;
         p->ground = ground;
         p->rock = rock;
+        p->lawn = lawn;
         p->vegetation = vegetation;
-        if (rock) {
+        if (lawn) {
+            bool depth_only = !pr->fi || pr->fi->out_mask == 0u;
+            p->vertex_source = remaster_lawn_source(true, depth_only, pr->vkey.flip_x, pr->vkey.flip_y, pr->vkey.depth_minus_one);
+            p->replacement = remaster_lawn_source(false, depth_only, false, false, false);
+        } else if (rock) {
             p->vertex_source = remaster_rock_source(true, pr->vi->msl);
             p->replacement = remaster_rock_source(false, pr->fi->msl);
         } else if (vegetation) {
@@ -3955,8 +3962,8 @@ static Pipe *remaster_pipeline_ex(Pipe *base, const RemasterPlant *plant, const 
         if (mesh && !rock) {
             PipeKey *k = &q->pipe.k;
             k->attr_mask = k->used_streams = 0;
-            if (vegetation) {
-                VtxLayout v = veg_layout(vegetation);
+            if (vegetation || lawn) {
+                VtxLayout v = lawn ? lawn_layout() : veg_layout(vegetation);
                 k->attr_mask = v.attr_mask;
                 if (!g_vk.vids) {
                     k->used_streams = v.used_streams;
@@ -3986,7 +3993,7 @@ static Pipe *remaster_pipeline_ex(Pipe *base, const RemasterPlant *plant, const 
 
 static Pipe *remaster_pipeline(Pipe *base, const RemasterPlant *plant, const RemasterSpecies *species,
                                int vegetation, int pass) {
-    return remaster_pipeline_ex(base, plant, species, vegetation, pass, false);
+    return remaster_pipeline_ex(base, plant, species, vegetation, pass, false, false);
 }
 
 // The driver's compiler crashed under this thread's build_pipeline (device.c vk_compile_crash_recover): what the rest of the job
@@ -8285,6 +8292,7 @@ static void vp_box_world(const float *u) {
 }
 
 #include "undergrowth.inc"
+#include "lawn.inc"
 #include "debris.inc"
 #include "particles.inc"
 
@@ -8316,6 +8324,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (remaster_active && remaster_reload_due(SDL_GetTicks())) run_job(remaster_reload, NULL, NULL);
         grass_begin_frame();
         understory_begin();
+        lawn_begin();
         debris_begin();
         particles_begin();
     }
@@ -8702,7 +8711,7 @@ static void draw_(CmdRec *r, bool indexed) {
             pm->vl = vl;
         }
     }
-    Pipe *understory_pipe = NULL, *debris_pipe = NULL;
+    Pipe *understory_pipe = NULL, *debris_pipe = NULL, *lawn_pipe = NULL;
     if (remaster_active) {
         bool diagnostic = grass_data.debug[0] == 1 || grass_data.debug[0] == 4;
         int area = (int)grass_data.time[2];
@@ -8723,7 +8732,7 @@ static void draw_(CmdRec *r, bool indexed) {
             species = NULL;
             bit = 0;
         }
-        Pipe *candidate = remaster_pipeline_ex(pp, plant, species, vd.model ? vd.model->kind : 0, vd.part.pass, rock);
+        Pipe *candidate = remaster_pipeline_ex(pp, plant, species, vd.model ? vd.model->kind : 0, vd.part.pass, rock, false);
         if (vd.model) {
             unsigned pass = vd.part.pass;
             if (pass == 0 && !(pp->k.write_mask[0] | pp->k.write_mask[1] | pp->k.write_mask[2] |
@@ -8737,6 +8746,8 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         if (bit && candidate != pp && candidate->k.prog->grass && understory_amount)
             understory_pipe = understory_prepare(pp);
+        if (g_lawn.enabled && ((plant && plant->kind == 4) || (bit && candidate != pp && candidate->k.prog->grass)))
+            lawn_pipe = lawn_prepare(pp, pr, shadow_pass);
         if ((debris.amount || fall.amount) && candidate != pp &&
             ((bit && candidate->k.prog->grass) ||
              (candidate->k.prog->vegetation == VEG_TREE && vd.part.pass != 1)))

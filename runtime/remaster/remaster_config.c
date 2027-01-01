@@ -1,4 +1,5 @@
 #include "remaster.h"
+#include "remaster_lawn.h"
 #include "../settings.h"
 #include "../paths.h"
 #include "../rt.h"
@@ -11,12 +12,20 @@ bool remaster_on(const char *part) {
     if (!part) return false;
     if (!strcmp(part, "water")) return settings_remaster_water();
     if (!strcmp(part, "grass")) return settings_remaster_grass();
+    if (!strcmp(part, "grass_universal")) return remaster_lawn_enabled();
     if (!strcmp(part, "trees")) return settings_remaster_trees();
     if (!strcmp(part, "flowers")) return settings_remaster_flowers();
     if (!strcmp(part, "ground")) return settings_remaster_ground();
     if (!strcmp(part, "particles")) return settings_remaster_particles() > 0;
     if (!strcmp(part, "light")) return settings_remaster_light();
     return false;
+}
+
+bool remaster_lawn_enabled(void) {
+    if (!settings_remaster_grass()) return false;
+    const char *e = getenv("CEUS_UNIVERSAL_GRASS");
+    if (e && *e) return atoi(e) != 0;
+    return settings_remaster_grass_universal();
 }
 
 static const char *const names[] = {

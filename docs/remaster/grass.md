@@ -6,9 +6,10 @@ title: Painted grass
 
 ## Player controls
 
-In the game, open **Settings > Remaster**. Turn on **Graphics remaster**
+In the game, open **Settings > Graphics**. Turn on **Graphics remaster**
 and choose **Grass > Painted**. The eight controls below Grass take effect
-during play. Dittobyte Launcher has the same controls. Use numbers without units in the file.
+during play. The launcher has only the main switch. It keeps your in-game
+choices when saving. Use numbers without units in the file.
 
 | Setting | Key in `ceus.ini` | Default | Range and step | Effect |
 | --- | --- | --- | --- | --- |
@@ -20,6 +21,7 @@ during play. Dittobyte Launcher has the same controls. Use numbers without units
 | Grass color | `remaster_grass_colour` | Meadow | `fresh`, `meadow`, `late_summer`, `dry` | Sets the palette for blades and painted ground. |
 | Grass vibrance | `remaster_grass_vibrance` | 100% | 0–200 by 5 | Sets the color intensity of the selected palette. |
 | Painted ground | `remaster_grass_ground` | 1 | 0 or 1 | Turn this off to keep the original ground under painted blades. |
+| Universal grass | `remaster_grass_universal` | 1 | 0 or 1 | Grow living painted grass blades on every grass-textured terrain surface (no bare painted lawns). Overridable via `CEUS_UNIVERSAL_GRASS=0/1`. |
 
 Fade starts at 67% of the chosen distance. At 32 m that is 21.44 m.
 The game can hide a tile sooner. Through 200%, the short grass height limit is 54 cm before
@@ -112,19 +114,24 @@ after changing it.
 Start the game with the graphics remaster and painted grass enabled to see
 blades part around the player. Water can stay off. Switching both effects
 off at startup skips the shared character observers. In that case, restart
-after enabling grass to get character trails. The scene observer looks for the
-field process in the whole process list. Menus, the map and tutorial windows add
-their own process on top, and the remaster stays on.
+after enabling grass to get character trails.
 
 Grass uses the same clock, area and camera as water. Each frame can hold
 16 contacts. The player and ride have priority, followed by nearby characters
 that report a position. The renderer receives copies of those positions in
 metres. It never moves the characters or changes where the game lets you hide.
 
-Each trail follows the feet with a 0.19-second time constant. Loading a map
-or moving more than four metres in one update breaks the trail. Use debug
-mode 5 to check pressure while walking. The game also supplies a displacement
-texture for nearby plants. Some creatures may appear only in that texture.
+Each trail follows the feet with a 0.19-second time constant for immediate
+parting, while a 16-entry persistent trail ring buffer stamps player and ride
+positions every 0.35 metres with travel direction and a 3.6-second base
+recovery window. In the shader, each clump and blade rebounds with staggered
+recovery timing (roughly 2.2–5.5 seconds) while ambient wind continues blowing
+around the trail. Loading a map, teleporting more than four metres in one
+update, or enabling `CEUS_REMASTER_STILL=1` clears the trail ring buffer. Use
+debug mode 5 to check pressure while walking. The game also supplies a
+displacement texture for nearby plants; persistent player trail stamps layer
+on top of it so footsteps linger and rebound smoothly instead of snapping back.
+Some creatures may appear only in that texture.
 
 ## Blades and wind
 
@@ -160,7 +167,22 @@ short grass. None of these adjustments change where the player can hide.
 The [index lists](../../runtime/remaster/grass_tuft.h) select 24 blades
 per tuft up close and 13 at low quality. From 8 to 12 m, alternate blades
 in each fan narrow to zero while the remaining folds widen to 1.7 times
-their original width. At quality 0 the reduced list is used throughout.
+their original width, and widen slightly further from 12 to 26 m to preserve
+ground coverage and colour continuity without subpixel shimmer. High-frequency
+per-blade tip flutter attenuates smoothly to zero by 14.5 m while the
+coherent traveling gust wave continues to `fade_end`. At quality 0 the
+reduced list is used throughout.
+
+Blades hug terrain slopes via local height-map normals and taper down on steep
+rocky banks (`slopeN.y < 0.72`) and low-scale path edges so grass neither
+forms hard walls along roads nor pokes through rocks. Wind waves advance as
+directional traveling gust fronts with brief calm lulls, staggered per-clump
+rebound, and arc-length preserving cantilever bending (roots pinned at
+`y = 0`). The G-buffer shading normal dynamically tilts with the terrain slope
+and bent blade orientation so sweeping wind waves catch directional sun crests
+and darker troughs, while warm rim translucency applies only to thin backlit
+blade edges in linear albedo (never emission) so tree and terrain shadows
+suppress the bright backlit edge and preserve cool sky-light ambient fill.
 
 | Tufts per plant | Full vertices / triangles | Reduced vertices / triangles |
 | --- | --- | --- |
@@ -207,6 +229,50 @@ gradient and 3 to check metres on the ground. Mode 4 marks short grass
 cyan and tall grass magenta. Mode 5 shows pressure in red. Mode 6 shows
 the travelling highlights in grey, with mid-grey for still air. These
 views set the material colour before the game's lighting.
+
+## Universal grass blades on grass-textured terrain
+
+Many hills, meadows, and village lawns use a painted grass ground texture where
+the original game placed no short-grass detail cards. With
+`remaster_grass_universal = 1` (the default when Graphics remaster and Painted
+grass are enabled), Ceus fills every eligible grass-textured surface across all
+six outdoor areas—including Coronet Highlands (`glass02`, slot 4) and Jubilife
+Village—with living painted grass blades that match the height variation,
+colour, wind waves, bent-blade normals, backlit translucency, and foot trails
+of normal painted grass.
+
+- **Coverage & exclusion**: At field load, `remaster_tree_generate.c` computes
+  a 1024 × 1024 coverage density map from each area's terrain grass splat
+  layers (`grass` / `glass`) minus existing short-grass detail card density so
+  cells already covered by original short grass are not double-drawn. Stealth
+  hiding grass (plus a 1 m border), steep cliffs, terrain holes, water, dirt
+  roads/gravel/sand paths, and protected camp/NPC/item sites are excluded, with
+  a smooth height taper along road and rock verges.
+- **Rendering**: `runtime/nvn/vulkan/lawn.inc` injects one two-ring instanced
+  draw (near ring at full 24-blade detail, far ring at widened 13-blade detail,
+  capped at 4,096 instances with nearest-first priority) into the main G-buffer
+  and depth prepass on the first outdoor terrain or grass draw, skipping shadow
+  cascades. Blade grounding evaluates exact terrain tangent planes directly
+  from the published heightfield without extra height-map texture fetches.
+- **Distinct tall hiding grass**: Tall stealth grass (`REMASTER_KIND == 2`)
+  remains strictly separate with a darker, richer forest-emerald/teal palette
+  (`tall_shade`, `tall_sunny`, `tall_blade` in `grass.ini`), taller height
+  (`tall_height = 1.15`), broader blades (`1.32x` width), tighter thicket
+  clustering, fuller arching tips, and deeper interior shadows so stealth
+  patches stand out immediately at a glance against the surrounding meadow.
+- **Switches**:
+  - `remaster_grass_universal = 1` in `ceus.ini` (0 disables universal lawn
+    blades while keeping original replaced grass draws).
+  - `CEUS_UNIVERSAL_GRASS=0/1` overrides the setting at runtime.
+  - `CEUS_UNIVERSAL_GRASS_DENSITY` (`0.25`–`1.5`, default `1.0`) scales grid
+    density.
+  - `CEUS_LAWN_TRACE=1` logs near/far instance counts and CPU build time every
+    30 frames.
+  - Debug mode 4 (`CEUS_GRASS_DEBUG=4`) colours universal lawn blades lime
+    green to distinguish them from cyan original short grass, magenta tall
+    hiding grass, and orange terrain.
+  - `CEUS_REMASTER_STILL=1` freezes universal lawn wind and trails cleanly at
+    `t = 0`.
 
 ## Ground and area colours
 
@@ -259,8 +325,10 @@ blade_shade = .061 .284 .099
 | `width` | Blade width multiplier | 0.1–4 |
 | `heading` | Wind direction in degrees from +X towards +Z | −360–360 |
 | `strength` | Wind and moving highlights | 0–2 |
-| `speed` | Gust travel in cm/s | 0–1000 |
+| `speed` | Gust travel in cm/s (`CEUS_GRASS_WIND_SPEED` override) | 0–1000 |
 | `gust_size` | Gust length in cm | 1–10000 |
+| `bend` | Wind bend amplitude multiplier (`CEUS_GRASS_BEND` override) | 0–3 |
+| `translucency` | Warm backlit thin-edge translucency strength (`CEUS_GRASS_TRANSLUCENCY` override) | 0–2 |
 | `low_cut` | Height reduction in low groups, cm | 0–100 |
 | `press` | Maximum sideways push from feet, cm | 0–100 |
 | `fade_start`, `fade_end` | Sinking starts and finishes at these distances in metres. Start must be smaller. The game can cull plants sooner. | 0–199 and 1–200 |
@@ -277,8 +345,8 @@ these keys. The executable ignores the embedded debug section.
 The ground shader runs the original material first. It reads the fraction
 covered by grass, keeps the original colour up to 15% coverage and blends
 to the painted colour by 95%. It recognises specific terrain materials in
-the Fieldlands, Mirelands, Coastlands and village. Other materials, including
-the Highlands and Icelands terrain, keep their original colours. The terrain
+the Fieldlands, Mirelands, Coastlands, Highlands (`glass02`, slot 4) and village.
+Other materials, including the Icelands terrain, keep their original colours. The terrain
 keeps its own normals and material flags. Switching off layer 6 clears shadow
 reception where grass covers most of a pixel. The game lights both surfaces,
 so a slope can receive different light from an upright blade.
@@ -309,18 +377,23 @@ Run these from the repository root. Neither needs game files or arguments.
 ```sh
 python tools/test_remaster_grass_config.py
 python tools/test_remaster_grass_ground.py
+python tools/test_remaster_grass_motion.py
+python tools/test_remaster_lawn.py
 ```
 
 The first uses Python 3 and Clang (or `CC`) to compile the C reader in a
 temporary directory and test overrides, reload, blending and invalid input.
 The second uses Python 3, ModernGL and an OpenGL 4.3 driver. It checks
 synthetic terrain weights, material alpha and the lit base colour with a
-neutral leaf and tip tint disabled. Both print a summary on success.
+neutral leaf and tip tint disabled. The third verifies the persistent trail
+ring buffer in C plus GPU shader checks for arc-length preserving wind waves,
+bent-blade octahedral normals, shadow-suppressed backlit translucency, and
+staggered clump rebound. All three print a summary on success.
 These checks do not measure in-game lighting, performance or actual map coverage.
 
 ## Settings and testing
 
-In the game under **Settings > Remaster**, turn on the master switch and choose **Grass > Painted**.
+In the game under **Settings > Graphics**, turn on the master switch and choose **Grass > Painted**.
 Choose **Original** to keep the original grass while leaving the water choice alone.
 In `ceus.ini`,
 `remaster_grass = 1` is the default. It takes effect only with `remaster = 1`.

@@ -71,6 +71,7 @@ Settings g_settings = {
     .remaster_water = true,
     .remaster_water_vibrance = 70,
     .remaster_grass = true,
+    .remaster_grass_universal = true,
     .remaster_trees = true,
     .remaster_ground = true,
     .remaster_tree_density = 100,
@@ -344,6 +345,7 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_water")) s->remaster_water = atoi(val) != 0;
         else if (!strcmp(key, "remaster_water_vibrance")) s->remaster_water_vibrance = slider_value(val, s->remaster_water_vibrance, 0, 200, 5);
         else if (!strcmp(key, "remaster_grass")) s->remaster_grass = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_grass_universal")) s->remaster_grass_universal = atoi(val) != 0;
         else if (!strcmp(key, "remaster_trees")) s->remaster_trees = atoi(val) != 0;
         else if (!strcmp(key, "remaster_flowers")) s->remaster_flowers = atoi(val) != 0;
         else if (!strcmp(key, "remaster_ground")) s->remaster_ground = atoi(val) != 0;
@@ -436,7 +438,7 @@ static _Atomic bool game_ao_enabled, light_enabled;  // (read by the game and re
 // Render and shader compilation threads must see the two switches together.
 static _Atomic bool water_enabled;
 static _Atomic int water_vibrance = 70;
-static _Atomic bool grass_enabled;
+static _Atomic bool grass_enabled, grass_universal_enabled;
 static _Atomic bool trees_enabled, flowers_enabled, ground_enabled;
 static _Atomic int tree_density = 100;
 static _Atomic int debris_amount;
@@ -460,6 +462,7 @@ void settings_remaster_publish(void) {
     grass_snapshot = g_settings.painted_grass;
     pthread_mutex_unlock(&grass_lock);
     grass_enabled = g_settings.remaster && g_settings.remaster_grass;
+    grass_universal_enabled = grass_enabled && g_settings.remaster_grass_universal;
     trees_enabled = g_settings.remaster && g_settings.remaster_trees;
     flowers_enabled = g_settings.remaster && g_settings.remaster_flowers;
     ground_enabled = g_settings.remaster && g_settings.remaster_ground;
@@ -476,6 +479,7 @@ bool settings_game_ao(void) { return game_ao_enabled; }
 int settings_water_vibrance(void) { return water_vibrance; }
 bool settings_remaster_water(void) { return water_enabled; }
 bool settings_remaster_grass(void) { return grass_enabled; }
+bool settings_remaster_grass_universal(void) { return grass_universal_enabled; }
 bool settings_remaster_trees(void) { return trees_enabled; }
 bool settings_remaster_flowers(void) { return flowers_enabled; }
 bool settings_remaster_ground(void) { return ground_enabled; }
@@ -573,6 +577,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "remaster_water = %d\n", g_settings.remaster_water);
     fprintf(f, "remaster_water_vibrance = %d\n", g_settings.remaster_water_vibrance);
     fprintf(f, "remaster_grass = %d\n", g_settings.remaster_grass);
+    fprintf(f, "remaster_grass_universal = %d\n", g_settings.remaster_grass_universal);
     fprintf(f, "remaster_trees = %d\n", g_settings.remaster_trees);
     fprintf(f, "remaster_flowers = %d\n", g_settings.remaster_flowers);
     fprintf(f, "remaster_ground = %d\n", g_settings.remaster_ground);
