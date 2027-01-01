@@ -2320,7 +2320,8 @@ static bool remaster_bindings(Prog *p, const uint32_t *sv, size_t nv, const uint
                 (p->vegetation == VEG_TREE && b.binding == REMASTER_TREE_NORMAL_BINDING)) &&
                 b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) found = true;
             if (p->ground && set == 1 && (b.binding == REMASTER_GROUND_COLOR_BINDING ||
-                b.binding == REMASTER_GROUND_NORMAL_BINDING || b.binding == REMASTER_GROUND_ROUGH_BINDING) &&
+                b.binding == REMASTER_GROUND_NORMAL_BINDING || b.binding == REMASTER_GROUND_ROUGH_BINDING ||
+                b.binding == REMASTER_GROUND_CARPET_BINDING) &&
                 b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) found = true;
             for (int j = 0; !found && j < base->nbinds; j++) {
                 VkBindingInfo a = base->binds[j];
@@ -3684,16 +3685,90 @@ static struct {
     VmaAllocation mem[3];
     VkImageView view[3];
     VkSampler sampler;
+    VkImage carpet_zero, carpet_image;
+    VmaAllocation carpet_zero_mem, carpet_mem;
+    VkImageView carpet_zero_view, carpet_view;
+    VkSampler carpet_sampler;
+    int carpet_area;
+    uint64_t carpet_version;
+    bool carpet_active, carpet_failed;
     bool tried, ready;
 } ground_tex;
 
 static void ground_free_textures(void) {
+    if (ground_tex.carpet_sampler) vkDestroySampler(g_vk.dev, ground_tex.carpet_sampler, NULL);
+    if (ground_tex.carpet_view) vkDestroyImageView(g_vk.dev, ground_tex.carpet_view, NULL);
+    if (ground_tex.carpet_image) vmaDestroyImage(g_vk.vma, ground_tex.carpet_image, ground_tex.carpet_mem);
+    if (ground_tex.carpet_zero_view) vkDestroyImageView(g_vk.dev, ground_tex.carpet_zero_view, NULL);
+    if (ground_tex.carpet_zero) vmaDestroyImage(g_vk.vma, ground_tex.carpet_zero, ground_tex.carpet_zero_mem);
     if (ground_tex.sampler) vkDestroySampler(g_vk.dev, ground_tex.sampler, NULL);
     for (int i = 0; i < 3; i++) {
         if (ground_tex.view[i]) vkDestroyImageView(g_vk.dev, ground_tex.view[i], NULL);
         if (ground_tex.image[i]) vmaDestroyImage(g_vk.vma, ground_tex.image[i], ground_tex.mem[i]);
     }
     memset(&ground_tex, 0, sizeof ground_tex);
+}
+
+static bool ground_create_r8_image(uint32_t w, uint32_t h, VkImage *img, VmaAllocation *mem, VkImageView *view) {
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_R8_UNORM, &fp);
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if ((fp.optimalTilingFeatures & need) != need) return false;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8_UNORM, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(g_vk.vma, &ci, &ai, img, mem, NULL) != VK_SUCCESS) return false;
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = *img,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8_UNORM,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (vkCreateImageView(g_vk.dev, &vi, NULL, view) != VK_SUCCESS) {
+        vmaDestroyImage(g_vk.vma, *img, *mem);
+        *img = VK_NULL_HANDLE;
+        *mem = NULL;
+        return false;
+    }
+    return true;
+}
+
+static void ground_leaf_carpet_update(int area) {
+    if (!ground_tex.ready || !remaster_leaf_carpet_enabled() || area < 1 || area > 6 || ground_tex.carpet_failed) {
+        ground_tex.carpet_active = false;
+        return;
+    }
+    if (area != ground_tex.carpet_area) {
+        ground_tex.carpet_area = area;
+        ground_tex.carpet_version = 0;
+        ground_tex.carpet_active = false;
+    }
+    static uint8_t carpet_cpu[REMASTER_LEAF_CARPET_PIX];
+    uint64_t ver = remaster_tree_leaf_carpet(area, ground_tex.carpet_version, carpet_cpu);
+    if (!ver) {
+        ground_tex.carpet_active = false;
+        return;
+    }
+    if (ver != ground_tex.carpet_version) {
+        bool fresh = false;
+        if (!ground_tex.carpet_image) {
+            if (!ground_create_r8_image(REMASTER_LEAF_CARPET_SIDE, REMASTER_LEAF_CARPET_SIDE,
+                                        &ground_tex.carpet_image, &ground_tex.carpet_mem, &ground_tex.carpet_view)) {
+                ground_tex.carpet_failed = true;
+                ground_tex.carpet_active = false;
+                return;
+            }
+            fresh = true;
+        }
+        VkCommandBuffer cb = vk_upload_cmd();
+        if (fresh) vk_image_init_layout(cb, ground_tex.carpet_image, VK_IMAGE_ASPECT_COLOR_BIT);
+        else vk_full_barrier(cb);
+        VkSpan span = vk_transient_copy(carpet_cpu, REMASTER_LEAF_CARPET_PIX, 16);
+        VkBufferImageCopy c = {.bufferOffset = span.off,
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageExtent = {REMASTER_LEAF_CARPET_SIDE, REMASTER_LEAF_CARPET_SIDE, 1}};
+        rec_CmdCopyBufferToImage(cb, span.buf, ground_tex.carpet_image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        ground_tex.carpet_version = ver;
+    }
+    ground_tex.carpet_active = ground_tex.carpet_view != VK_NULL_HANDLE;
 }
 
 static bool ground_upload_one(int idx, const char *file, uint32_t expect_fmt, VkFormat vkfmt, uint32_t bpb) {
@@ -3743,7 +3818,7 @@ static bool ground_upload_one(int idx, const char *file, uint32_t expect_fmt, Vk
 
 static bool ground_textures_available(const Prog *base) {
     const VkPhysicalDeviceLimits *l = &g_vk.props.limits;
-    uint32_t total = 4, textures = 4, resources = 5; // 3 ground arrays + leaf + UBO
+    uint32_t total = 5, textures = 5, resources = 6; // 3 ground arrays + leaf + UBO
     for (int i = 0; i < base->nbinds; i++) {
         const VkBindingInfo *b = &base->binds[i];
         if (b->set == 1) resources++;
@@ -3761,7 +3836,12 @@ static bool ground_textures_available(const Prog *base) {
         .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
         .anisotropyEnable = aniso > 1.0f, .maxAnisotropy = aniso, .maxLod = 12.0f,
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT, .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT};
+    VkSamplerCreateInfo csi = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST, .maxLod = 0.0f,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
     if (vkCreateSampler(g_vk.dev, &si, NULL, &ground_tex.sampler) != VK_SUCCESS ||
+        vkCreateSampler(g_vk.dev, &csi, NULL, &ground_tex.carpet_sampler) != VK_SUCCESS ||
+        !ground_create_r8_image(1, 1, &ground_tex.carpet_zero, &ground_tex.carpet_zero_mem, &ground_tex.carpet_zero_view) ||
         !ground_upload_one(0, "albedo_height.cgt", REMASTER_GROUND_FMT_BC7_SRGB, VK_FORMAT_BC7_SRGB_BLOCK, 16) ||
         !ground_upload_one(1, "normal.cgt", REMASTER_GROUND_FMT_BC5_UNORM, VK_FORMAT_BC5_UNORM_BLOCK, 16) ||
         !ground_upload_one(2, "roughness.cgt", REMASTER_GROUND_FMT_BC4_UNORM, VK_FORMAT_BC4_UNORM_BLOCK, 8)) {
@@ -3770,7 +3850,16 @@ static bool ground_textures_available(const Prog *base) {
         LOG("[remaster] ground textures unavailable, using original ground\n");
         return false;
     }
+    uint8_t zero_px = 0;
+    VkCommandBuffer cb = vk_upload_cmd();
+    vk_image_init_layout(cb, ground_tex.carpet_zero, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkSpan zspan = vk_transient_copy(&zero_px, 1, 16);
+    VkBufferImageCopy zc = {.bufferOffset = zspan.off,
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {1, 1, 1}};
+    rec_CmdCopyBufferToImage(cb, zspan.buf, ground_tex.carpet_zero, VK_IMAGE_LAYOUT_GENERAL, 1, &zc);
     ground_tex.ready = true;
+    if (grass_active && grass_data.time[3] > 0.5f)
+        ground_leaf_carpet_update((int)grass_data.time[2]);
     LOG("[remaster] ground textures ready (aniso %.0fx)\n", aniso);
     return true;
 }
@@ -3851,6 +3940,8 @@ static void grass_begin_frame(void) {
     static uint64_t revision;
     uint64_t now = remaster_grass_revision();
     mesh_ready = grass_active && revision == now ? mesh_seen & ~mesh_waiting : 0;
+    if (grass_active && ground_tex.ready)
+        ground_leaf_carpet_update(grass_data.time[3] > 0.5f ? (int)grass_data.time[2] : 0);
     mesh_waiting = mesh_seen = 0;
     revision = now;
     grass_span = (VkSpan){0};

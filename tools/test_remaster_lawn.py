@@ -29,6 +29,8 @@ C_LAWN_TEST = r"""
 
 static uint8_t g_map[REMASTER_LAWN_PIX];
 static uint64_t g_ver = 1;
+static uint8_t g_carpet[REMASTER_LEAF_CARPET_PIX];
+static uint64_t g_carpet_ver = 1;
 static int g_mode = 0; // 0 = normal, 1 = steep cliff at x > 520, 2 = full open plain (cap test)
 
 uint64_t remaster_tree_lawn(int area, uint64_t previous, uint8_t *density, float *extent) {
@@ -38,6 +40,11 @@ uint64_t remaster_tree_lawn(int area, uint64_t previous, uint8_t *density, float
     return g_ver;
 }
 
+uint64_t remaster_tree_leaf_carpet(int area, uint64_t previous, uint8_t *out_512x512) {
+    if (area < 0 || area > 6 || !out_512x512) return 0;
+    if (previous != g_carpet_ver) memcpy(out_512x512, g_carpet, REMASTER_LEAF_CARPET_PIX);
+    return g_carpet_ver;
+}
 
 bool remaster_tree_ground(float x, float z, float *height, float normal[3]) {
     if (x < 0 || x >= 1025 || z < 0 || z >= 1025) return false;
@@ -184,8 +191,53 @@ int main(void) {
     // All near instances must survive eviction before far ones.
     assert(lawn.near_count > 1000);
 
-    printf("C universal lawn checks passed (near=%u far=%u cap=%u)\n",
-           lawn.near_count, lawn.far_count, (unsigned)REMASTER_LAWN_CAP);
+    // 7. Canopy leaf-carpet clearing & height thinning (probabilistic clear + 0.25..0.55x surviving scale;
+    // exact 1.0x count and scale restored when CEUS_LEAF_CARPET=0)
+    set_env("CEUS_LEAF_CARPET", NULL);
+    g.shape[2] = 28.0f;
+    memset(g_carpet, 0, sizeof g_carpet);
+    g_carpet_ver++;
+    RemasterLawn open_meadow, heavy_carpet, carpet_off;
+    remaster_lawn_build(&open_meadow, &g, vp);
+    assert(open_meadow.near_count > 100);
+
+    memset(g_carpet, 255, sizeof g_carpet);
+    g_carpet_ver++;
+    remaster_lawn_build(&heavy_carpet, &g, vp);
+    assert(heavy_carpet.near_count > 0);
+    assert(heavy_carpet.near_count < open_meadow.near_count * 35 / 100);
+
+    double ratio_sum = 0.0;
+    uint32_t matched = 0;
+    for (uint32_t i = 0; i < heavy_carpet.near_count; ++i) {
+        float hx = heavy_carpet.inst[i].pos_scale[0];
+        float hz = heavy_carpet.inst[i].pos_scale[2];
+        for (uint32_t j = 0; j < open_meadow.near_count; ++j) {
+            if (fabsf(open_meadow.inst[j].pos_scale[0] - hx) < 1e-5f &&
+                fabsf(open_meadow.inst[j].pos_scale[2] - hz) < 1e-5f) {
+                float r = heavy_carpet.inst[i].pos_scale[3] / open_meadow.inst[j].pos_scale[3];
+                assert(r >= 0.249f && r <= 0.551f);
+                ratio_sum += (double)r;
+                matched++;
+                break;
+            }
+        }
+    }
+    assert(matched == heavy_carpet.near_count);
+    double mean_ratio = ratio_sum / (double)matched;
+    assert(mean_ratio > 0.30 && mean_ratio < 0.50);
+
+    set_env("CEUS_LEAF_CARPET", "0");
+    remaster_lawn_build(&carpet_off, &g, vp);
+    assert(carpet_off.near_count == open_meadow.near_count);
+    for (uint32_t i = 0; i < open_meadow.near_count; ++i) {
+        assert(fabsf(carpet_off.inst[i].pos_scale[3] - open_meadow.inst[i].pos_scale[3]) < 1e-6f);
+    }
+    set_env("CEUS_LEAF_CARPET", NULL);
+
+    printf("C universal lawn + leaf-carpet checks passed (near=%u far=%u cap=%u carpet_kept=%u/%u mean=%.3fx)\n",
+           lawn.near_count, lawn.far_count, (unsigned)REMASTER_LAWN_CAP,
+           heavy_carpet.near_count, open_meadow.near_count, mean_ratio);
     return 0;
 }
 """

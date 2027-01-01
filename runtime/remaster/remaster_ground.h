@@ -7,6 +7,7 @@
 #define REMASTER_GROUND_COLOR_BINDING 28   // set 1, sampler2DArray (BC7 sRGB: RGB albedo, A height)
 #define REMASTER_GROUND_NORMAL_BINDING 29  // set 1, sampler2DArray (BC5 UNORM: RG tangent normal)
 #define REMASTER_GROUND_ROUGH_BINDING 30   // set 1, sampler2DArray (BC4 UNORM: R roughness)
+#define REMASTER_GROUND_CARPET_BINDING 31  // set 1, sampler2D (R8_UNORM canopy fallen-leaves carpet)
 
 enum {
     REMASTER_GROUND_FMT_BC7_SRGB = 0,
@@ -34,6 +35,9 @@ bool remaster_rock_texture(uint64_t hash);
 // Wraps the live translated vertex or fragment shader for loose rocks.
 char *remaster_rock_source(bool vertex, const char *original);
 
+// Runtime toggle for canopy fallen-leaf carpet (CEUS_LEAF_CARPET=0/1, default 1).
+bool remaster_leaf_carpet_enabled(void);
+
 // Runtime toggle for sculpted cliffs, faceted boulders, and mossy boulder accents (CEUS_CLIFF_SCULPT=0/1).
 bool remaster_cliff_sculpt_enabled(void);
 float remaster_ground_shader_flag(bool ground_enabled);
@@ -41,4 +45,3 @@ float remaster_ground_shader_flag(bool ground_enabled);
 // Ecological mossy boulder accent CVM1 models.
 const char *remaster_boulder_moss_model(int variant);
 bool remaster_boulder_moss_name(const char *name);
-
