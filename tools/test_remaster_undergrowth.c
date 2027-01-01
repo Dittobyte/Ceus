@@ -96,8 +96,8 @@ uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *
 bool remaster_tree_ground(float x, float z, float *y, float n[3]) {
     *y = 0;
     n[0] = n[2] = 0;
-    n[1] = ground == 2 ? .86f : 1.f;
-    return ground == 0 || ground == 4 || (ground == 3 && x < 400 && z > 400);
+    n[1] = ground == 2 ? .70f : (ground == 5 ? .84f : 1.f);
+    return ground == 0 || ground == 4 || ground == 5 || (ground == 3 && x < 400 && z > 400);
 }
 
 static unsigned bush_count(const RemasterUndergrowth *u) {
@@ -161,7 +161,7 @@ static void check_inner(void) {
     // Verify bush matrices carry valid tone in (0, 1) and reasonable heights.
     for (unsigned i = before.first[UNDERGROWTH_BUSH_FIRST]; i < before.first[UNDERGROWTH_TYPES]; ++i) {
         const float *m = before.world[i];
-        assert(m[5] > 0.25f && m[5] < 1.5f);
+        assert(m[5] > 0.35f && m[5] < 1.65f);
         assert(m[7] >= 0.01f && m[7] <= 0.99f);
     }
 }
@@ -373,6 +373,10 @@ int main(void) {
         remaster_undergrowth(&after, &g, NULL, 100, 12);
         assert(!after.count);
     }
+    // Gentle hillsides (n.y = 0.84 >= 0.78) receive bushes while keeping herbs flat-sloped.
+    ground = 5;
+    remaster_undergrowth(&after, &g, NULL, 100, 12);
+    assert(bush_count(&after) > 0 && after.first[8] == 0);
     ground = 0;
     cover = 0;
     ++revision;

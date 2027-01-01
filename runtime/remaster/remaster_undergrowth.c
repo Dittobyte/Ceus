@@ -36,17 +36,17 @@ typedef struct {
 
 static const BiomeBush biome_bushes[6] = {
     // 1: Obsidian Fieldlands — lush summer emerald clusters
-    {1.00f, 0.56f, 1.04f, 0.94f, 1.28f},
+    {1.15f, 0.80f, 1.26f, 1.00f, 1.35f},
     // 2: Crimson Mirelands — autumn crimson, orange & amber clusters
-    {0.96f, 0.54f, 1.02f, 0.94f, 1.26f},
+    {1.12f, 0.76f, 1.22f, 0.98f, 1.34f},
     // 3: Cobalt Coastlands — coastal deep green & warm sage scrub
-    {0.90f, 0.48f, 0.92f, 0.92f, 1.24f},
+    {1.04f, 0.68f, 1.12f, 0.96f, 1.32f},
     // 4: Coronet Highlands — alpine russet & golden-olive scrub
-    {0.86f, 0.44f, 0.86f, 0.90f, 1.22f},
+    {1.00f, 0.64f, 1.08f, 0.95f, 1.30f},
     // 5: Alabaster Icelands — snow-frosted evergreen cushion shrubs
-    {0.82f, 0.40f, 0.80f, 0.96f, 1.28f},
+    {0.96f, 0.58f, 1.00f, 0.98f, 1.34f},
     // 6: Jubilife Village — neat summer village-edge bushes
-    {0.74f, 0.46f, 0.88f, 0.90f, 1.20f},
+    {0.88f, 0.64f, 1.06f, 0.94f, 1.26f},
 };
 
 static uint32_t mix_seed(uint32_t n) {
@@ -94,22 +94,37 @@ static bool grass_at(float x, float z) {
 }
 
 static bool bush_ground_clear(float x, float z, float y, bool has_mask) {
-    const float margin = has_mask ? .58f : .62f;
-    if (has_mask) {
-        if (!grass_at(x - margin, z) || !grass_at(x + margin, z) ||
-            !grass_at(x, z - margin) || !grass_at(x, z + margin))
-            return false;
-    }
     static const float offsets[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-    const float min_ny = has_mask ? .88f : .91f;
+    const float mask_margin = .42f;
+    const float hiding_margin = .35f;
+    if (has_mask) {
+        // Center is already strictly verified on grass_at(x, z). Allow outer
+        // perimeter samples to graze a boulder/trunk/verge edge, but require
+        // at least half of the perimeter on valid grass and never overhang into
+        // stealth hiding grass (PLANE).
+        int grass_ok = 0;
+        for (int i = 0; i < 4; ++i) {
+            float sx = x + offsets[i][0] * mask_margin;
+            float sz = z + offsets[i][1] * mask_margin;
+            if (grass_at(sx, sz)) ++grass_ok;
+            float hx = x + offsets[i][0] * hiding_margin;
+            float hz = z + offsets[i][1] * hiding_margin;
+            if (terrain_at(hx, hz, PLANE)) return false;
+        }
+        if (grass_ok < 2) return false;
+    }
+    const float slope_margin = has_mask ? .46f : .50f;
+    const float min_ny = has_mask ? .72f : .76f;
+    int slope_ok = 0;
     for (int i = 0; i < 4; ++i) {
         float ny_y, nn[3];
-        if (!remaster_tree_ground(x + offsets[i][0] * margin, z + offsets[i][1] * margin, &ny_y, nn))
+        if (!remaster_tree_ground(x + offsets[i][0] * slope_margin, z + offsets[i][1] * slope_margin, &ny_y, nn))
             return false;
-        if (nn[1] < min_ny || fabsf(ny_y - y) > .42f)
-            return false;
+        float step = fabsf(ny_y - y);
+        if (step > .85f) return false;
+        if (nn[1] >= min_ny && step <= .55f) ++slope_ok;
     }
-    return true;
+    return slope_ok >= 3;
 }
 
 static bool place(Plant *p, const RemasterGrass *g, const float *vp, float x, float z,
@@ -133,7 +148,7 @@ static bool place(Plant *p, const RemasterGrass *g, const float *vp, float x, fl
         return false;
     }
     float y, n[3];
-    float min_ny = bush ? (has_mask ? .91f : .92f) : .90f;
+    float min_ny = bush ? .78f : .90f;
     if (!remaster_tree_ground(x, z, &y, n) || n[1] < min_ny ||
         !visible(vp, x, y + (bush ? .45f : .32f), z))
         return false;
@@ -336,14 +351,14 @@ static void scatter(RemasterUndergrowth *out, Plant *plants, const RemasterGrass
     }
 }
 
-// Spawn a cohesive cluster of 2..4 painterly rounded bushes around (cx, cz),
+// Spawn a cohesive cluster of 3..5 painterly rounded bushes around (cx, cz),
 // clamped to [min_r, max_r] from (anchor_x, anchor_z) when max_r > 0.
 static void bush_cluster(RemasterUndergrowth *out, Plant *plants, const RemasterGrass *g,
                          const float *vp, float anchor_x, float anchor_z,
                          float cx, float cz, float min_r, float max_r,
                          uint32_t ckey, int area, bool has_mask) {
-    int members = 2 + (int)(unit(ckey + 3) * 3.f); // 2, 3, or 4 bushes together
-    if (members > 4) members = 4;
+    int members = 3 + (int)(unit(ckey + 3) * 3.f); // 3, 4, or 5 bushes together
+    if (members > 5) members = 5;
     // Cluster-wide base hue/tone keeps adjacent shrubs harmonious (e.g. a crimson
     // cluster beside an amber cluster in Mirelands) while varying each mound.
     float base_tone = .08f + .84f * unit(ckey + 4);
@@ -353,8 +368,8 @@ static void bush_cluster(RemasterUndergrowth *out, Plant *plants, const Remaster
         float px = cx, pz = cz;
         if (k) {
             // Fan companions snugly around the hero mound without stacking identically.
-            float a = hero_angle + (float)k * 2.15f + (unit(seed + 7) - .5f) * .68f;
-            float r = .52f + .56f * unit(seed + 8);
+            float a = hero_angle + (float)k * 1.58f + (unit(seed + 7) - .5f) * .58f;
+            float r = .58f + .72f * unit(seed + 8);
             px += r * cosf(a);
             pz += r * sinf(a);
         }
@@ -375,11 +390,11 @@ static void bush_cluster(RemasterUndergrowth *out, Plant *plants, const Remaster
         float scale_mul;
         if (!k) {
             type = (seed & 1u) ? BUSH_0 : BUSH_1;
-            scale_mul = 1.f;
+            scale_mul = .95f + .16f * unit(seed + 16);
         } else {
             unsigned r3 = mix_seed(seed + 15) % 3u;
-            type = r3 == 0 ? BUSH_2 : (r3 == 1 ? BUSH_0 : BUSH_2);
-            scale_mul = .68f + .22f * unit(seed + 16);
+            type = r3 == 0 ? BUSH_2 : (r3 == 1 ? BUSH_0 : BUSH_1);
+            scale_mul = .76f + .26f * unit(seed + 16);
         }
         float tone = fminf(.98f, fmaxf(.02f, base_tone + .14f * (unit(seed + 6) - .5f)));
         offer_ex(out, plants, g, vp, px, pz, type, seed, area, has_mask, scale_mul, tone);
@@ -445,10 +460,10 @@ static void scatter_tree_bushes(RemasterUndergrowth *out, Plant *plants, const R
 
         // Cluster 0: trunk-hugging bush cluster nestled beside the tree base.
         uint32_t base_key = mix_seed(key + 31u);
-        if (unit(base_key) * 200.f < (float)amount * b->density * 1.15f) {
+        if (unit(base_key) * 200.f < (float)amount * b->density * 1.45f) {
             float a = unit(base_key + 1) * 6.2831853f;
-            float reach_hi = fminf(2.15f, fmaxf(.88f, max_r - .45f));
-            float reach = .85f + (reach_hi - .85f) * unit(base_key + 2);
+            float reach_hi = fminf(2.35f, fmaxf(.92f, max_r - .45f));
+            float reach = .88f + (reach_hi - .88f) * unit(base_key + 2);
             float cx = origin[0] + reach * cosf(a), cz = origin[2] + reach * sinf(a);
             if (has_mask && !grass_at(cx, cz)) {
                 for (int turn = 1; turn < 8; ++turn) {
@@ -463,14 +478,14 @@ static void scatter_tree_bushes(RemasterUndergrowth *out, Plant *plants, const R
 
         // Clusters 1..2: forest-edge / clearing-skirt clusters outward from the grove.
         float dir_len = hypotf(sum_dx, sum_dz);
-        bool forest_edge = neighbors <= 5 || (neighbors > 0 && dir_len / (float)neighbors > .30f);
+        bool forest_edge = neighbors <= 6 || (neighbors > 0 && dir_len / (float)neighbors > .26f);
         if (forest_edge && radius >= 4) {
-            int edge_clusters = neighbors <= 2 ? 2 : 1;
+            int edge_clusters = neighbors <= 3 ? 2 : 1;
             float out_angle = dir_len > .15f ? atan2f(-sum_dz, -sum_dx) : unit(key + 9) * 6.2831853f;
             for (int c = 0; c < edge_clusters; ++c) {
                 uint32_t ekey = mix_seed(key + 97u * (unsigned)(c + 1));
-                if (unit(ekey) * 200.f >= (float)amount * b->density * .95f) continue;
-                float spread = dir_len > .15f ? 1.65f : 6.2831853f;
+                if (unit(ekey) * 200.f >= (float)amount * b->density * 1.25f) continue;
+                float spread = dir_len > .15f ? 1.85f : 6.2831853f;
                 float a = out_angle + (unit(ekey + 1) - .5f) * spread + (float)c * 2.2f;
                 float lo = fminf(1.85f, max_r - .65f);
                 float hi = fminf(max_r - .55f, fmaxf(lo + .4f, fminf(5.8f, inner * .92f)));
@@ -498,9 +513,9 @@ static void scatter_boulder_bushes(RemasterUndergrowth *out, Plant *plants, cons
         const float *origin = anchors[i].world + 12;
         if (!stand_visible(vp, origin, 2.5f)) continue;
         uint32_t key = mix_seed(((uint32_t)anchors[i].id ^ (uint32_t)(anchors[i].id >> 32)) ^ 0x3b71d4e5u);
-        if (unit(key) * 200.f >= (float)amount * b->density * 1.10f) continue;
+        if (unit(key) * 200.f >= (float)amount * b->density * 1.40f) continue;
         float a = unit(key + 1) * 6.2831853f;
-        float reach = .72f + .85f * unit(key + 2);
+        float reach = .80f + .90f * unit(key + 2);
         float cx = origin[0] + reach * cosf(a), cz = origin[2] + reach * sinf(a);
         if (has_mask && !grass_at(cx, cz)) {
             for (int turn = 1; turn < 8; ++turn) {
