@@ -56,6 +56,7 @@ enum {
     FN_SHOW_TEXT = 0x273d080,      // (text manager, pane name, language)
     FN_NO_ANIMATION = 0x112f074,   // (view) -> 1: none is running
     FN_ANIMATE = 0xc7331c,         // (view, animation)
+    FN_STOP_ANIMATION = 0xc2e2d0,  // (view's controls, name)  (an unknown name is skipped)
     FN_FIND_PANEL = 0xc2ee24,      // (view's controls, name)
     FN_PANEL_SCROLL = 0x271e390,   // (panel, first row)
     FN_PANEL_CURSOR = 0x271e380,   // (panel, row in the window, 0)
@@ -89,7 +90,7 @@ enum {
 enum { EVENT_LEFT, EVENT_RIGHT, EVENT_SELECTED, EVENT_DEFAULTS };
 enum { SLIDE_FROM_RIGHT = 2, SLIDE_FROM_LEFT = 3 };
 enum { ICON_X = 2, ICON_NONE = 13 };
-enum { KIND_LAST = 11, KIND_NONE = 12 };  // the game's own kinds: 0 to 11
+enum { KIND_CAMERA_SPEED = 3, KIND_MOTION_SPEED = 4, KIND_LAST = 11, KIND_NONE = 12 };  // the game's own kinds: 0 to 11
 #define PRESS_X 0x4ull
 #define PRESS_ZL 0x100ull
 #define PRESS_ZR 0x200ull
@@ -641,11 +642,22 @@ static void sync(Cpu *c, uint64_t view) {
 }
 
 // ------------------------------------------------------------------ one row on its widget
+// A widget has three animations that place its slider's handle: for 11, 5 and 4 positions. One that was started goes on
+// writing the handle, also after the widget got another row, so the others must be stopped.
+static void slider_stop(Cpu *c, uint64_t view, uint64_t slot, const char *steps) {
+    char s[96];
+    snprintf(s, sizeof s, "anime_L_settings_list_%02d_L_option_slider_00_control_slider%s", (int)slot, steps);
+    uint64_t sp = c->sp;
+    CALL(c, FN_STOP_ANIMATION, view + VIEW_CONTROLS, name_put(scratch(c, 32 + sizeof s), s));
+    c->sp = sp;
+}
+
 static void row_draw(Cpu *c, uint64_t view, uint32_t kind, uint64_t slot, bool focused, bool texts) {
     const Row *r = row_of(kind);
     uint64_t col = 0, cols = 2;
     switch (r->form) {
     case FORM_SLIDER:
+        slider_stop(c, view, slot, "_step5"), slider_stop(c, view, slot, "_step4");
         snprintf(S.number, sizeof S.number, "%s", r->value[0] ? r->value : " ");
         CALL(c, FN_DRAW_SLIDER, view, (uint64_t)r->step, 0, 10, slot, focused);
         S.number[0] = 0;
@@ -730,6 +742,10 @@ GAME_HOOK(options_bind_row, MAIN_BASE + FN_BIND_ROW) {
         uint32_t kind = model_get(view, &m) && row < m.count ? LD32(m.data + 8 * (uint64_t)row) : 0;
         if (row_of(kind) && slot < 100) row_bind(c, view, kind, slot, kind == LD32(view + VIEW_KIND));
         return;
+    }
+    if (mine(view) && slot < 100 && model_get(view, &m) && row < m.count) {  // back on the game's page: our slider's
+        uint32_t kind = LD32(m.data + 8 * (uint64_t)row);
+        if (kind == KIND_CAMERA_SPEED || kind == KIND_MOTION_SPEED) slider_stop(c, view, slot, "");
     }
     __attribute__((musttail)) return options_bind_row_original(c);
 }
