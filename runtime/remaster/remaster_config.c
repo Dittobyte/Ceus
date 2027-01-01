@@ -128,6 +128,10 @@ static void parse(char *text, bool dev) {
     if (s && *s) bad |= !read_debug(s, &mode, 6);
     s = getenv("CEUS_REMASTER_LAYERS");
     if (s && *s) bad |= !read_debug(s, &layers, 255);
+    s = getenv("CEUS_WATER_PEBBLES");
+    if (s && (!strcmp(s, "0") || !strcmp(s, "false") || !strcmp(s, "FALSE") ||
+              !strcmp(s, "off") || !strcmp(s, "OFF")))
+        layers |= 1;
     if (bad) LOG("[remaster] areas.ini: invalid or missing values, using defaults\n");
 }
 

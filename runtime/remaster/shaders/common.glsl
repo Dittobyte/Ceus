@@ -216,6 +216,230 @@ float bedLight(vec2 p, float t, float size){
     return smoothstep(.24,.70,patchLight)*((.58+.65*knot)*beam+.49*knot);
 }
 
+#if !defined(WATER_FAST) && !defined(WATER_NO_PEBBLES)
+// 8. Riverbed pebbles & sharpened refracted caustics (0 VRAM, 100% procedural).
+// Gated at runtime by LAYER(1) && LAYER(7) && !LAYER(0) (bit 0 = kill switch).
+struct PebbleCell {
+    float height;
+    float ao;
+    float edge;
+    vec2  slope;
+    vec4  id;
+};
+
+struct PebbleBed {
+    vec3  albedo;
+    vec3  normal;
+    float ao;
+    float height;
+    float coverage;
+};
+
+// Single 3x3 integer-hash Voronoi layer shaped into smooth oval river stones.
+PebbleCell pebbleCell(vec2 u, float coverage) {
+    vec2 base = floor(u), f = fract(u);
+    uvec2 seed = uvec2(ivec2(base));
+    float d1 = 10., d2nd = 10.;
+    vec2 bestDiff = vec2(0.);
+    uint bestKey = 0u;
+    for (int ry = -1; ry <= 1; ++ry) {
+        for (int rx = -1; rx <= 1; ++rx) {
+            uvec2 cell = seed + uvec2(ivec2(rx, ry));
+            uint key = cell.x * 0x9e3779b9u + cell.y * 0x85ebca6bu;
+            uint h1 = (key ^ (key >> 16u)) * 0x7feb352du;
+            h1 ^= h1 >> 15u;
+            vec2 jitter = vec2(float(h1 >> 16u), float(h1 & 65535u)) * (.72 / 65536.);
+            vec2 center = vec2(float(rx), float(ry)) + .14 + jitter;
+            vec2 diff = f - center;
+            float d2 = dot(diff, diff);
+            if (d2 < d1) {
+                d2nd = d1;
+                d1 = d2;
+                bestDiff = diff;
+                bestKey = h1;
+            } else if (d2 < d2nd) {
+                d2nd = d2;
+            }
+        }
+    }
+    uint h2 = bestKey * 0x846ca68bu;
+    h2 ^= h2 >> 16u;
+    float r = sqrt(max(d1, 0.));
+    float edge = sqrt(max(d2nd, d1)) - r;
+    vec4 id = vec4(float(bestKey >> 16u), float(bestKey & 65535u),
+                   float(h2 >> 16u), float(h2 & 65535u)) * (1. / 65536.);
+    // Organic elongation so cobbles read as water-worn oval stones, not polygons.
+    float ang = id.x * 6.2831853;
+    float ca = cos(ang), sa = sin(ang);
+    vec2 local = vec2(ca * bestDiff.x - sa * bestDiff.y,
+                      sa * bestDiff.x + ca * bestDiff.y);
+    float aspect = mix(.78, 1., id.y);
+    vec2 oval = vec2(local.x * aspect, local.y / aspect);
+    float rad = length(oval);
+    float cov = clamp(coverage, .05, 1.);
+    float lo = 1. - cov;
+    float present = smoothstep(lo, lo + .16, id.w);
+    float radius = mix(.42, .56, id.z) * mix(.52, 1., present);
+    float radial = clamp(1. - (rad * rad) / max(radius * radius, .01), 0., 1.);
+    float bevel = smoothstep(.014, mix(.062, .120, 1. - id.z), edge);
+    float raw = radial * bevel * present;
+    float h = sqrt(max(raw, 0.));
+    float shoulder = (1. - h) * smoothstep(.02, .26, h);
+    vec2 dir = bestDiff / max(r, .015);
+    PebbleCell outCell;
+    outCell.height = h;
+    outCell.edge = edge;
+    outCell.slope = dir * (.92 * shoulder);
+    outCell.ao = mix(.26, 1., smoothstep(0., .14, edge) * (.22 + .78 * smoothstep(0., .42, h)));
+    outCell.id = id;
+    return outCell;
+}
+
+vec3 pebbleStoneTone(vec4 id, vec3 stoneA, vec3 stoneB, vec3 stoneC) {
+    vec3 c = mix(stoneA, stoneB, smoothstep(.14, .84, id.z));
+    c = mix(c, stoneC, smoothstep(.62, .94, id.x) * .85);
+    return c * mix(.74, 1.24, id.y);
+}
+
+// Area-matched mineral palettes (linear RGB):
+// 0/1/6 Fieldlands & Village (river slate & warm river stone),
+// 2 Mirelands (mossy warm cobbles), 3 Coastlands (bright sand & coastal pebbles),
+// 4 Highlands (canyon ochre & mountain slate), 5 Icelands (cold alpine stones).
+void pebblePalette(int area, out vec3 stoneA, out vec3 stoneB, out vec3 stoneC,
+                   out vec3 sandCol, out vec3 mossCol, out float mossAmt, out float cobbleCov) {
+    if (area == 2) {
+        stoneA = vec3(.17, .15, .10);
+        stoneB = vec3(.31, .27, .14);
+        stoneC = vec3(.38, .34, .23);
+        sandCol = vec3(.07, .075, .048);
+        mossCol = vec3(.14, .27, .065);
+        mossAmt = .48;
+        cobbleCov = .86;
+    } else if (area == 3) {
+        stoneA = vec3(.22, .27, .30);
+        stoneB = vec3(.44, .38, .26);
+        stoneC = vec3(.54, .51, .43);
+        sandCol = vec3(.30, .26, .18);
+        mossCol = vec3(.13, .23, .12);
+        mossAmt = .10;
+        cobbleCov = .66;
+    } else if (area == 4) {
+        stoneA = vec3(.15, .17, .21);
+        stoneB = vec3(.39, .24, .13);
+        stoneC = vec3(.46, .39, .29);
+        sandCol = vec3(.14, .105, .070);
+        mossCol = vec3(.12, .20, .08);
+        mossAmt = .12;
+        cobbleCov = .93;
+    } else if (area == 5) {
+        stoneA = vec3(.16, .21, .27);
+        stoneB = vec3(.31, .35, .40);
+        stoneC = vec3(.48, .52, .56);
+        sandCol = vec3(.085, .105, .135);
+        mossCol = vec3(.14, .19, .18);
+        mossAmt = .04;
+        cobbleCov = .90;
+    } else {
+        stoneA = vec3(.15, .20, .24);
+        stoneB = vec3(.35, .29, .19);
+        stoneC = vec3(.46, .44, .37);
+        sandCol = vec3(.10, .092, .068);
+        mossCol = vec3(.12, .26, .075);
+        mossAmt = .28;
+        cobbleCov = .92;
+    }
+}
+
+// Strict depth, footprint, steep-wall, structure and wading-body guards.
+// Guarantees 0 on steep underwater walls, piers/boats, wading characters,
+// dry/deep water (<= 0.02 m or >= 2.2 m), and distant water (px >= 0.14 m).
+float pebbleWeight(float depth, float pigment, float steep, float gap, float signedBody,
+                   float px, float eyeY, float fog, float waterAlpha) {
+    if (depth <= .02 || depth >= 2.2 || px >= .14 || gap >= 1e5 || eyeY <= .04 || waterAlpha >= .995)
+        return 0.;
+    float depthFade  = smoothstep(.02, .18, depth) * (1. - smoothstep(1.15, 2.2, depth));
+    float pxFade     = 1. - smoothstep(.035, .14, px);
+    float steepGuard = 1. - smoothstep(.18, .62, steep);
+    float objGuard   = (1. - smoothstep(.10, .34, pigment - depth))
+                     * (1. - smoothstep(.28, .65, depth - pigment));
+    float bodyGuard  = smoothstep(.05, .32, signedBody);
+    float angleGuard = smoothstep(.04, .18, eyeY);
+    return depthFade * pxFade * steepGuard * objGuard * bodyGuard * angleGuard * (1. - fog);
+}
+
+// 2-layer procedural rounded cobble + fine gravel riverbed with mossy stones & crevice AO.
+PebbleBed riverbedPebbles(vec2 bedXZ, int area, float px, float oceanSand) {
+    vec3 stoneA, stoneB, stoneC, sandCol, mossCol;
+    float mossAmt, baseCov;
+    pebblePalette(area, stoneA, stoneB, stoneC, sandCol, mossCol, mossAmt, baseCov);
+    // Keep sandy ocean beaches brighter and more open than cobble rivers.
+    sandCol = mix(sandCol, vec3(.28, .25, .18), oceanSand * .65);
+    float bar = wash(bedXZ * .38);
+    float cobbleCov = clamp(baseCov * mix(.62, 1.12, bar) * mix(1., .48, oceanSand), .12, .98);
+    float gravelCov = clamp(mix(.78, .95, bar) * mix(1., .55, oceanSand), .20, .96);
+    vec2 warp = vec2(wash(bedXZ * .55), wash(bedXZ * .55 + vec2(17.3, 9.1))) - .5;
+    PebbleCell cobble = pebbleCell((bedXZ + warp * .18) * 2.55, cobbleCov);
+    vec3 cobbleRgb = pebbleStoneTone(cobble.id, stoneA, stoneB, stoneC);
+    float mossPatch = wash(bedXZ * .45 + vec2(5.7, 13.2));
+    float mossCell = smoothstep(1. - mossAmt, 1. - mossAmt * .25 + .08,
+                                cobble.id.w * .65 + mossPatch * .55);
+    float mossCover = mossCell * smoothstep(.22, .75, cobble.height) * .72 * (1. - oceanSand * .75);
+    cobbleRgb = mix(cobbleRgb, mossCol * mix(.85, 1.20, cobble.id.y), mossCover);
+
+    float fineFade = 1. - smoothstep(.018, .085, px);
+    float gravelH = 0.;
+    vec3 gravelRgb = sandCol;
+    vec2 gravelSlope = vec2(0.);
+    float gravelAO = .58;
+    // Skip Layer 2 cleanly wherever a cobble crown already dominates (cobble.height >= 0.70).
+    if (fineFade > .01 && cobble.height < .70) {
+        vec2 rotXZ = vec2(.8 * bedXZ.x - .6 * bedXZ.y, .6 * bedXZ.x + .8 * bedXZ.y);
+        PebbleCell gravel = pebbleCell(rotXZ * 6.8 + vec2(4.2, -7.9), gravelCov);
+        gravelH = gravel.height * .55 * fineFade;
+        gravelRgb = pebbleStoneTone(gravel.id, stoneA, stoneB, stoneC) * .92;
+        gravelSlope = vec2(.8 * gravel.slope.x + .6 * gravel.slope.y,
+                          -.6 * gravel.slope.x + .8 * gravel.slope.y) * (.65 * fineFade);
+        gravelAO = mix(.62, gravel.ao, fineFade);
+    }
+
+    float cobbleMask = smoothstep(gravelH - .10, gravelH + .14, cobble.height);
+    float stoneH = max(cobble.height, gravelH);
+    float stoneCover = smoothstep(.04, .26, stoneH);
+    vec3 activeStone = mix(gravelRgb, cobbleRgb, cobbleMask);
+    vec2 activeSlope = mix(gravelSlope, cobble.slope, cobbleMask);
+    float cobbleFootAO = mix(.54, 1., clamp(smoothstep(.02, .30, cobble.height)
+                                          + (1. - smoothstep(0., .16, cobble.edge)) * .14, 0., 1.));
+    float activeAO = mix(gravelAO * cobbleFootAO, cobble.ao, cobbleMask);
+    activeAO = mix(.48, activeAO, stoneCover);
+
+    float grain = mix(.5, wash(bedXZ * 14.), 1. - smoothstep(.012, .055, px));
+    vec3 sandRgb = sandCol * mix(.84, 1.16, grain);
+    float normalFade = 1. - smoothstep(.025, .11, px);
+
+    PebbleBed outBed;
+    outBed.albedo = mix(sandRgb, activeStone, stoneCover);
+    outBed.normal = normalize(vec3(activeSlope.x * normalFade, 1., activeSlope.y * normalFade));
+    outBed.ao = clamp(activeAO, .25, 1.);
+    outBed.height = stoneH;
+    outBed.coverage = stoneCover;
+    return outBed;
+}
+
+// Sharpened dancing underwater caustic filaments (frozen cleanly at t = 0 under CEUS_REMASTER_STILL=1).
+float riverCaustics(vec2 p, float t, float size) {
+    vec2 u = vec2(p.x - .34 * p.y, p.y + .29 * p.x) * (19.5 / size) + vec2(.055, -.062) * t;
+    float patchLight = wash(p * .79 + vec2(.063, .049) * t);
+    u += .24 * sin(1.92 * u.yx + vec2(.31, -.26) * t) + .70 * patchLight;
+    u += .10 * sin(u * 1.58 + u.yx * 2.12 - .19 * t);
+    vec2 d = cells(u);
+    float edge = d.y - d.x;
+    float knot = smoothstep(.42, .72, d.x);
+    float filament = exp2(-150. * edge * edge);
+    float halo = exp2(-42. * edge * edge);
+    return smoothstep(.18, .68, patchLight) * ((.88 + .72 * knot) * filament + .20 * halo + .28 * knot * halo);
+}
+#endif
+
 // ---------- ALL LAYERS TOGETHER. Returns colour and opacity. ----------
 struct Water {
     vec3  shallow, deep, foam;      // colours of the area (linear light)
@@ -239,7 +463,19 @@ vec4 paintWater(Water w, vec2 p, vec3 eye, float depth, float gapBank, float gap
     float alpha   = 1.;
     if (LAYER(1)) {
         float low = 1.-smoothstep(.06,.86,eye.y);    // more solid at a low angle
-        alpha = mix(mix(w.shoreAlpha,w.deepAlpha,density), 1., .82*low*low);
+        float baseAlpha = mix(w.shoreAlpha,w.deepAlpha,density);
+        float angleLift = .82*low*low;
+#if !defined(WATER_FAST) && !defined(WATER_NO_PEBBLES)
+        if (LAYER(7) && !LAYER(0)) {
+            // Crystal-clear shallow rivers: lower mid-angle turbidity while
+            // preserving grazing reflections, shoreline foam and deep richness.
+            float shallowClarity = (1.-smoothstep(.18,1.45,depth))
+                                 * smoothstep(.08,.38,eye.y);
+            baseAlpha *= mix(1., .52, shallowClarity);
+            angleLift *= mix(1., .46, shallowClarity);
+        }
+#endif
+        alpha = mix(baseAlpha, 1., angleLift);
         alpha *= smoothstep(0., .038, depth);
     }
     float b = .5;

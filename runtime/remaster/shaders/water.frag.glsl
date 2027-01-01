@@ -478,10 +478,11 @@ vec3 bedGlow(Water w, vec3 toEye, float depth, float t, float px) {
     return w.sun * (frame.look.w * pattern * fade * sunAtBed(bed, w.sunDir));
 }
 
-float bodyGap(vec2 p, vec2 drift, out float wake, out float arc) {
+float bodyGap(vec2 p, vec2 drift, out float wake, out float arc, out float signedGap) {
     float gap = 1e6;
     wake = 1e6;
     arc = 0.;
+    signedGap = 1e6;
     if (frame.time.w > 0.) {
         for (int i = 0; i < frame.body.length(); ++i) {
             vec4 b = frame.body[i];
@@ -489,6 +490,7 @@ float bodyGap(vec2 p, vec2 drift, out float wake, out float arc) {
             if (abs(world.y - b.w) < .5) {
                 vec2 r = p-b.xy;
                 float radius = length(r);
+                signedGap = min(signedGap, radius - b.z);
                 if (abs(radius-b.z) < gap) {
                     gap = abs(radius-b.z);
                     arc = smoothstep(-.1,.55,dot(r,drift)/max(radius,.001)) * step(b.z,radius);
@@ -515,10 +517,14 @@ void main() {
     float depth = bedDepth(v, px, gap, steep, wave);
     Water w = waterLight();
     w.flow = current();
-    float contact = 1e6, wake = 1e6, body = 1e6, arc = 0.;
-    if (LAYER(2) || debug == 4) {
+    bool pebblesOn = false;
+#if !defined(WATER_FAST) && !defined(WATER_NO_PEBBLES)
+    pebblesOn = LAYER(1) && LAYER(7) && !LAYER(0);
+#endif
+    float contact = 1e6, wake = 1e6, body = 1e6, signedBody = 1e6, arc = 0.;
+    if (LAYER(2) || debug == 4 || pebblesOn) {
         vec2 drift = dot(w.flow,w.flow) > .0001 ? normalize(w.flow) : vec2(.8,-.6);
-        body = bodyGap(p, drift, wake, arc);
+        body = bodyGap(p, drift, wake, arc, signedBody);
         // A visible steep contact can still be a rock or an untracked leg.
         contact = min(body, gap + (1.-steep) * 2. * frame.foam.w);
     }
@@ -533,7 +539,8 @@ void main() {
     }
     vec3 mirrored = vec3(0.);
     vec3 n = vec3(0., 1., 0.);
-    if ((LAYER(5) && eye.y < .62) || debug == 5 || debug == 6) {
+    bool hasNormal = (LAYER(5) && eye.y < .62) || debug == 5 || debug == 6;
+    if (hasNormal) {
         n = waterNormal(p, t, ring);
         n = normalize(mix(n, vec3(0., 1., 0.), smoothstep(.12, .5, px)));
         mirrored = reflectionColor(eye, n, screen, px);
@@ -586,9 +593,63 @@ void main() {
     painted.rgb = mix(painted.rgb, light[63].rgb, fog);
     vec3 glow = vec3(0.);
     float glowMask = (1.-fog)*bedVisible*(1. - smoothstep(.25, .75, pigment-depth));
-    if (glowMask > 0.) glow = bedGlow(w, toEye, depth, t, px) * glowMask;
 #ifdef SCENE
     vec3 scene = textureLod(sceneColor, sampleUV(screen, SCENE), 0.).rgb;
+    bool handledCaustic = false;
+#if !defined(WATER_FAST) && !defined(WATER_NO_PEBBLES)
+    float pWeight = pebblesOn ? pebbleWeight(depth, pigment, steep, gap, signedBody, px, eye.y, fog, painted.a) : 0.;
+    if (pWeight > 0. && toEye.y > .001) {
+        if (!hasNormal) {
+            n = waterNormal(p, t, ring);
+            n = normalize(mix(n, vec3(0., 1., 0.), smoothstep(.12, .5, px)));
+        }
+        vec3 bed = camera[19].xyz - toEye * (1. + depth / toEye.y);
+        vec2 bedXZ = bed.xz + n.xz * (min(depth, .6) * .14);
+        float oceanSand = 0.;
+#ifdef HAS_OCEAN
+        vec2 windDir;
+        oceanSand = seaWeight(windDir);
+#endif
+        PebbleBed pb = riverbedPebbles(bedXZ, int(frame.time.z + .5), px, oceanSand);
+        float sunVis = sunAtBed(bed, w.sunDir);
+        float ndl = max(dot(pb.normal, w.sunDir), 0.);
+        float skyTerm = .72 + .28 * pb.normal.y;
+        vec3 stoneLight = (w.sun * (ndl * sunVis * .78) + w.ambient * (skyTerm * .85)) * pb.ao;
+        vec3 halfV = normalize(w.sunDir + eye);
+        float spec = pow(max(dot(pb.normal, halfV), 0.), 20.) * sunVis * smoothstep(.08, .40, w.sunDir.y);
+        vec3 wetSheen = w.sun * (spec * .12 * pb.coverage * pb.ao);
+        float sceneLuma = dot(scene, vec3(.299, .587, .114));
+        vec3 flatLight = w.sun * (max(w.sunDir.y, 0.) * sunVis * .78) + w.ambient * .85;
+        float refLuma = max(dot(flatLight, vec3(.299, .587, .114)) * .22, .015);
+        float shadowSync = clamp(sceneLuma / refLuma, .25, 1.35);
+        vec3 pebbleRgb = (pb.albedo * stoneLight + wetSheen) * mix(1., shadowSync, .45);
+        float bedMix = pWeight * mix(.64, .88, pb.coverage) * mix(1., .55, oceanSand);
+        scene = mix(scene, pebbleRgb, bedMix);
+        // Sharpened dancing caustics projected across the curved pebble domes (suppressed in shade/night).
+        if (frame.look.w > 0.) {
+            float sunHeight = smoothstep(.06, .42, w.sunDir.y);
+            float sunBright = smoothstep(.04, .22, dot(w.sun, vec3(.33)));
+            float foamClear = (1. - .85 * outer);
+            if (LAYER(2)) foamClear *= smoothstep(.8, 1.8, min(gap, contact) / w.foamWidth);
+            float cDepth = smoothstep(.04, .18, depth) * (1. - smoothstep(.55, 2.15, depth));
+            float cPx = 1. - smoothstep(.035, .14, px);
+            float cShade = sunVis * sunHeight * sunBright * mix(.35, 1., smoothstep(.02, .10, sceneLuma));
+            float cMask = (1. - fog) * cDepth * cPx * cShade * foamClear;
+            vec3 pebbleGlow = vec3(0.);
+            if (cMask > 0.) {
+                vec2 cPos = bed.xz + depth * w.sunDir.xz * .65
+                          + pb.normal.xz * .11 + n.xz * (min(depth, .6) * .08);
+                float crisp = riverCaustics(cPos, t, frame.look2.y);
+                float domeMod = (.45 + .70 * ndl) * (.40 + .60 * pb.ao);
+                pebbleGlow = w.sun * (frame.look.w * crisp * domeMod * cMask);
+            }
+            vec3 baseGlow = (pWeight < .999 && glowMask > 0.) ? bedGlow(w, toEye, depth, t, px) * glowMask : vec3(0.);
+            glow = mix(baseGlow, pebbleGlow, pWeight);
+            handledCaustic = true;
+        }
+    }
+#endif
+    if (!handledCaustic && glowMask > 0.) glow = bedGlow(w, toEye, depth, t, px) * glowMask;
     vec3 caustic = glow * (scene*.7 + vec3(.10, .22, .24));
     if (LAYER(1)) {
         vec3 tint = w.shallow*1.5 + .12;
@@ -601,6 +662,7 @@ void main() {
     scene += .42*vec3(1.12,1.02,.81)*mix(caustic, vec3(dot(caustic, vec3(.299,.587,.114))), .85);
     painted = vec4(mix(scene, painted.rgb, painted.a), 1.);
 #else
+    if (glowMask > 0.) glow = bedGlow(w, toEye, depth, t, px) * glowMask;
     // Without a scene copy hardware blends the bed later. Compensate for
     // source alpha to add only the transmitted part of the light.
     painted.rgb += glow * (.25 * (1.-painted.a) / max(painted.a, .05));
