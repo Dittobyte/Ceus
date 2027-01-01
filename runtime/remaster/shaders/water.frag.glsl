@@ -623,7 +623,7 @@ void main() {
         float refLuma = max(dot(flatLight, vec3(.299, .587, .114)) * .22, .015);
         float shadowSync = clamp(sceneLuma / refLuma, .25, 1.35);
         vec3 pebbleRgb = (pb.albedo * stoneLight + wetSheen) * mix(1., shadowSync, .45);
-        float bedMix = pWeight * mix(.64, .88, pb.coverage) * mix(1., .55, oceanSand);
+        float bedMix = pWeight * mix(.72, .94, pb.coverage) * mix(1., .55, oceanSand);
         scene = mix(scene, pebbleRgb, bedMix);
         // Sharpened dancing caustics projected across the curved pebble domes (suppressed in shade/night).
         if (frame.look.w > 0.) {

@@ -469,10 +469,10 @@ vec4 paintWater(Water w, vec2 p, vec3 eye, float depth, float gapBank, float gap
         if (LAYER(7) && !LAYER(0)) {
             // Crystal-clear shallow rivers: lower mid-angle turbidity while
             // preserving grazing reflections, shoreline foam and deep richness.
-            float shallowClarity = (1.-smoothstep(.18,1.45,depth))
-                                 * smoothstep(.08,.38,eye.y);
-            baseAlpha *= mix(1., .52, shallowClarity);
-            angleLift *= mix(1., .46, shallowClarity);
+            float shallowClarity = (1.-smoothstep(.18,1.55,depth))
+                                 * smoothstep(.08,.34,eye.y);
+            baseAlpha *= mix(1., .42, shallowClarity);
+            angleLift *= mix(1., .40, shallowClarity);
         }
 #endif
         alpha = mix(baseAlpha, 1., angleLift);
