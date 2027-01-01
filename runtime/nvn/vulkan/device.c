@@ -805,6 +805,7 @@ static void create_device(void) {
     if (!have12.shaderOutputLayer) LOG("[vk] warning: no shaderOutputLayer (vertex shaders choosing the render target layer)\n");
 #ifdef VK_EXT_graphics_pipeline_library
     bool gpl_fast_linking = false;
+    bool gpl_amd_proprietary = false;
 #endif
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -822,6 +823,7 @@ static void create_device(void) {
 #endif
         vkGetPhysicalDeviceProperties2(g_vk.phys, &pr);
 #ifdef VK_EXT_graphics_pipeline_library
+        gpl_amd_proprietary = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
         if (gpl_ext) {
             gpl_fast_linking = gplp.graphicsPipelineLibraryFastLinking != VK_FALSE;
             snprintf(gpl, sizeof gpl, "%s (fast linking %s, independent interpolation decoration %s)",
@@ -872,7 +874,10 @@ static void create_device(void) {
         VkGplEnv ge = vk_gpl_parse_env(getenv("CEUS_VK_GPL"), getenv("CEUS_VK_GPL_LTO"));
         bool gpl_avail = gpl_ext && have_gpl.graphicsPipelineLibrary != VK_FALSE;
         g_vk.gpl_fast_link = gpl_avail && gpl_fast_linking;
-        g_vk.gpl = vk_gpl_should_enable(&ge, gpl_ext, have_gpl.graphicsPipelineLibrary != VK_FALSE, gpl_fast_linking);
+        // AMD proprietary driver (LLPC, e.g. 26.10.44 on RDNA 4) hits __fastfail (0xc0000409) inside
+        // vkCreateGraphicsPipelines when fast-linking GPL libraries; default off there (CEUS_VK_GPL=1 to force).
+        g_vk.gpl = vk_gpl_should_enable(&ge, gpl_ext, have_gpl.graphicsPipelineLibrary != VK_FALSE,
+                                        gpl_fast_linking && !gpl_amd_proprietary);
         const char *e = getenv("CEUS_VK_GPL_PROBE");
         if (e && atoi(e)) {
             g_vk.gpl_probe = gpl_avail;
@@ -890,6 +895,7 @@ static void create_device(void) {
                 ge.gpl_mode == VK_GPL_ENV_OFF ? "CEUS_VK_GPL=0" :
                 !gpl_ext ? "no VK_EXT_graphics_pipeline_library" :
                 !have_gpl.graphicsPipelineLibrary ? "graphicsPipelineLibrary feature not supported" :
+                gpl_amd_proprietary ? "off on AMD proprietary driver (CEUS_VK_GPL=1 to force)" :
                 "driver lacks graphicsPipelineLibraryFastLinking (CEUS_VK_GPL=1 to force)");
     }
 #else
