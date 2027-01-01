@@ -98,3 +98,44 @@ bool remaster_rock_texture(uint64_t hash) {
         return false;
     }
 }
+
+// Runtime toggle for sculpted cliffs, faceted boulder planes, and mossy boulder
+// accents. Enabled by default when remaster_ground is on; set CEUS_CLIFF_SCULPT=0
+// to disable without changing the RemasterGrass std140 UBO layout.
+bool remaster_cliff_sculpt_enabled(void) {
+    const char *s = getenv("CEUS_CLIFF_SCULPT");
+    if (!s || !*s) return true;
+    if (!strcmp(s, "0") || !strcmp(s, "false") || !strcmp(s, "FALSE") ||
+        !strcmp(s, "off") || !strcmp(s, "OFF")) return false;
+    return true;
+}
+
+// Encodes both remaster_ground and CEUS_CLIFF_SCULPT into grass.variation.w:
+//   0.00f -> ground textures off
+//   0.75f -> ground textures on, cliff sculpting off (CEUS_CLIFF_SCULPT=0)
+//   1.00f -> ground textures on, cliff sculpting on  (default)
+float remaster_ground_shader_flag(bool ground_enabled) {
+    if (!ground_enabled) return 0.0f;
+    return remaster_cliff_sculpt_enabled() ? 1.0f : 0.75f;
+}
+
+// Verified ecological mossy boulder accent models (walk-through low CVM1 clusters).
+static const char *const boulder_moss_models[3] = {
+    "boulder_moss_0",
+    "boulder_moss_1",
+    "boulder_moss_2",
+};
+
+const char *remaster_boulder_moss_model(int variant) {
+    if (variant < 0 || variant >= 3) return NULL;
+    return boulder_moss_models[variant];
+}
+
+bool remaster_boulder_moss_name(const char *name) {
+    if (!name) return false;
+    for (int i = 0; i < 3; i++) {
+        if (!strcmp(name, boulder_moss_models[i])) return true;
+    }
+    return false;
+}
+

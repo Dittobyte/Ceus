@@ -1,0 +1,183 @@
+---
+title: Sculpted cliffs, faceted stone and mossy boulders
+---
+
+# Sculpted cliffs, faceted stone and mossy boulders
+
+Ceus enhances stylized cliffs, distant mountain faces, loose boulders, and low
+walk-through stone accents with 100% procedural world-space stone sculpting,
+faceted painterly shading, and original CVM1 mossy boulder clusters. The feature
+uses **0 extra texture VRAM**, adds no new shader bindings, and requires no game
+or Nintendo assets.
+
+## Runtime toggle
+
+Cliff sculpting and faceted stone relief are enabled by default whenever
+`remaster = 1` and `remaster_ground = 1` are active. Set `CEUS_CLIFF_SCULPT=0`
+in the environment to disable sculpted cliff relief, faceted boulder plane
+shading, and automatic mossy boulder accent substitution while keeping the base
+triplanar ground textures active:
+
+```sh
+CEUS_CLIFF_SCULPT=0   # disable sculpted cliffs & faceted rock planes
+CEUS_CLIFF_SCULPT=1   # enable (default when remaster_ground = 1)
+```
+
+To avoid changing the std140 `RemasterGrass` uniform layout (77 `vec4`s),
+`remaster_ground_shader_flag(bool ground_enabled)` in
+`runtime/remaster/remaster_ground.c` encodes both switches on
+`grass.variation.w`:
+
+| `grass.variation.w` | Ground textures (`> 0.5`) | Cliff & boulder sculpt (`> 0.9`) |
+| --- | --- | --- |
+| `0.00` | Off | Off |
+| `0.75` | On | Off (`CEUS_CLIFF_SCULPT=0`) |
+| `1.00` | On | On (default / `CEUS_CLIFF_SCULPT=1`) |
+
+## Sculpted cliff & mountain face relief (`ground_common.glsl`)
+
+All cliff sculpting helpers live inside `#if REMASTER_GROUND` in
+`runtime/remaster/shaders/ground_common.glsl`, preserving all existing helper
+signatures for `ground.frag.glsl` and `rock.frag.glsl`.
+
+### 1. Seamless 3D Worley stone blocks (`cliffWorleyFacets`)
+
+A 3x3x3 world-space Voronoi decomposition partitions rock walls into horizontally
+elongated stone blocks (~3.6 m wide x 2.2 m tall on cliffs, ~1.15 m on loose
+boulders):
+
+- Every pixel inside a Voronoi block shares a single chiseled plane normal
+  (`planeN`) and painterly value step (`cellTone`), turning smooth elevation
+  ramps into bold planar stone faces.
+- The exact perpendicular Euclidean distance to the nearest Voronoi bisector
+  (`edgeDist = dot(0.5 * (bestDiff + secondDiff), bevelN)`) drives deep fissure
+  crevice ambient occlusion (`0.48–1.04`) inside rock joints and a subtle
+  chalky mineral highlight along chiseled block corners (`ridgeMask`).
+
+### 2. Geological stepped strata & analytical distance attenuation (`sculptCliffFace`)
+
+`sculptCliffFace(worldPos, baseN, dist, area, grassEdge, s)` activates on steep
+cliff walls (`baseN.y < 0.76`, full strength `< 0.36`) and distant alpine
+mountain flanks (`40–250 m`, `baseN.y < 0.84`), leaving flat ground untouched:
+
+- **Near detail (`0–68 m`)**: Full 3D Worley chiseled facets, bevel highlights,
+  and fissure AO, distance-culled completely past `68 m` so distant pixels pay
+  zero 3x3x3 loop cost and never shimmer.
+- **Medium stepped strata (`0–245 m`)**: Gently dipping, domain-warped bedding
+  shelves (~2.4 m vertical rhythm) that tilt normals upward on horizontal ledges
+  and darken undercut overhangs beneath each lip.
+- **Distant macro mountain strata (`40–250 m`)**: Purely smooth 11 m / 23 m
+  geological bands plus diagonal alpine rock ribs/gullies so distant peaks read
+  as monumental sculpted ridges with zero aliasing or temporal shimmer.
+- **Ecological upward-ledge coatings** (driven by the *sculpted* `s.normal.y`):
+  - **Fieldlands (`1`), Mirelands (`2`), Jubilife Village (`6`)**: Warm olive
+    and yellow-green moss cushions perched on horizontal cliff shelves and
+    sheltered upper crevices, fading smoothly at `grassEdge` near cliff feet.
+  - **Coronet Highlands (`4`), Alabaster Icelands (`5`)**: Crisp alpine snow
+    ledges and distant mountain snow chutes.
+  - **Cobalt Coastlands (`3`)**: Clean chiseled coastal stone with mineral edge
+    highlights and no moss or snow intrusion.
+
+## Faceted painterly boulder shading (`rock.frag.glsl`)
+
+`rock.frag.glsl` invokes `sculptFacetedRock(worldPos, baseN, dist, area, origAlb, v1.w, s)`
+right after area rock tinting when `groundCliffSculptEnabled(grass.variation.w)`
+is true:
+
+- Breaks loose boulder meshes into crisp chiseled stone planes (~1.15 m cell
+  scale, offset deterministically per boulder origin via `v1.w`) with subtle
+  warm sunlit / cool shadow temperature contrast and corner bevel catches.
+- Adds tasteful scattered sage/olive lichen dapples on boulders in Fieldlands,
+  Mirelands, and Village while preserving neutral Fieldlands stone brightness
+  and Coastlands coastal stone harmony.
+- Adds light snow dusting on upward-facing boulder planes in Icelands and
+  Highlands (suppressed on glossy glacial ice outcrops) while preserving
+  existing two-layer mossy mounds, snow caps, and glacial ice overlays.
+
+## Original sculpted mossy boulder accents (`boulder_moss_{0,1,2}.cvm`)
+
+Three original low-poly faceted mossy boulder clusters are generated by
+`facetedStone()` / `boulderMoss()` in `tools/remaster/trees/props.mjs` using
+deterministic half-space cleavage planes and 86% flat face / 14% radial bevel
+normals (`kind = 7` rock material in `prop_common.glsl`, `uv.x > 25` to enable
+crisp snow-lip pickup in Alabaster Icelands alongside moss cushions in
+Fieldlands and Mirelands).
+
+| Model | LOD 0 tris | LOD 1 tris | LOD 2 tris | LOD 3 tris | Y bounds (m) | File size |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `boulder_moss_0.cvm` | 112 | 82 | 44 | 20 | `[-0.207, 0.294]` | 51,164 B |
+| `boulder_moss_1.cvm` | 120 | 66 | 44 | 20 | `[-0.200, 0.274]` | 49,580 B |
+| `boulder_moss_2.cvm` | 124 | 72 | 44 | 20 | `[-0.203, 0.304]` | 51,560 B |
+
+All three clusters stay strictly within the 80–140 LOD 0 triangle budget, embed
+their base skirts below `y = 0` so they never float on slopes, and stay below
+`0.35 m` tall so they remain walk-through low accent stones that never block
+paths or gameplay.
+
+Regenerate only the mossy boulder meshes without touching other prop assets:
+
+```sh
+node tools/remaster/trees/props.mjs runtime/remaster/painted/trees boulder_moss
+```
+
+### Debris pass wiring (`runtime/nvn/vulkan/debris.inc`)
+
+`debris.inc` expands `DEBRIS_TYPES` from `12` to `15` to register
+`boulder_moss_0`, `boulder_moss_1`, and `boulder_moss_2`. In addition to
+accepting direct `"boulder_moss_*"` entries from `remaster_debris_nearby()`,
+`debris_instances()` upgrades a deterministic ~25% subset of already-vetted
+low `rock_flat_*` / `stones_*` placements into `boulder_moss_{0,1,2}` when
+`remaster_cliff_sculpt_enabled()` is true and the `.cvm` asset is present (with
+automatic fallback to the original stone mesh if missing).
+
+## Post-Wave-A integration hooks
+
+These small follow-up edits connect the helpers into shared files outside this
+PR's isolated scope:
+
+1. **`runtime/remaster/shaders/ground.frag.glsl`** (inside `if (wCliff > 0.004)` right after `sCliff.albedo *= cliffTint;`):
+
+```glsl
+        if (groundCliffSculptEnabled(grass.variation.w)) {
+            sculptCliffFace(worldPos, baseN, dist, area, wOrig, sCliff);
+        }
+```
+
+2. **`runtime/remaster/remaster_ground.h`** (public declarations) and **`runtime/remaster/remaster.c`** (line 41):
+
+```c
+// runtime/remaster/remaster_ground.h
+bool remaster_cliff_sculpt_enabled(void);
+float remaster_ground_shader_flag(bool ground_enabled);
+const char *remaster_boulder_moss_model(int variant);
+bool remaster_boulder_moss_name(const char *name);
+
+// runtime/remaster/remaster.c (replace g->variation[3] = ground ? 1.0f : 0.0f;)
+g->variation[3] = remaster_ground_shader_flag(ground);
+```
+
+3. **`runtime/remaster/remaster_tree_generate.c`** (optional dedicated placement entries in `remaster_tree_sites.inc` can directly name `"boulder_moss_0"`, `"boulder_moss_1"`, or `"boulder_moss_2"` inside `accents[]`; `low_piece()` already validates terrain rejection, hiding grass, protected ground, paths, and slope clearance for non-log footprints `rx = 0.5f, rz = 0.5f`).
+
+4. **`docs/README.md`** (add under the Remaster documentation index):
+
+```markdown
+- [Sculpted cliffs, faceted stone and mossy boulders](remaster/cliffs.md) — procedural cliff strata, Worley rock facets, and mossy boulder accent meshes.
+```
+
+5. **`tools/remaster/test_remaster_ground.py`** (update `RemasterGrass` UBO size from the legacy 44 `vec4`s to the current 77 `vec4`s so `grass.variation.w` lands at index `303` instead of `171`):
+
+```python
+ubo_vals = array("f", [0.0] * (77 * 4))
+ubo_vals[303] = 1.0   # variation.w = 1 -> enable applyGroundTextures
+```
+
+## Offline verification
+
+Run the dedicated cliff sculpting and boulder validation suite from the
+repository root (requires Python 3, `moderngl`, `numpy`, `glslangValidator`,
+and Clang):
+
+```sh
+python tools/test_cliff_sculpt.py
+python tools/test_remaster_grass_ground.py
+```

@@ -1,15 +1,17 @@
 #include "remaster/remaster_tree_density.h"
 
 int remaster_debris_amount(void);
+bool remaster_cliff_sculpt_enabled(void);
 size_t remaster_debris_nearby(const float eye[3], float radius, RemasterTreeSource *out,
                               size_t capacity, int percent);
 
 // Feed only the low, walk-through models into the camera passes.
 // The placement snapshot supplies whole transforms, already grounded.
-enum { DEBRIS_LIMIT = 512, DEBRIS_TYPES = 12 };
+enum { DEBRIS_LIMIT = 512, DEBRIS_TYPES = 15, DEBRIS_BOULDER_FIRST = 12 };
 static const char *const debris_names[DEBRIS_TYPES] = {
     "log_short_0","log_short_1","log_short_2","branches_0","branches_1","branches_2",
-    "rock_flat_0","rock_flat_1","rock_flat_2","stones_0","stones_1","stones_2"
+    "rock_flat_0","rock_flat_1","rock_flat_2","stones_0","stones_1","stones_2",
+    "boulder_moss_0","boulder_moss_1","boulder_moss_2"
 };
 
 static struct {
@@ -45,8 +47,19 @@ static void debris_instances(void) {
         m[7] = -1;
         for (unsigned i=0; i<DEBRIS_TYPES; ++i) {
             if (strcmp(source[j].model,debris_names[i])) continue;
-            type[j] = i;
-            ++debris.first[i+1];
+            // Upgrade a deterministic ~25% subset of grounded low stone/rock sites
+            // into faceted mossy boulder clusters when cliff sculpting is active
+            // and the CVM1 asset is available (safe walk-through footprint <= 0.35 m).
+            unsigned slot = i;
+            if (i >= 6 && i < 12 && remaster_cliff_sculpt_enabled()) {
+                uint64_t h = source[j].id * 2654435761ull;
+                if (((h >> 30) & 3u) == 0u) {
+                    unsigned alt = DEBRIS_BOULDER_FIRST + (unsigned)((h >> 24) % 3u);
+                    if (veg_model(VEG_TREE,debris_names[alt])) slot = alt;
+                }
+            }
+            type[j] = slot;
+            ++debris.first[slot+1];
             break;
         }
     }
