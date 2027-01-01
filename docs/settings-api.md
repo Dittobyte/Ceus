@@ -81,6 +81,8 @@ In C++, fill in a variable instead: `CeusSetting s{}; s.size = sizeof s; s.id = 
 | `CEUS_SETTING_SLIDER` | a number | `min`, `max`, optional `step`, `format`, `min_text` | the number |
 | `CEUS_SETTING_ACTION` | none | `on_change` runs when it is pressed | nothing |
 
+A slider's handle stands exactly where its value is between `min` and `max`, so it moves at every `step`, however small.
+
 `format` is a `printf` format with one of `%d`, `%f`, `%g` or `%e`. `min_text` is shown in place of the lowest value, for example `"Off"`.
 
 ## More options
