@@ -1,4 +1,5 @@
 #include "remaster_particles.h"
+#include "remaster_flowers.h"
 #include "remaster_tree_density.h"
 #include "remaster_trees.h"
 #include "remaster_tree_variety.h"
@@ -65,6 +66,22 @@ static unsigned default_flower_sources(int area, const float eye[3],
         }
     }
     return n;
+}
+
+unsigned remaster_particles_resolve_flowers(int area, const float eye[3], bool has_patch,
+                                            float out_flowers[][4], unsigned max_flowers,
+                                            bool *used_recorded) {
+    if (used_recorded) *used_recorded = false;
+    if (!eye || !out_flowers || max_flowers == 0) return 0;
+    if (flower_provider) {
+        return has_patch ? flower_provider(area, eye, out_flowers, max_flowers) : 0;
+    }
+    unsigned recorded = remaster_flowers_pick_spots(area, eye, out_flowers, max_flowers);
+    if (recorded > 0) {
+        if (used_recorded) *used_recorded = true;
+        return recorded;
+    }
+    return has_patch ? default_flower_sources(area, eye, out_flowers, max_flowers) : 0;
 }
 
 // Known waterfall foot zones per area (populated from terrain/placement or area defaults).
@@ -390,9 +407,9 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
         update_player_events(s, view, v->time[0], dt);
     }
 
-    // Populate flower sources (provider-swappable) and nearby waterfalls.
-    ParticleFlowerProvider fp = flower_provider ? flower_provider : default_flower_sources;
-    unsigned n_flowers = has_patch ? fp(area, v->eye, s->sources.flower, PARTICLE_FLOWERS) : 0;
+    // Populate flower sources (prefers real recorded decorative flowers, falls back to meadow heuristic).
+    unsigned n_flowers = remaster_particles_resolve_flowers(area, v->eye, has_patch,
+                                                            s->sources.flower, PARTICLE_FLOWERS, NULL);
     unsigned n_falls = fill_waterfalls(area, v->eye, s->sources.waterfall, PARTICLE_WATERFALLS);
 
     // Ambient slots layout (fixed upper limit, scaled by options.x in VS):

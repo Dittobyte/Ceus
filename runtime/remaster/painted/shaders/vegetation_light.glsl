@@ -11,7 +11,7 @@ void vegetationLight(vec3 paint, float pool, float night, vec4 sun, vec4 sky,
     vec3 sunRGB=max(sun.rgb*sun.w,vec3(0.));
     vec3 ambient=ambientGain*skyRGB;
     vec3 direct=directGain*sunRGB;
-    // Saturate moonlit foliage toward a cool night palette.
+    // Saturate moonlit foliage toward the owner's cool night palette.
     // The lift still tends to zero with the probe and never bypasses it.
     vec3 moon=vec3(.20,.93,1.09)*dot(paint,vec3(.33,.59,.08));
     paint=mix(paint,moon,.56*night*(1.-groundMatch));

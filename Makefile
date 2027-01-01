@@ -206,6 +206,8 @@ $(B)/rt/remaster/remaster_lawn.o $(B)/rt/remaster/remaster_shaders.o $(B)/rt/rem
 $(B)/rt/remaster/remaster_undergrowth.o $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/remaster_undergrowth.h
 $(B)/rt/settings.o $(B)/rt/ceus_settings_rows.o: runtime/remaster/remaster_mesh.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/vegetation.inc runtime/remaster/remaster_flowers.h
+$(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/flowers.inc runtime/remaster/remaster_flower_mesh.h
+$(B)/rt/remaster/remaster_particles.o: runtime/remaster/remaster_flowers.h
 $(B)/rt/remaster/remaster_trees.o: runtime/remaster/remaster_tree_draws.inc
 # The seeded trees must come out the same on every PC: no fused multiply-add in the generator.
 TREEGEN_OBJ := $(filter $(B)/rt/remaster/remaster_treegen%,$(RT_OBJ))

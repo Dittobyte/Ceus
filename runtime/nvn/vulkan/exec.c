@@ -7440,6 +7440,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             w[n].pImageInfo = &ii[n];
         } else if (p->vegetation && b->binding == REMASTER_BINDING) {
             int k = p->vegetation;
+            VkSpan fspan; size_t fbytes = 0;
+            if (k == VEG_FLOWER && flowers_ubo_span(&fspan, &fbytes)) { bi[n] = ubo_span(fspan, fbytes); w[n].pBufferInfo = &bi[n]; continue; }
             if (!veg_span[k].buf || veg_seq[k] != vk_pending_seq()) {
                 veg_span[k] = vk_transient_copy(&veg_frame[k], sizeof veg_frame[k], 256);
                 veg_seq[k] = vk_pending_seq();
@@ -7450,6 +7452,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                    b->binding == REMASTER_TREE_NORMAL_BINDING)) {
             VegAtlas *a = b->binding == REMASTER_TREE_NORMAL_BINDING ? &veg_normal : &veg_atlas[p->vegetation];
             ii[n] = (VkDescriptorImageInfo){a->sampler,a->view,VK_IMAGE_LAYOUT_GENERAL};
+            w[n].pImageInfo = &ii[n];
+        } else if (p->vegetation == VEG_FLOWER && b->binding == REMASTER_LEAF_BINDING && flowers_atlas_info(&ii[n])) {
             w[n].pImageInfo = &ii[n];
         } else if (p->leaf && b->binding == REMASTER_LEAF_BINDING) {
             ii[n] = (VkDescriptorImageInfo){grass_leaf.sampler, grass_leaf.view, VK_IMAGE_LAYOUT_GENERAL};
@@ -8486,6 +8490,7 @@ static void vp_box_world(const float *u) {
 
 #include "undergrowth.inc"
 #include "lawn.inc"
+#include "flowers.inc"
 #include "debris.inc"
 #include "particles.inc"
 
@@ -8514,6 +8519,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         remaster_active |= grass_active;
         remaster_active |= veg_begin(&remaster_data);
+        remaster_active |= flowers_begin(&remaster_data);
         if (remaster_active && remaster_reload_due(SDL_GetTicks())) run_job(remaster_reload, NULL, NULL);
         grass_begin_frame();
         understory_begin();
@@ -8698,18 +8704,22 @@ static void draw_(CmdRec *r, bool indexed) {
         if (b && b->uploaded && !b->gpu_owned && remaster_rock_texture(b->data_hash)) rock = true;
     }
     VegDraw vd = {0};
-    if (veg_active[1] || veg_active[2]) {
+    const char *flower_model = NULL;
+    const uint8_t *flower_records = NULL;
+    uint32_t flower_count = 0;
+    int flower_pass = 0;
+    if (veg_active[1] || veg_active[2] || g_flowers.active) {
         if (veg_trace) veg_trace_light(frame_id,pr);
         if (!veg_capture) veg_sample_light(pr,(int)remaster_data.time[2]);
     }
     if (remaster_particles_amount() && remaster_data.time[3]) particles_note_light(pr, (int)remaster_data.time[2]);
-    if ((veg_active[1] || veg_active[2]) && indexed && !g_ind_gpu && !xfb_on && !raster_discard &&
+    if ((veg_active[1] || veg_active[2] || g_flowers.active) && indexed && !g_ind_gpu && !xfb_on && !raster_discard &&
         r->x[1] == 1 && r->x[3] >= 4096 && r->x[6] && r->x[6] <= CVM_MAX_DETAIL) {
         uint64_t vs = pr->hash[0], fs_hash = pr->hash[1];
         uint32_t count = (uint32_t)r->x[2];
         bool shadow = false;
         bool tree = veg_active[1] && remaster_tree_candidate(vs,fs_hash,count);
-        bool detail = veg_active[2] && remaster_flower_candidate(vs,fs_hash,count,&shadow);
+        bool detail = (veg_active[2] || g_flowers.active) && remaster_flower_candidate(vs,fs_hash,count,&shadow);
         if (tree || detail) {
             uint64_t albedo = 0;
             if ((detail || count == 6 || count == 12) && pr->fi->ntex) {
@@ -8730,6 +8740,12 @@ static void draw_(CmdRec *r, bool indexed) {
                     if (v.size >= 64 && off <= v.size-64) vertices = tex_hash_full((const uint8_t *)(uintptr_t)v.addr + off,64);
                 }
                 vd.part = (RemasterPart){remaster_flower_match(vs,fs_hash,albedo,count,shadow,vertices),TREE_ALL,shadow,false};
+                if (!tree && g_flowers.active && remaster_flower_is_decorative_model(vd.part.model)) {
+                    flower_model = vd.part.model;
+                    flower_records = (const uint8_t *)(uintptr_t)transforms.addr + stride * vd.first;
+                    flower_count = vd.count;
+                    flower_pass = vd.part.pass;
+                }
             }
             // Static fallen wood uses the object's transform. Buffer 9
             // can still hold matrices left over from a previous tree draw.
@@ -8902,6 +8918,8 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     Pipe *understory_pipe = NULL, *debris_pipe = NULL, *lawn_pipe = NULL;
+    FlowerDraw flower_draw = {0};
+    bool flower_ready = false;
     if (remaster_active) {
         bool diagnostic = grass_data.debug[0] == 1 || grass_data.debug[0] == 4;
         int area = (int)grass_data.time[2];
@@ -8924,6 +8942,9 @@ static void draw_(CmdRec *r, bool indexed) {
             bit = 0;
         }
         Pipe *candidate = remaster_pipeline_ex(pp, plant, species, vd.model ? vd.model->kind : 0, vd.part.pass, rock, false);
+        if (flower_model && !vd.model) {
+            flower_ready = flowers_prepare_draw(pp, flower_model, flower_records, flower_count, flower_pass, &flower_draw);
+        }
         if (vd.model) {
             unsigned pass = vd.part.pass;
             if (pass == 0 && !(pp->k.write_mask[0] | pp->k.write_mask[1] | pp->k.write_mask[2] |

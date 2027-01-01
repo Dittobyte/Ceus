@@ -87,7 +87,7 @@ void *remaster_asset(int kind, bool model, const char *name, size_t limit, size_
     const char *root = getenv(kind == VEG_TREE ? (model ? "CEUS_TREE_MODELS" : "CEUS_TREE_LOOK")
                                              : (model ? "CEUS_FLOWER_MODELS" : "CEUS_FLOWER_LOOK"));
     char folder[2048];
-    if ((!root || !*root) && kind == VEG_TREE) {
+    if ((!root || !*root) && (kind == VEG_TREE || kind == VEG_FLOWER)) {
         if (!rt_resource("painted", "runtime/remaster/painted", folder, sizeof folder) &&
             !rt_resource(NULL, "../runtime/remaster/painted", folder, sizeof folder)) return NULL;
         root = folder;

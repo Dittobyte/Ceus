@@ -1,4 +1,6 @@
 #include "remaster_flowers.h"
+#include "remaster.h"
+#include <math.h>
 #include <string.h>
 
 typedef struct {
@@ -105,6 +107,16 @@ const char *remaster_flower_match(uint64_t vs, uint64_t fs, uint64_t albedo, uin
 }
 
 void remaster_flower_frame(RemasterVegetation *v) {
+    if (!v) return;
+    if (remaster_still()) {
+        v->time[0] = 0.f;
+        v->time[1] = 0.f;
+        v->look[0][1] = 0.f;
+        v->look[0][3] = 0.f;
+        memset(v->look[1], 0, sizeof v->look[1]);
+        memset(v->look[2], 0, sizeof v->look[2]);
+        return;
+    }
     // 300 cycles per 8192-second clock period keep all wave harmonics continuous.
     v->look[0][3] = v->time[0] * (300.f * 6.283185307f / 8192.f);
     memset(v->look[1], 0, sizeof v->look[1]);
@@ -112,6 +124,14 @@ void remaster_flower_frame(RemasterVegetation *v) {
 }
 
 void remaster_flower_wind(RemasterVegetation *v, const RemasterGrass *g) {
+    if (!v) return;
+    if (remaster_still()) {
+        v->look[0][1] = 0.f;
+        v->look[0][3] = 0.f;
+        memset(v->look[1], 0, sizeof v->look[1]);
+        memset(v->look[2], 0, sizeof v->look[2]);
+        return;
+    }
     // Reading the existing snapshot avoids advancing the grass clock twice.
     if (!g || !g->time[3] || g->time[2] != v->time[2]) return;
     v->look[0][0] = g->wind[0];
@@ -122,4 +142,155 @@ void remaster_flower_wind(RemasterVegetation *v, const RemasterGrass *g) {
         memcpy(v->look[1], g->body[0], sizeof v->look[1]);
         memcpy(v->look[2], g->trail[0], sizeof v->look[2]);
     }
+}
+
+bool remaster_flower_is_decorative_model(const char *model) {
+    if (!model || !*model) return false;
+    for (size_t i = 0; i < sizeof flowers / sizeof flowers[0]; ++i) {
+        if (!strcmp(flowers[i].model, model)) return true;
+    }
+    return false;
+}
+
+size_t remaster_flower_catalog_count(void) {
+    return sizeof flowers / sizeof flowers[0];
+}
+
+const char *remaster_flower_catalog_model(size_t index) {
+    if (index >= sizeof flowers / sizeof flowers[0]) return NULL;
+    return flowers[index].model;
+}
+
+// ---------------------------------------------------------------------------
+// Active decorative flower spot pool for real-flower petal particle spawning.
+// Render-thread owned, zero dynamic allocation.
+// ---------------------------------------------------------------------------
+
+typedef struct {
+    float x, y, z;
+    uint8_t color_id;
+    uint8_t kind;
+    uint16_t area;
+    uint32_t frame_id;
+    bool active;
+} FlowerSpot;
+
+static FlowerSpot g_spots[REMASTER_FLOWER_SPOTS_MAX];
+static unsigned g_spot_cursor;
+static int g_spot_area;
+static uint32_t g_spot_frame;
+
+enum { FLOWER_SPOT_TTL_FRAMES = 90 };
+
+void remaster_flowers_spots_clear(void) {
+    memset(g_spots, 0, sizeof g_spots);
+    g_spot_cursor = 0;
+    g_spot_area = 0;
+    g_spot_frame = 0;
+}
+
+void remaster_flowers_spots_begin_frame(int area, uint32_t frame_id) {
+    if (area != g_spot_area) {
+        remaster_flowers_spots_clear();
+        g_spot_area = area;
+    }
+    g_spot_frame = frame_id;
+    for (unsigned i = 0; i < REMASTER_FLOWER_SPOTS_MAX; ++i) {
+        if (!g_spots[i].active) continue;
+        if ((int)g_spots[i].area != area ||
+            (frame_id >= g_spots[i].frame_id && frame_id - g_spots[i].frame_id > FLOWER_SPOT_TTL_FRAMES)) {
+            g_spots[i].active = false;
+        }
+    }
+}
+
+void remaster_flowers_record_spot(int area, uint32_t frame_id,
+                                  float x, float y, float z,
+                                  uint8_t color_id, uint8_t kind) {
+    if (area <= 0 || !isfinite(x) || !isfinite(y) || !isfinite(z)) return;
+    if (area != g_spot_area) {
+        remaster_flowers_spots_clear();
+        g_spot_area = area;
+    }
+    g_spot_frame = frame_id;
+
+    // Deduplicate within 1.25 m horizontally so dense tufts don't crowd the ring buffer.
+    unsigned free_idx = REMASTER_FLOWER_SPOTS_MAX;
+    for (unsigned i = 0; i < REMASTER_FLOWER_SPOTS_MAX; ++i) {
+        if (!g_spots[i].active) {
+            if (free_idx == REMASTER_FLOWER_SPOTS_MAX) free_idx = i;
+            continue;
+        }
+        if ((int)g_spots[i].area != area) continue;
+        float dx = g_spots[i].x - x;
+        float dz = g_spots[i].z - z;
+        if (dx * dx + dz * dz < 1.25f * 1.25f) {
+            g_spots[i].frame_id = frame_id;
+            g_spots[i].y = y;
+            g_spots[i].color_id = color_id & 3u;
+            g_spots[i].kind = kind;
+            return;
+        }
+    }
+
+    unsigned slot = (free_idx < REMASTER_FLOWER_SPOTS_MAX)
+        ? free_idx
+        : (g_spot_cursor++ % REMASTER_FLOWER_SPOTS_MAX);
+    g_spots[slot] = (FlowerSpot){
+        .x = x, .y = y, .z = z,
+        .color_id = color_id & 3u,
+        .kind = kind,
+        .area = (uint16_t)area,
+        .frame_id = frame_id,
+        .active = true,
+    };
+}
+
+unsigned remaster_flowers_spot_count(void) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < REMASTER_FLOWER_SPOTS_MAX; ++i)
+        if (g_spots[i].active) n++;
+    return n;
+}
+
+unsigned remaster_flowers_pick_spots(int area, const float eye[3],
+                                     float out_flowers[][4], unsigned max_flowers) {
+    if (!eye || !out_flowers || !max_flowers || area <= 0 || area != g_spot_area) return 0;
+
+    // Collect nearest active spots within 28 m of the camera (insertion-sorted by d2).
+    const float max_d2 = 28.0f * 28.0f;
+    unsigned picked = 0;
+    float best_d2[64];
+    unsigned best_idx[64];
+    unsigned cap = max_flowers < 64u ? max_flowers : 64u;
+
+    for (unsigned i = 0; i < REMASTER_FLOWER_SPOTS_MAX; ++i) {
+        const FlowerSpot *sp = &g_spots[i];
+        if (!sp->active || (int)sp->area != area) continue;
+        float dx = sp->x - eye[0];
+        float dz = sp->z - eye[2];
+        float d2 = dx * dx + dz * dz;
+        if (d2 > max_d2) continue;
+
+        unsigned pos = picked;
+        if (pos == cap && d2 >= best_d2[cap - 1]) continue;
+        if (pos < cap) picked++;
+        else pos = cap - 1;
+        while (pos > 0 && d2 < best_d2[pos - 1]) {
+            best_d2[pos] = best_d2[pos - 1];
+            best_idx[pos] = best_idx[pos - 1];
+            pos--;
+        }
+        best_d2[pos] = d2;
+        best_idx[pos] = i;
+    }
+
+    for (unsigned k = 0; k < picked; ++k) {
+        const FlowerSpot *sp = &g_spots[best_idx[k]];
+        out_flowers[k][0] = sp->x;
+        out_flowers[k][1] = sp->y + 0.25f;
+        out_flowers[k][2] = sp->z;
+        out_flowers[k][3] = (float)(sp->color_id & 3u);
+    }
+    return picked;
 }

@@ -107,6 +107,12 @@ typedef unsigned (*ParticleFlowerProvider)(int area, const float eye[3],
                                            float out_flowers[][4], unsigned max_flowers);
 void remaster_particles_set_flower_provider(ParticleFlowerProvider fn);
 
+// Resolve petal spawn origins: prefers custom provider, then real recorded decorative
+// flower spots from remaster_flowers, falling back to meadow heuristic when none recorded.
+unsigned remaster_particles_resolve_flowers(int area, const float eye[3], bool has_patch,
+                                            float out_flowers[][4], unsigned max_flowers,
+                                            bool *used_recorded);
+
 // Setting getter: 0..200 (0 when remaster or particles are off).
 int remaster_particles_amount(void);
 

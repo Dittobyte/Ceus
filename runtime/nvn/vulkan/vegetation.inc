@@ -389,11 +389,12 @@ static bool veg_begin(const RemasterFrame *scene) {
 }
 
 static VtxLayout veg_layout(int kind) {
+    (void)kind;
     VtxLayout v = {0};
     const uint32_t offsets[] = {0,12,24,40,52,0,16,32,48};
     v.stride[0] = v.stride[1] = 64;
     v.divisor[1] = 1;
-    for (int i = 0; i < (kind == VEG_TREE ? 9 : 5); ++i) {
+    for (int i = 0; i < 9; ++i) {
         v.attr_mask |= 1u << i;
         v.attr_fmt[i] = i == 2 || i >= 5 ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R32G32B32_SFLOAT;
         v.attr_off[i] = offsets[i];
