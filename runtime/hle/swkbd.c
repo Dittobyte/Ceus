@@ -33,6 +33,23 @@ static size_t utf8_to_utf16(const char *s, uint16_t *out, size_t cap) {
     return n;
 }
 
+// The text the game starts the keyboard with (a rename): whole characters only, as many as fit
+static void utf16_to_utf8(const uint16_t *s, uint32_t n, char *out, size_t cap) {
+    size_t len = 0;
+    for (uint32_t i = 0; i < n && s[i]; i++) {
+        uint32_t cp = s[i];
+        if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < n && s[i + 1] >= 0xDC00 && s[i + 1] < 0xE000)
+            cp = 0x10000 + ((cp & 0x3FF) << 10 | (s[++i] & 0x3FF));
+        else if (cp >= 0xD800 && cp < 0xE000) cp = '?';
+        int more = cp >= 0x10000 ? 3 : cp >= 0x800 ? 2 : cp >= 0x80 ? 1 : 0;
+        if (len + (size_t)more + 1 >= cap) break;
+        static const uint8_t lead[] = {0, 0xC0, 0xE0, 0xF0};
+        out[len++] = (char)(lead[more] | cp >> (6 * more));
+        while (more--) out[len++] = (char)(0x80 | (cp >> (6 * more) & 0x3F));
+    }
+    out[len] = 0;
+}
+
 HLE_FUNC("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", swkbd_show) {
     uint64_t out = c->x[0], arg = c->x[1];
     uint64_t ptr = LD64(out), size = LD64(out + 8);
@@ -40,10 +57,7 @@ HLE_FUNC("_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE", swk
     uint32_t off = *(const uint32_t *)(uintptr_t)(arg + 0x3c0), n = *(const uint32_t *)(uintptr_t)(arg + 0x3c4);
     uint64_t wb = LD64(arg + 0x4d0);
     char initial[96] = "";
-    for (uint32_t i = 0; wb && i < n && i < sizeof initial - 1; i++) {
-        uint16_t ch = *(const uint16_t *)(uintptr_t)(wb + off + 2 * i);
-        initial[i] = ch < 0x80 ? (char)ch : '?';
-    }
+    if (wb) utf16_to_utf8((const uint16_t *)(uintptr_t)(wb + off), n, initial, sizeof initial);
     char text[96];
     int ok = menu_keyboard_run(initial, max_len, text, sizeof text);
     if (!ok) snprintf(text, sizeof text, "%s", initial);  // cancelled: keep what was there

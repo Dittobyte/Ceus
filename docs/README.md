@@ -4,6 +4,7 @@
 
 - [Ceus Legends guide](guide.md) — setup, requirements, features, controls, and FAQ
 - [Settings](settings.md) — every setting per page, what it does, defaults and which rows need a restart
+- [On-screen keyboard](on-screen-keyboard.md) — typing names with a controller: buttons, accents, and its test switches
 - [Mods](mods/index.md) — installing, ordering, and enabling mods in the Mods tab
 
 ## For modders

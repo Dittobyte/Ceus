@@ -425,7 +425,9 @@ static void drain_events(ImGuiIO &io) {
     for (const QEvent &q : ev) {
         switch (q.kind) {
         case QEvent::KEY: io.AddKeyEvent(q.key, q.down); break;
-        case QEvent::ANALOG: io.AddKeyAnalogEvent(q.key, q.value > 0.1f, q.value); break;
+        case QEvent::ANALOG:  // (a finger resting on a trigger is no press)
+            io.AddKeyAnalogEvent(q.key, q.value > (q.key == ImGuiKey_GamepadL2 || q.key == ImGuiKey_GamepadR2 ? 0.4f : 0.1f), q.value);
+            break;
         case QEvent::MOUSE_POS: io.AddMousePosEvent(q.x, q.y); break;
         case QEvent::MOUSE_BUTTON: io.AddMouseButtonEvent(q.button, q.down); break;
         case QEvent::WHEEL: io.AddMouseWheelEvent(q.x, q.y); break;
@@ -733,8 +735,8 @@ RT_ON_RESET(menu_reset) {
 
 static void keyboard_draw(ImGuiIO &io, float scale) {
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 120));
-    float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    float w = fminf(io.DisplaySize.x * 0.95f, 1400 * scale);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 40 * scale), ImGuiCond_Always, ImVec2(0.5f, 1));
     ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
     ImGui::Begin("##kbd", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_AlwaysAutoResize);
@@ -765,6 +767,8 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
     if (g_kbd.load() != 1) was_open = false;
 }
 
+extern "C" void input_keyboard_test_tick(uint64_t tick);  // runtime/hle/input.c (CEUS_KBD_INPUT)
+
 // Game thread (runtime/hle/swkbd.c): show the dialog, re-present the last frame until it's answered.
 // Returns 1 confirmed (out = text, UTF-8), 0 cancelled.
 extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, int cap) {
@@ -779,8 +783,9 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     // (its menu_render draws this dialog), and two threads in the backend at once break it (ImGui, Vulkan)
     extern uint64_t renderer_present_count(void);
     uint64_t seen = renderer_present_count(), quiet_since = SDL_GetTicks();
-    while (g_kbd.load() == 1 && !g_rt_unwind) {  // ~60 Hz (a reboot cancels)
+    for (uint64_t tick = 0; g_kbd.load() == 1 && !g_rt_unwind; tick++) {  // ~60 Hz (a reboot cancels)
         uint64_t t0 = SDL_GetTicks();
+        input_keyboard_test_tick(tick);
         if (renderer_present_count() != seen) {
             seen = renderer_present_count();
             quiet_since = t0;

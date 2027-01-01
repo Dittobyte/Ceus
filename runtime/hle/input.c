@@ -278,6 +278,7 @@ static bool test_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: return e->key.which == TEST_DEVICE;
     case SDL_EVENT_TEXT_INPUT: return e->text.windowID == TEST_DEVICE;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: return e->gbutton.which == TEST_DEVICE;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: return e->gaxis.which == TEST_DEVICE;
     case SDL_EVENT_MOUSE_MOTION: return e->motion.which == TEST_DEVICE;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: return e->button.which == TEST_DEVICE;
     default: return false;
@@ -604,7 +605,7 @@ static void record_input(uint64_t frame, uint64_t b, const int32_t st_[4]) {
 //   "frame:rstick:<x>/<y>:frames" the right one.
 // "frame:type:<text>" types <text> as real key events (down, text, up per character), through the overlay menu / name
 //   entry first like a player's typing; "{Escape}" (any SDL key name) presses that key. No ',' or ':' in <text>.
-// "frame:sdlpad:<button>:frames" / "frame:sdlkey:<key>:frames" hold a controller button / key as real events (down
+// "frame:sdlpad:<button>:frames" / "frame:sdlkey:<key>:frames" hold a controller button or trigger / key as real events (down
 //   at frame, up `frames` later): they reach menus and the on-screen keyboard first, as a player's would.
 // "frame:mouse:<dx>/<dy>" moves the mouse by that many points, "frame:mouse:click" clicks it (real events).
 // "frame:shot:<name>" saves the window (game + menus) to build/<name>.png.
@@ -661,6 +662,13 @@ static void test_push(uint64_t frame, unsigned long start, unsigned long len, co
     }
     if (!strcmp(dev, "sdlpad")) {
         int b = bind_pad_from_name(arg);
+        if ((b == PADB_LTRIGGER || b == PADB_RTRIGGER) && (frame == start || frame == start + len)) {
+            e.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+            e.gaxis.which = TEST_DEVICE, e.gaxis.value = frame == start ? 32767 : 0;
+            e.gaxis.axis = b == PADB_LTRIGGER ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+            SDL_PushEvent(&e);
+            return;
+        }
         if (b < 0 || b >= SDL_GAMEPAD_BUTTON_COUNT || (frame != start && frame != start + len)) return;
         e.type = frame == start ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
         e.gbutton.which = TEST_DEVICE, e.gbutton.button = (Uint8)b, e.gbutton.down = frame == start;
@@ -691,6 +699,23 @@ static void test_push(uint64_t frame, unsigned long start, unsigned long len, co
         SDL_PushEvent(&e);
         push_key(sc, mod, false);
     }
+}
+
+// CEUS_KBD_INPUT: CEUS_HOST_INPUT's real events (type / sdlpad / sdlkey / mouse) for the game's name entry. The game's
+// frames stand still while it's up, so these count its own ~60 Hz ticks from when it opened (menu.mm menu_keyboard_run).
+void input_keyboard_test_tick(uint64_t tick) {
+    const char *spec = getenv("CEUS_KBD_INPUT");
+    if (!spec) return;
+    char *buf = strdup(spec), *save = NULL;
+    for (char *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        unsigned long start = 0, len = 4;
+        char dev[8] = "", name[400] = "";
+        if (sscanf(tok, "%lu:%7[a-z]:%399[^:]:%lu", &start, dev, name, &len) >= 3) {
+            if (tick == start) LOG("[input] test: name entry, tick %lu: %s %s\n", start, dev, name);
+            test_push(tick, start, len, dev, name);
+        }
+    }
+    free(buf);
 }
 
 static void host_test_frame(uint64_t frame) {

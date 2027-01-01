@@ -18,3 +18,5 @@ int ui_pad_family(void);
 const char *ui_pad_confirm_label(void);
 const char *ui_pad_back_label(void);
 const char *ui_pad_start_label(void);
+// Any other button (an SDL_GAMEPAD_BUTTON_ or input_bind.h PADB_ value) in that family's words
+const char *ui_pad_label(int host);

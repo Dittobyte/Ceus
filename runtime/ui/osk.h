@@ -21,7 +21,10 @@ void osk_cancel(void);  // (menu closed / reboot: drop it, the field keeps its t
 // Menu shortcuts (back, tabs, close) must not fire then: the keys are text.
 bool ui_text_busy(void);
 
-// The typed text (big font) and the key grid, drawn into the current window: d-pad / stick move, A types, B deletes,
-// Start / + OK; typed keys work too (Enter OK, Esc cancel). text: ASCII, at most max_chars. Returns 1 OK, -1 cancel,
-// 0 still typing.
+// The typed text and the keys, drawn into the current window, laid out like a real keyboard. On a controller, as on the
+// Steam and Xbox keyboards: d-pad / left stick move (round the edges too), A types - held on a letter: its accented
+// forms -, X backspace, Y space, left trigger shift (held; a tap: one capital), left stick click caps lock, right
+// trigger / Start enter, the shoulder buttons move the text's cursor, B cancels. The mouse and typed keys work too.
+// text: UTF-8, at most max_chars UTF-16 units and cap - 1 bytes. upper_first: each word starts with a capital.
+// Returns 1 OK, -1 cancel, 0 still typing.
 int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale, ImFont *big, bool upper_first = true);
