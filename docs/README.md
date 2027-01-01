@@ -19,6 +19,7 @@
 
 - [Building on Windows](BUILD-windows.md) — building, packaging, and running shader tests on Windows x86-64
 - [Building on Linux](linux.md) — dependencies, building, and packaging the Linux x86-64 AppImage
+- [Release media](media-release.md) — permanent `media` release for release-note pictures and videos, naming rules, and `tools/ceus/check-release-media.py`
 - [45 and 60 FPS modes](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
 - [Auto resolution](auto-resolution.md) — how `resolution = dynamic` follows the chosen frame rate, switches, log lines and tests
 - [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
