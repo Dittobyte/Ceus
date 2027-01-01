@@ -15,6 +15,8 @@ typedef struct {
 // unknown / not counted)
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o);
 double output_scale_dynamic_factor(void);
+// Signal that the player changed area (map jump / load): Auto resolution resets to full size and starts fresh.
+void output_scale_on_area_change(void);
 // (diagnostics) "[scale] frame f drawable WxH -> render scale sx x sy" whenever the render scale or the window changes
 void output_scale_log(unsigned long long frame, double dw, double dh, const OutScale *o);
 

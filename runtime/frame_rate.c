@@ -16,6 +16,7 @@
 
 #include "frame_rate.h"
 #include "hle.h"
+#include "nvn/output_scale.h"
 #include "nvn/pace.h"
 #include "settings.h"
 #ifndef FRAME_RATE_TEST
@@ -1224,6 +1225,7 @@ static void smooth60_atexit(void) {
 
 // ---- hooks
 static GuestFn g_orig_job_graph;
+static bool g_was_map_jump;
 static void hook_job_graph(Cpu *c) {
     extern __thread uint64_t g_blocked_ns;
     Picture p = {.tick = true, .step = FRAME_TICK_UNITS, .blend = 1.0f};
@@ -1231,6 +1233,8 @@ static void hook_job_graph(Cpu *c) {
     if (atomic_load_explicit(&g_mode, memory_order_relaxed)) {
         if (!g_guest_mem) ensure_guest_mem();
         bool map_jump = LD8(MAIN_BASE + G_MAP_JUMP_FLAG) != 0;
+        if (g_was_map_jump && !map_jump) output_scale_on_area_change();
+        g_was_map_jump = map_jump;
         // Restore unmixed camera views and skeleton bone buffers before any frame
         // (frame I draws exact finished tick; tick T always reads untouched world state).
         cam_restore_all(map_jump);
@@ -1344,23 +1348,34 @@ static void hook_2b433bc(Cpu *c) {
 }
 
 static GuestFn g_orig_2b8fe98;
+static __thread bool g_in_vfx_step;
 static void hook_2b8fe98(Cpu *c) {
     if (atomic_load_explicit(&g_log, memory_order_relaxed)) atomic_fetch_add(&g_cnt_2b8fe98, 1);
     if (atomic_load_explicit(&g_mode, memory_order_relaxed)) {
         Smooth60GuestMem *m = ensure_guest_mem();
         // The game cuts an effect step to whole 60ths (2b90040). 45 mode's 1 1/3 would play them at 3/4 speed, so
         // there it is told one 60th and hook_vfx_calc puts the real step in behind the cut.
-        if (m)
-            c->x[1] = (uint64_t)(uintptr_t)(rate()->step % STEP_60TH ? m->sixtieth.ctx :
+        if (m) {
+            bool part_60ths = rate()->step % STEP_60TH != 0;
+            c->x[1] = (uint64_t)(uintptr_t)(part_60ths ? m->sixtieth.ctx :
                                             frame_rate_step_units() == rate()->step ? m->one.ctx : m->two.ctx);
+            if (part_60ths) {
+                bool prev = g_in_vfx_step;
+                g_in_vfx_step = true;
+                g_orig_2b8fe98(c);
+                g_in_vfx_step = prev;
+                return;
+            }
+        }
     }
     __attribute__((musttail)) return g_orig_2b8fe98(c);
 }
 
 // 45 mode only. s0: 60ths to go on by, times the effect's own speed; 0 while it is paused.
+// Guarded by g_in_vfx_step so only calls from hook_2b8fe98 (which passed 1/60 s) are rescaled.
 static GuestFn g_orig_vfx_calc;
 static void hook_vfx_calc(Cpu *c) {
-    if (!atomic_load_explicit(&g_mode, memory_order_relaxed)) {  // (another hook failed: 30 mode after all)
+    if (!g_in_vfx_step || !atomic_load_explicit(&g_mode, memory_order_relaxed)) {
         __attribute__((musttail)) return g_orig_vfx_calc(c);
     }
     uint32_t bits = (uint32_t)c->v[0];
@@ -1825,6 +1840,7 @@ static void hook_comp_late(Cpu *c) {
 
 RT_ON_RESET(frame_rate_reset) {
     g_schedule = (Schedule){0};
+    g_was_map_jump = false;
     atomic_store_explicit(&g_in_inter, false, memory_order_relaxed);
     atomic_store_explicit(&g_step, FRAME_TICK_UNITS, memory_order_relaxed);
     atomic_store_explicit(&g_blend, 1.0f, memory_order_relaxed);

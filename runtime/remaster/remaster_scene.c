@@ -15,6 +15,7 @@
 #include "remaster_grass.h"
 #include "remaster_particles.h"
 #include "../frame_rate.h"
+#include "../nvn/output_scale.h"
 #include "../gamelib.h"
 #include "../hook.h"
 
@@ -342,6 +343,7 @@ static void advance(uint64_t modules) {
     scene.clock += step;
     bool eye = !loading && main_eye(f->eye);
     bool valid = !loading && field_area(modules) && eye;
+    if (valid && scene.area != previous_area) output_scale_on_area_change();
     remaster_tree_select(valid && remaster_on("trees") ? scene.area : 0);
     // The shader mirrors drift at 4096 s, so it meets itself at 8192 s.
     // Keep absolute integer times for movement and rebase live ring births.

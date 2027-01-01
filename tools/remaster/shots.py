@@ -71,8 +71,8 @@ def session(args):
             requested = set(fixed.values())
             if getattr(args, "clip", None):
                 start, count, fps = args.clip
-                if start < 1 or count < 2 or count > 600 or fps not in (30, 60):
-                    raise ValueError("Use a positive start, 2 to 600 frames and 30 or 60 FPS")
+                if start < 1 or count < 2 or count > 600 or fps not in (30, 45, 60):
+                    raise ValueError("Use a positive start, 2 to 600 frames and 30, 45 or 60 FPS")
                 if any(start <= n < start + count for n in requested) or "first" in fixed:
                     raise ValueError("Keep stills outside the clip and reserve first.png for record")
                 requested.update(range(start, start + count))
@@ -463,7 +463,7 @@ if __name__ == "__main__":
     play.set_defaults(func=run)
     meadow = sub.add_parser("grass", parents=[common])
     meadow.add_argument("--look", type=Path, required=True)
-    meadow.add_argument("--fps", type=int, choices=(30, 60), default=30)
+    meadow.add_argument("--fps", type=int, choices=(30, 45, 60), default=30)
     meadow.set_defaults(func=grass, follow=False)
     diff = sub.add_parser("compare")
     diff.add_argument("original", type=Path)

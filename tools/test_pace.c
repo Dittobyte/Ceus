@@ -32,7 +32,8 @@ bool world_on_screen(void) { return true; }
 const char *game_level_name(void) { return "Field"; }
 uint64_t game_camera_zone(void) { return zone; }
 void slow_frame_present(uint64_t now, uint64_t gcpu) { (void)now, (void)gcpu; }
-uint64_t frame_rate_period_ns(void) { return CEUS_FRAME_NS; }
+static uint64_t g_test_period_ns = CEUS_FRAME_NS;
+uint64_t frame_rate_period_ns(void) { return g_test_period_ns; }
 
 // ---- cases
 // cpu: the game thread's CPU time; wait: its waits that count as busy (for the render thread, the GPU's previous
@@ -208,5 +209,17 @@ int main(int argc, char **argv) {
     if (argc < 2) { printf("%d\n", ncases); return 0; }  // (the runner: each case in its own process - pace.c's state)
     int i = atoi(argv[1]);
     if (i < 0 || i >= ncases) return 2;
+    if (i == 0) {
+        g_game_is_la = 0;
+        g_test_period_ns = 33333334ull;
+        if (strcmp(pace_label(), "30") || !pace_is_slow()) return 3;
+        g_test_period_ns = 22222223ull;
+        if (strcmp(pace_label(), "45") || pace_is_slow()) return 3;
+        g_test_period_ns = 16666667ull;
+        if (strcmp(pace_label(), "60") || pace_is_slow()) return 3;
+        g_game_is_la = 1;
+        g_test_period_ns = CEUS_FRAME_NS;
+        if (strcmp(pace_label(), "60")) return 3;
+    }
     return run(&cases[i]) ? 0 : 1;
 }

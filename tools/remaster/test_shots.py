@@ -57,6 +57,13 @@ class Shots(unittest.TestCase):
                     self.fail("Conflicting or invalid still accepted")
             self.assertFalse((self.root / "game-slot").exists())
 
+    def test_clip_fps_validation(self):
+        args = SimpleNamespace(slots=self.root, out=self.root, still=None, clip=(12, 3, 50))
+        with self.assertRaisesRegex(ValueError, "30, 45 or 60 FPS"):
+            with shots.session(args):
+                self.fail("Unsupported FPS accepted")
+        self.assertFalse((self.root / "game-slot").exists())
+
     def test_embedded_excludes_developer_folder(self):
         args = SimpleNamespace(slots=self.root, out=self.root, embedded=True, remaster=self.root)
         with self.assertRaisesRegex(ValueError, "conflicts"):
@@ -96,20 +103,23 @@ class Shots(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
     def test_clip(self):
-        for n in range(12, 15):
-            Image.new("RGB", (64, 36), (90, 170, n)).save(self.frames / f"frame_{n:05d}.png")
-        shots.record(self.game, self.root, (12, 3, 60))
-        stream = json.loads(subprocess.check_output([
-            "ffprobe", "-v", "error", "-show_streams", "-of", "json",
-            str(self.root / "motion.mp4")]))["streams"][0]
-        self.assertEqual(stream["nb_frames"], "3")
-        self.assertEqual(stream["avg_frame_rate"], "60/1")
-        self.assertEqual(stream["color_range"], "tv")
-        for key in ("color_space", "color_transfer", "color_primaries"):
-            self.assertEqual(stream[key], "bt709")
-        with Image.open(self.root / "first.png") as frame:
-            self.assertEqual(frame.getpixel((0, 0)), (90, 170, 12))
-        self.assertFalse(list(self.frames.glob("*.png")))
+        for fps in (30, 45, 60):
+            out = self.root / f"clip_{fps}"
+            out.mkdir()
+            for n in range(12, 15):
+                Image.new("RGB", (64, 36), (90, 170, n)).save(self.frames / f"frame_{n:05d}.png")
+            shots.record(self.game, out, (12, 3, fps))
+            stream = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_streams", "-of", "json",
+                str(out / "motion.mp4")]))["streams"][0]
+            self.assertEqual(stream["nb_frames"], "3")
+            self.assertEqual(stream["avg_frame_rate"], f"{fps}/1")
+            self.assertEqual(stream["color_range"], "tv")
+            for key in ("color_space", "color_transfer", "color_primaries"):
+                self.assertEqual(stream[key], "bt709")
+            with Image.open(out / "first.png") as frame:
+                self.assertEqual(frame.getpixel((0, 0)), (90, 170, 12))
+            self.assertFalse(list(self.frames.glob("*.png")))
 
 
 if __name__ == "__main__":
