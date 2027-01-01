@@ -28,6 +28,7 @@ ImGuiKey ui_pad_key(SDL_JoystickID which, Uint8 button, bool down) {
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: k = ImGuiKey_GamepadDpadRight; break;
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: k = ImGuiKey_GamepadL1; break;
     case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: k = ImGuiKey_GamepadR1; break;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: k = ImGuiKey_GamepadL3; break;  // (the on-screen keyboard's caps lock)
     case SDL_GAMEPAD_BUTTON_START: k = ImGuiKey_GamepadStart; break;
     case SDL_GAMEPAD_BUTTON_BACK: k = ImGuiKey_GamepadBack; break;
     default: k = ImGuiKey_None; break;
@@ -46,3 +47,4 @@ const char *ui_pad_back_label(void) {
     return bind_pad_label(south_confirms(f) ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH, f);
 }
 const char *ui_pad_start_label(void) { return bind_pad_label(SDL_GAMEPAD_BUTTON_START, ui_pad_family()); }
+const char *ui_pad_label(int host) { return bind_pad_label(host, ui_pad_family()); }
