@@ -621,7 +621,7 @@ void main() {
         }
 
         // --- 2E. WATERFALL FOOT MIST (1856..2111): Everywhere near waterfalls ---
-        {
+        if (rem < 2112) {
             int idx = rem - 1856; // 0..255
             int nFalls = int(counts.y + 0.5);
             float maxN = 128.0 * amount;
@@ -646,6 +646,114 @@ void main() {
             float sz = mix(0.85, 2.1, u) * mix(0.75, 1.25, rand1(s2 + 7u));
             emitQuad(p, r, up, vec2(sz, sz * 0.72), corner, alpha * 0.22, 0.95, vec4(0.88, 0.93, 0.96, 17.0), vec4(0.85, 1.6, 0.0, rand1(s2 + 8u)));
             return;
+        }
+
+        // --- 2F. WIND-SLANTED STORM PRECIPITATION (2112..2623): Rain streaks & blizzard diamond flakes ---
+        {
+            int idx = rem - 2112; // 0..511
+            bool isRain = (weather == 3 || weather == 7);
+            bool isSnow = (weather == 4 || weather == 8);
+            if (!isRain && !isSnow) { killVertex(); return; }
+
+            bool heavyStorm = (weather == 7 || weather == 8);
+            float stormIntensity = heavyStorm ? 1.0 : 0.62;
+            float baseMax = isRain ? (heavyStorm ? 352.0 : 192.0) : (heavyStorm ? 320.0 : 176.0);
+            float maxN = min(512.0, baseMax * amount);
+            if (float(idx) >= maxN) { killVertex(); return; }
+
+            int passIdx = idx / 256;
+            int local = idx % 256;
+            int gx_i = local & 15, gz_i = local >> 4;
+            float cellSize = 1.65;
+            vec2 focus = eyeTime.xz + camFwd * 11.0;
+            ivec2 baseCell = ivec2(floor(focus / cellSize)) - ivec2(8, 8);
+            ivec2 wc = wrapGridCell(gx_i, gz_i, baseCell, 16);
+            uint s2 = hashCell(wc, uint(area) * 16411u + uint(passIdx) * 8191u + (isSnow ? 4391u : 1993u));
+
+            vec2 origin = (vec2(wc) + vec2(rand1(s2 + 1u), rand1(s2 + 2u))) * cellSize;
+            float gust = gustAt(origin * 100.0, flow, side, wind.z);
+            float phase0 = rand1(s2 + 3u);
+            float colH = 14.5;
+
+            if (isRain) {
+                // Wind-slanted translucent rain streaks aligned with instantaneous 3D wind-fall vector
+                float fallSpd = mix(11.5, 16.5, rand1(s2 + 4u)) * mix(0.86, 1.16, stormIntensity);
+                float windCarry = (2.8 + windStr * 4.2) * (0.78 + 0.44 * gust) * mix(0.75, 1.25, stormIntensity);
+                float sideDrift = (rand1(s2 + 5u) - 0.5) * 0.65;
+                vec3 fallVel = vec3(flow.x * windCarry + side.x * sideDrift, -fallSpd, flow.y * windCarry + side.y * sideDrift);
+
+                // Deterministic at now == 0 (CEUS_REMASTER_STILL=1 freezes streaks mid-air cleanly)
+                float u = fract(phase0 + (now * fallSpd) / colH);
+                vec2 xz = origin + flow * ((u - 0.5) * (colH * windCarry / fallSpd));
+                vec2 gs = groundSample(xz);
+                float groundY = groundRejected(gs.y) ? eyeTime.y - 2.2 : gs.x;
+                float y = groundY + (1.0 - u) * colH;
+                if (y < groundY + 0.20) { killVertex(); return; }
+                vec3 p = vec3(xz.x, y, xz.y);
+
+                float dist = distance(p, eyeTime.xyz);
+                float boxFade = 1.0 - smoothstep(10.0, 13.0, length(origin - focus));
+                float vertFade = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.86, 1.0, u));
+                float alpha = vertFade * boxFade * clamp(maxN - float(idx), 0.0, 1.0);
+                alpha *= smoothstep(2.0, 3.8, dist) * (1.0 - smoothstep(17.0, 26.0, dist));
+
+                vec3 toCam = normalize(eyeTime.xyz - p);
+                vec3 vProj = fallVel - toCam * dot(fallVel, toCam);
+                vec3 streakDir = length(vProj) > 0.05 ? normalize(vProj) : vec3(0.0, -1.0, 0.0);
+                vec3 sideDir = normalize(cross(toCam, streakDir));
+
+                float halfW = mix(0.008, 0.017, rand1(s2 + 6u)) * mix(0.88, 1.15, stormIntensity);
+                float halfL = mix(0.42, 0.92, rand1(s2 + 7u)) * mix(0.82, 1.22, stormIntensity);
+                vec3 col = mix(vec3(0.76, 0.84, 0.93), vec3(0.88, 0.93, 0.98), rand1(s2 + 8u));
+                emitQuad(p, sideDir, streakDir, vec2(halfW, halfL), corner,
+                         alpha * mix(0.24, 0.36, stormIntensity), 1.0, vec4(col, 21.0), vec4(0.95, 0.25, 0.0, 0.05));
+                return;
+            } else {
+                // Blizzard / snowstorm: ~20% soft painterly diamond snow crystals, ~80% wind-driven sleet/snow streaks
+                bool isDiamond = (idx % 5) == 0;
+                float fallSpd = isDiamond
+                    ? mix(1.9, 3.3, rand1(s2 + 4u))
+                    : mix(5.4, 8.6, rand1(s2 + 4u)) * mix(0.88, 1.16, stormIntensity);
+                float windCarry = (isDiamond ? (1.8 + windStr * 2.8) : (2.6 + windStr * 4.4))
+                                  * (0.76 + 0.48 * gust) * mix(0.75, 1.25, stormIntensity);
+                float u = fract(phase0 + (now * fallSpd) / colH);
+                float flutter = isDiamond ? (0.42 * sin(now * 1.45 + phase0 * 6.2831853)) : 0.0;
+                vec2 xz = origin + flow * ((u - 0.5) * (colH * windCarry / fallSpd)) + side * flutter;
+                vec2 gs = groundSample(xz);
+                float groundY = groundRejected(gs.y) ? eyeTime.y - 2.2 : gs.x;
+                float y = groundY + (1.0 - u) * colH;
+                if (y < groundY + 0.18) { killVertex(); return; }
+                vec3 p = vec3(xz.x, y, xz.y);
+
+                float dist = distance(p, eyeTime.xyz);
+                float boxFade = 1.0 - smoothstep(10.0, 13.0, length(origin - focus));
+                float vertFade = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.86, 1.0, u));
+                float alpha = vertFade * boxFade * clamp(maxN - float(idx), 0.0, 1.0);
+                alpha *= smoothstep(1.9, 3.6, dist) * (1.0 - smoothstep(16.5, 25.0, dist));
+
+                if (isDiamond) {
+                    vec3 r, up;
+                    float tilt = 0.18 * sin(phase0 * 6.2831853 + now * 0.7) + 0.12 * clamp(windStr, 0.0, 1.5);
+                    billboardBasis(p, tilt, r, up);
+                    float sz = mix(0.042, 0.088, rand1(s2 + 6u)) * mix(0.90, 1.15, stormIntensity);
+                    float gleam = 0.72 + 0.28 * sin(now * 1.8 + phase0 * 6.2831853);
+                    vec3 col = mix(vec3(0.82, 0.89, 0.97), vec3(0.94, 0.97, 1.0), rand1(s2 + 8u));
+                    emitQuad(p, r, up, vec2(sz * 1.12, sz), corner,
+                             alpha * gleam * mix(0.46, 0.64, stormIntensity), 1.0, vec4(col, 22.0), vec4(0.95, 0.25, 0.0, rand1(s2 + 9u)));
+                } else {
+                    vec3 fallVel = vec3(flow.x * windCarry, -fallSpd, flow.y * windCarry);
+                    vec3 toCam = normalize(eyeTime.xyz - p);
+                    vec3 vProj = fallVel - toCam * dot(fallVel, toCam);
+                    vec3 streakDir = length(vProj) > 0.05 ? normalize(vProj) : vec3(0.0, -1.0, 0.0);
+                    vec3 sideDir = normalize(cross(toCam, streakDir));
+                    float halfW = mix(0.011, 0.022, rand1(s2 + 6u)) * mix(0.90, 1.14, stormIntensity);
+                    float halfL = mix(0.28, 0.64, rand1(s2 + 7u)) * mix(0.85, 1.20, stormIntensity);
+                    vec3 col = mix(vec3(0.80, 0.87, 0.95), vec3(0.92, 0.96, 1.0), rand1(s2 + 8u));
+                    emitQuad(p, sideDir, streakDir, vec2(halfW, halfL), corner,
+                             alpha * mix(0.22, 0.34, stormIntensity), 1.0, vec4(col, 21.0), vec4(0.95, 0.25, 0.0, 0.82));
+                }
+                return;
+            }
         }
     }
 

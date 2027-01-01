@@ -9,6 +9,19 @@
 // 6 the sun patches of dusk.
 #define LIGHT_LOOK_FS 0xe97c08a2e5b3846aull
 
+static bool light_painterly_sky_enabled(void) {
+    const char *e = getenv("CEUS_PAINTERLY_SKY");
+    if (e && *e) return atoi(e) != 0;
+    return true;
+}
+
+// Pack haze multiplier (1..4) with sign bit encoding painterly sky enable (+haze = on, -haze = exact-zero off).
+static float light_pack_haze(float fog_far, bool painterly_sky) {
+    float haze = 650.0f / fmaxf(fog_far, 1.0f);
+    haze = haze < 1.0f ? 1.0f : haze > 4.0f ? 4.0f : haze;
+    return painterly_sky ? haze : -haze;
+}
+
 static struct {
     bool seen, done;            // this frame's lighting draw was found / its sun image is made
     uint64_t frame;
@@ -106,7 +119,7 @@ static void light_apply_pending(void) {
         pc[23] = v->dusk;
         pc[24] = .6f * sky, pc[25] = 1 / fmaxf(.05f, .85f * sun);
         float haze = 650 / fmaxf(v->fog_far, 1);
-        pc[26] = haze < 1 ? 1 : haze > 4 ? 4 : haze;
+        pc[26] = light_pack_haze(v->fog_far, light_painterly_sky_enabled());
         pc[31] = v->rain;
         VkImageView in[3] = {post_view(lit), light.albedo, light.depth};
         gp_mark(vk_cmd(), "painted light: sun share");

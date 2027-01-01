@@ -127,6 +127,28 @@ vec4 shapeMask(int shape, vec2 p, float var) {
         float a = pow(1.0 - smoothstep(0.0, 0.95, d), 1.8);
         return vec4(1.0, 1.0, 1.0, a);
     }
+    if (shape == 21) {
+        // Wind-slanted storm precipitation streak: var 0 = crisp rain streak, var 1 = softer sleet/snow streak
+        float along = 1.0 - smoothstep(0.10, 1.0, abs(p.y));
+        float taper = mix(0.42, 0.95, pow(along, 0.65));
+        float edge = mix(0.55, 0.95, var);
+        float across = 1.0 - smoothstep(taper * (1.0 - edge * 0.7), taper, abs(p.x));
+        float head = 0.78 + 0.22 * smoothstep(-0.8, 0.6, -p.y);
+        float a = across * pow(along, mix(0.75, 1.15, var)) * head;
+        return vec4(mix(vec3(0.86, 0.92, 0.98), vec3(0.97, 0.99, 1.0), across * 0.6), a);
+    }
+    if (shape == 22) {
+        // Soft painterly diamond snow crystal (blizzard lozenge flake with feathered 4-point silhouette)
+        vec2 q = vec2(p.x * 0.85, p.y * 1.15);
+        float diamond = abs(q.x) + abs(q.y);
+        float star = pow(abs(q.x), 0.72) + pow(abs(q.y), 0.72);
+        float d = mix(diamond, star, 0.45);
+        float body = 1.0 - smoothstep(0.18, 0.92, d);
+        float core = exp(-r * r * 7.5);
+        float a = clamp(body * 0.72 + core * 0.55, 0.0, 1.0);
+        vec3 col = mix(vec3(0.84, 0.90, 0.98), vec3(0.98, 0.99, 1.0), core);
+        return vec4(col, a);
+    }
     // shape == 20: Painted flower petal
     float t = 0.5 + 0.5 * p.x;
     float w = sin(clamp(t, 0.0, 1.0) * 3.14159265) * 0.85;
@@ -164,6 +186,13 @@ void main() {
             vec3 waterLight = sky.rgb * sky.w * vec3(0.48, 0.56, 0.68) + sun.rgb * sun.w * vec3(0.86, 0.78, 0.64);
             c = paint * waterLight;
             vec3 over = max(c - 0.82, vec3(0.0));
+            c = c - over + over / (1.0 + 3.0 * over);
+        } else if (shape == 21 || shape == 22) {
+            // Scene-lit storm precipitation: catches overcast sky scatter & sun sheen, naturally darkens at night
+            vec3 stormLight = sky.rgb * sky.w * vec3(0.68, 0.76, 0.88) + sun.rgb * sun.w * vec3(0.75, 0.70, 0.62);
+            float overcastFloor = (1.0 - key.w) * 0.22;
+            c = paint * (stormLight + vec3(0.72, 0.80, 0.92) * overcastFloor);
+            vec3 over = max(c - 0.84, vec3(0.0));
             c = c - over + over / (1.0 + 3.0 * over);
         } else {
             // Exact scene lighting model from falling.frag.glsl

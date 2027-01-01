@@ -11,6 +11,7 @@ enum {
     PARTICLE_STEP_QUADS = 8,    // 8 kicked-up bits per step burst
     PARTICLE_FLOWERS = 32,
     PARTICLE_WATERFALLS = 8,
+    PARTICLE_STORM_SLOTS = 512,
 };
 
 // Ground material classes for kicked-up bits and ambient emitters.
@@ -108,6 +109,9 @@ void remaster_particles_set_flower_provider(ParticleFlowerProvider fn);
 
 // Setting getter: 0..200 (0 when remaster or particles are off).
 int remaster_particles_amount(void);
+
+// Storm precipitation toggle (CEUS_STORM_PARTICLES=0/1; default true when particles are on).
+bool remaster_particles_storm_enabled(void);
 
 // Render-thread owned, zero initialize. Returns total instanced quad count, or 0 to skip.
 unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *v,
