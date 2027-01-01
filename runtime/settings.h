@@ -89,6 +89,7 @@ typedef struct {
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
     int shadow_res;          // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
     bool shadow_res_auto;    // never chosen: GPU-tier default (settings_video_recommend)
+    bool shadow_soft;        // rotated Vogel disk PCF soft shadows & cascade feathering
     int shadow_sharp;        // 1-4: the game's shadow filter that many times narrower, up to shadow_res (vulkan/exec.c)
     bool shadow_sharp_auto;  // never chosen: follows shadow_res
     bool shadow_tall_casters; // keep shadows from tall and distant casters (depth clamp + caster-bounds near-plane fit)

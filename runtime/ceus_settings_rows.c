@@ -354,6 +354,10 @@ static void graphics(void) {
         VIA(shadows), .flags = CEUS_SETTING_RESTART, .default_value = 0,
         .description = TR("Shadow detail and edge sharpness. Ultra uses more GPU memory.",
                           "Detalhe e nitidez das sombras. Ultra usa mais memória da GPU."));
+    ADD(.id = "ceus.shadow_soft", .tab = "graphics", .label = TR("Soft shadows", "Sombras suaves"), TOGGLE,
+        BOOL(shadow_soft), .flags = CEUS_SETTING_RESTART, .default_value = 0,
+        .description = TR("Softens shadow edges and transitions.",
+                          "Suaviza bordas e transições das sombras."));
     ADD(.id = "ceus.game_ao", .tab = "graphics", .label = TR("Ambient occlusion", "Oclusão ambiente"), TOGGLE,
         BOOL(game_ao), .on_change = on_remaster, .visible = game_ao_visible, .default_value = 0,
         .description = TR("Soft shadows in corners and where things touch the ground.",
