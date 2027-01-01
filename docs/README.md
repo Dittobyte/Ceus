@@ -12,6 +12,7 @@
 - [Changing the game's files](mods/changing-files.md) — editing game settings and text with `changes/` TOML files, whole-file overrides, and patches
 - [Code mods](mods/code-mods.md) — writing native code mods with function hooks, memory access, and events
 - [Settings for mods](settings-api.md) — adding tabs and controls to the in-game settings screen (`runtime/settings_api.h`)
+- [File ownership and atomic state](mods/ownership.md) — mod file ownership inspection, `CEUS_MODS_OWNERSHIP`, per-mod active/merged/shadowed stats, and atomic mod state writes
 
 ## For developers
 
@@ -20,6 +21,7 @@
 - [45 and 60 FPS modes](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
 - [Auto resolution](auto-resolution.md) — how `resolution = dynamic` follows the chosen frame rate, switches, log lines and tests
 - [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
+- [Audio preroll](audio-preroll.md) — lock-free monotonic audio preroll, `CEUS_AUDIO_PREROLL_MS`, and `tools/test_audio_preroll.c`
 
 ## Testing
 
@@ -44,6 +46,7 @@
 - [Water](remaster/water.md) — water remaster notes
 - [Areas](remaster/areas.md) — area remaster notes
 - [Shots](remaster/shots.md) — water and grass comparisons, capture routes, wind timing and running clips
+- [Composed-still remaster mode](remaster/still.md) — deterministic `t = 0` still mode via `CEUS_REMASTER_STILL=1` and `tools/test_remaster_still.py`
 
 ## Older notes
 

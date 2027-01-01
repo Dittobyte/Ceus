@@ -166,19 +166,24 @@ bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *sc
         loaded[kind] = read_look(&look[kind], kind, area);
     }
     if (!loaded[kind]) return false;
+    bool still = remaster_still();
     *v = look[kind];
     memcpy(v->time, scene->time, 16);
+    if (still) {
+        v->time[0] = 0.0f;
+        v->time[1] = 0.0f;
+    }
     memcpy(v->eye, scene->eye, 12);
     remaster_grass_chest(v->body, &v->look[31][2]);
     if (kind == VEG_TREE) {
         if (grass) {
             memcpy(v->look[30], grass->wind, 16);
-            v->look[31][0] = grass->blade_shade[3];
+            v->look[31][0] = still ? 0.0f : grass->blade_shade[3];
             v->wind[0] *= grass->wind[1];
             v->wind[3] = grass->wind[0] * .01745329252f;
         }
-        v->wind[1] = fmodf(v->time[0] * (3220.f * 6.283185307f / 8192.f), 6.283185307f);
-        v->wind[2] = fmodf(v->time[0] * (1173.f * 6.283185307f / 8192.f), 6.283185307f);
+        v->wind[1] = still ? 0.0f : fmodf(v->time[0] * (3220.f * 6.283185307f / 8192.f), 6.283185307f);
+        v->wind[2] = still ? 0.0f : fmodf(v->time[0] * (1173.f * 6.283185307f / 8192.f), 6.283185307f);
     }
     return true;
 }

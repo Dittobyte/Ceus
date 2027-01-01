@@ -107,6 +107,7 @@ float glints(vec2 p, float t, float toSun, float px, vec2 flow){
     vec2 advection = vec2(.39*flow.x+1.47*flow.y, -4.3*flow.x+1.24*flow.y);
     float path    = smoothstep(.8,.997, toSun+.11*(swell-.5));
     float cluster = smoothstep(.64,.82, patchy+.2*(swell-.5)+.19*path);
+    if (cluster <= 0.) return 0.;
     float soft    = max(.025, 2.5*px);
     float threshold = .71-.18*(swell-.5)-.05*path;
     float streak = strokeLight(stroke-phase*advection, soft, threshold);
@@ -258,7 +259,7 @@ vec4 paintWater(Water w, vec2 p, vec3 eye, float depth, float gapBank, float gap
     }
     float brightness = dot(w.sun,vec3(.33,.33,.33));
     float glintPx = px * mix(.5, 1., smoothstep(.06, .4, eye.y));
-    if (LAYER(3) && glintPx < .16) {
+    if (LAYER(3) && glintPx < .16 && w.shimmer > 0. && depth > .35) {
         float toSun = dot(-normalize(eye.xz+vec2(.0001,0.)), normalize(w.sunDir.xz+vec2(.0001,0.)));
         float g = glints(p,t,toSun,glintPx,w.flow)*w.shimmer*smoothstep(.35, 1.25, depth);
         vec3  c = mix(vec3(1.1,1.2,1.25), vec3(1.7,1.55,1.25), smoothstep(.7,1.,toSun));
@@ -276,8 +277,12 @@ vec4 paintWater(Water w, vec2 p, vec3 eye, float depth, float gapBank, float gap
         alpha = mix(alpha, 1., outer);
     }
     if (LAYER(2) && min(gapBank,gapBody) <= w.foamWidth*1.4+px && px < w.foamWidth*1.4) {
-        float a = max(shoreFade*foamCover(gapBank,w.foamWidth,.05,p,t,px),
-                      foamCover(gapBody,w.foamWidth,.55,p,t,px));
+        float foamReach = w.foamWidth*1.49+px;
+        float bankFoam = (shoreFade > 0. && gapBank < foamReach)
+                       ? shoreFade*foamCover(gapBank,w.foamWidth,.05,p,t,px) : 0.;
+        float bodyFoam = gapBody < foamReach
+                       ? foamCover(gapBody,w.foamWidth,.55,p,t,px) : 0.;
+        float a = max(bankFoam, bodyFoam);
         a *= 1.-smoothstep(.5*w.foamWidth,1.4*w.foamWidth,px);
         a *= 1.-.52*outer;
         paint = mix(paint, w.foam*(light+.35), a);

@@ -267,9 +267,10 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
     }
 
     ParticleFrame *f = &s->frame;
+    bool still = remaster_still();
     int area = (int)v->time[2];
     bool changed = area != s->area || s->revision != view->revision;
-    float dt = fminf(.1f, fmaxf(0.f, v->time[1]));
+    float dt = still ? 0.f : fminf(.1f, fmaxf(0.f, v->time[1]));
     if (changed) {
         memset(s->active, 0, sizeof s->active);
         memset(f->base, 0, sizeof f->base);
@@ -301,7 +302,7 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
 
     memcpy(f->vp, view->vp, 64);
     memcpy(f->eye_time, v->eye, 12);
-    f->eye_time[3] = v->time[0];
+    f->eye_time[3] = still ? 0.0f : v->time[0];
     memcpy(f->sun, v->sun, 16);
     memcpy(f->sky, v->sky, 16);
     memcpy(f->key, v->sunDir, 12);
@@ -313,12 +314,12 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
     bool grass = v->look[30][3] > 0;
     f->wind[0] = grass ? v->look[30][0] : v->wind[3] * 57.29578f;
     f->wind[1] = fminf(2.f, fmaxf(0.f, grass ? v->look[30][1] : v->wind[0] * .3f));
-    f->wind[2] = grass ? v->look[31][0] : fmodf(v->time[0] * (1200.f * 6.2831853f / 8192.f), 628.31853f);
+    f->wind[2] = still ? 0.0f : (grass ? v->look[31][0] : fmodf(v->time[0] * (1200.f * 6.2831853f / 8192.f), 628.31853f));
     f->wind[3] = grass ? v->look[30][3] : 1750.f;
     f->grid[2] = grass ? 6.2831853f * v->look[30][2] / f->wind[3] : 1200.f * 6.2831853f / 8192.f;
 
     float target = .01f * fminf((float)amount, 200.f);
-    f->options[0] = changed ? target : approach(f->options[0], target, dt * 2.f);
+    f->options[0] = (changed || still) ? target : approach(f->options[0], target, dt * 2.f);
     f->options[1] = 18.f;
     f->options[2] = 28.f;
     f->options[3] = 1.f;
@@ -362,7 +363,7 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
             float gain = is_clear ? 1.f : is_rain ? .5f : 0.f;
             if (kind == 5) gain = is_rain ? 0.f : 1.f;
             float *fade = &f->base[i][2];
-            *fade = approach(*fade, seen[i] ? gain : 0.f, dt * 2.f);
+            *fade = still ? (seen[i] ? gain : 0.f) : approach(*fade, seen[i] ? gain : 0.f, dt * 2.f);
             if (!seen[i] && *fade <= 0.f) {
                 s->active[i] = false;
                 f->crown[i][3] = 0.f;
@@ -375,8 +376,13 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
     }
     f->grid[3] = (float)tree_count;
 
-    // Update reactive player splashes and footstep bursts.
-    update_player_events(s, view, v->time[0], dt);
+    // Update reactive player splashes and footstep bursts (suppressed in still mode).
+    if (still) {
+        s->splash_active_until = -1.0f;
+        s->step_active_until = -1.0f;
+    } else {
+        update_player_events(s, view, v->time[0], dt);
+    }
 
     // Populate flower sources (provider-swappable) and nearby waterfalls.
     ParticleFlowerProvider fp = flower_provider ? flower_provider : default_flower_sources;

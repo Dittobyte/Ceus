@@ -169,6 +169,12 @@ void remaster_config_fill(RemasterFrame *f, int area) {
     static int last = -1;
     static Look start, current;
     static float blend;
+    bool still = remaster_still();
+    if (still) {
+        f->time[0] = 0.0f;
+        f->time[1] = 0.0f;
+        memset(f->ring, 0, sizeof f->ring);
+    }
     float dt = fmaxf(0, f->time[1]);
     update(dt);
     if (area < 0 || area >= AREAS) area = 0;
@@ -177,7 +183,7 @@ void remaster_config_fill(RemasterFrame *f, int area) {
         blend = last < 0 ? 1 : 0;
     }
     last = f->time[3] ? area : -1;
-    blend = last < 0 ? 1 : fminf(1, blend + dt * .5f);
+    blend = (last < 0 || still) ? 1 : fminf(1, blend + dt * .5f);
     for (int i = 0; i < LOOK_VALUES; i++)
         current.v[i] = start.v[i] * (1 - blend) + looks[area].v[i] * blend;
     memcpy(f->shallow, current.v, sizeof f->shallow);

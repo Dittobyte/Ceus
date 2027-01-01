@@ -37,6 +37,10 @@ typedef struct Entry {
     int pack0, npacks;      // or the packs it is in: g_where[pack0 ...]
     enum { TO_DO, BUSY, DONE } state;
     bool dropped;           // nothing usable: the game keeps what it has
+    bool *alive;            // [n]: source participated in final output
+    bool *broken;           // [n]: source could not be read or was rejected
+    CmFileOwner owner;      // finalized ownership metadata for this entry
+    char *owner_name_copy;  // owned copy of layer name when owner.from_layer
     // the result: one of these
     const char *host;
     uint8_t *mem;
@@ -52,8 +56,11 @@ static void *U;
 static Entry *g_entries;
 static int g_n;
 static CmFile *g_list;     // what the game gets: the entries that aren't dropped
+static CmFileOwner *g_owners;
 static Entry **g_list_entry;
 static int g_nlist;
+static CmModFileStats *g_mod_stats;
+static int g_nmod_stats;
 static CmClash *g_clashes;
 static int g_nclash;
 
@@ -358,13 +365,13 @@ static void entries_free(void) {
         Entry *e = &g_entries[i];
         for (int k = 0; e->open && k <= e->n; k++) disk_close(e->open[k]);
         for (int k = 0; k < e->n; k++) free(e->src[k].host);
-        free(e->path), free(e->src), free(e->mem), free(e->open);
+        free(e->path), free(e->src), free(e->alive), free(e->broken), free(e->owner_name_copy), free(e->mem), free(e->open);
         cm_pack_free(e->pack);
     }
     for (int i = 0; i < g_nclash; i++) free((char *)g_clashes[i].path), free((char *)g_clashes[i].what), free((char *)g_clashes[i].winner), free((char *)g_clashes[i].loser);
-    free(g_entries), free(g_list), free(g_list_entry), free(g_clashes);
-    g_entries = NULL, g_list = NULL, g_list_entry = NULL, g_clashes = NULL;
-    g_n = g_nlist = g_nclash = 0;
+    free(g_entries), free(g_list), free(g_owners), free(g_list_entry), free(g_mod_stats), free(g_clashes);
+    g_entries = NULL, g_list = NULL, g_owners = NULL, g_list_entry = NULL, g_mod_stats = NULL, g_clashes = NULL;
+    g_n = g_nlist = g_nmod_stats = g_nclash = 0;
 }
 
 static void gather(const CmLayer *layers, int nlayers) {
@@ -455,8 +462,41 @@ static bool merge_other(void *user, int who, const char *path, CmBlob *out) {
     *out = (CmBlob){d, n};
     return true;
 }
-static void merge_conflict(void *user, const CmConflict *c) { (void)user; on_conflict(NULL, c); }
-static void merge_note(void *user, const char *mod, const char *text) { on_note(((Merging *)user)->e, mod, text); }
+static void merge_conflict(void *user, const CmConflict *c) {
+    Merging *m = user;
+    on_conflict(NULL, c);
+    if (!m || !m->e || !m->e->alive || !c || !c->what || strcmp(c->what, "the whole file") || !c->winner || !c->loser) return;
+    Entry *e = m->e;
+    int win = -1;
+    for (int i = e->n - 1; i >= 0; i--) {
+        if (e->src[i].name && !strcmp(e->src[i].name, c->winner)) { win = i; break; }
+    }
+    if (win < 0) return;
+    for (int i = 0; i < win; i++) {
+        if (e->src[i].order < e->src[win].order && e->src[i].name && !strcmp(e->src[i].name, c->loser)) e->alive[i] = false;
+    }
+}
+static void merge_note(void *user, const char *mod, const char *text) {
+    Merging *m = user;
+    Entry *e = m->e;
+    on_note(e, mod, text);
+    if (!e || !e->alive || !e->broken || !mod || !text) return;
+    bool rejected_changes = !strncmp(text, "the changes file can't be read:", 31) ||
+        !strcmp(text, "the game has no such file, so the changes file is left out.") ||
+        !strncmp(text, "changes files don't work here:", 30) ||
+        !strcmp(text, "the labels (.tbl) are missing, so a changes file can't be used.");
+    bool rejected_file = !strncmp(text, "the file is damaged or not of the kind", 38) ||
+        !strncmp(text, "the pack is damaged or can't be read", 36) ||
+        !strcmp(text, "the pack can't be read.");
+    if (!rejected_changes && !rejected_file) return;
+    for (int i = 0; i < e->n; i++) {
+        if (!e->src[i].name || strcmp(e->src[i].name, mod)) continue;
+        if (rejected_changes && e->src[i].kind != CM_CHANGES) continue;
+        if (rejected_file && e->src[i].kind != CM_FILE) continue;
+        e->alive[i] = false;
+        e->broken[i] = true;
+    }
+}
 
 static bool unpack(void *user, int type, const void *packed, size_t n, void *out, size_t size) {
     (void)user;
@@ -507,6 +547,8 @@ static void entry_file(Entry *e, const Source *s) { e->host = s->host, e->size =
 static void entry_finish(Entry *e) {
     if (e->state != TO_DO || is_pack(e->path)) return;
     e->state = BUSY;
+    e->alive = mt_alloc((size_t)(e->n ? e->n : 1));
+    e->broken = mt_alloc((size_t)(e->n ? e->n : 1));
     int last = -1, nfiles = 0, changes = 0;
     uint64_t largest = 0;
     for (int i = 0; i < e->n; i++) {
@@ -515,26 +557,68 @@ static void entry_finish(Entry *e) {
     }
     if (nfiles == 1 && !changes) {
         entry_file(e, &e->src[last]);
+        e->alive[last] = true;
     } else if (largest > MAX_MERGE) {
         for (int i = 0; i < last; i++) on_conflict(NULL, &(CmConflict){e->path, "the whole file", e->src[last].name, e->src[i].name});
         entry_file(e, &e->src[last]);
+        e->alive[last] = true;
     } else {
         CmInput *in = mt_alloc(sizeof *in * (size_t)e->n);
         int *src = mt_alloc(sizeof *src * (size_t)e->n), n = 0;
+        bool *unchanged = mt_alloc((size_t)(e->n + 1));
         Merging m = {.e = e, .in = in, .src = src};
         for (int i = 0; i < e->n; i++) {
             size_t size;
             uint8_t *d = (uint8_t *)mt_read_file(e->src[i].host, &size);
-            if (!d) { on_note(e, e->src[i].name, "can't be read"); continue; }
+            if (!d) {
+                e->broken[i] = true;
+                on_note(e, e->src[i].name, "can't be read");
+                continue;
+            }
             in[n] = (CmInput){e->src[i].name, e->src[i].kind, {d, size}};
+            e->alive[i] = true;
             src[n++] = i;
         }
         CmBlob orig = {0};
         orig.data = original(e->game, e->pack0, e->npacks, e->path, &orig.size);
+        for (int k = 0; k < n; k++) {
+            if (in[k].kind == CM_FILE && orig.data && in[k].data.size == orig.size &&
+                (!orig.size || !memcmp(in[k].data.data, orig.data, (size_t)orig.size)))
+                unchanged[src[k]] = true;
+        }
+        bool all_same_file = (n > 1 && changes == 0);
+        for (int k = 1; k < n && all_same_file; k++) {
+            all_same_file = in[k].data.size == in[0].data.size &&
+                (!in[0].data.size || !memcmp(in[k].data.data, in[0].data.data, (size_t)in[0].data.size));
+        }
         CmHost host = {.user = &m, .conflict = merge_conflict, .note = merge_note, .other = merge_other};
         int rc = n ? cm_merge(e->path, orig, in, n, &host, &e->mem, &e->size) : CM_NOTHING;
-        if (rc != CM_OK && last >= 0) entry_file(e, &e->src[last]);
-        else if (rc != CM_OK) e->dropped = true;
+        if (rc != CM_OK && last >= 0) {
+            memset(e->alive, 0, (size_t)e->n);
+            entry_file(e, &e->src[last]);
+            e->alive[last] = true;
+            e->broken[last] = false;
+        } else if (rc != CM_OK) {
+            memset(e->alive, 0, (size_t)e->n);
+            e->dropped = true;
+        } else if (all_same_file) {
+            memset(e->alive, 0, (size_t)e->n);
+            e->alive[src[n - 1]] = true;
+        } else {
+            bool any_changed = false;
+            int last_alive = -1;
+            for (int i = 0; i < e->n; i++) {
+                if (!e->alive[i]) continue;
+                last_alive = i;
+                if (!unchanged[i]) any_changed = true;
+            }
+            if (any_changed) {
+                for (int i = 0; i < e->n; i++) if (e->alive[i] && unchanged[i]) e->alive[i] = false;
+            } else if (last_alive >= 0) {
+                memset(e->alive, 0, (size_t)e->n);
+                e->alive[last_alive] = true;
+            }
+        }
         if (rc == CM_OK) {
             MtBuf who = {0};
             for (int i = 0; i < n; i++) mt_buf_fmt(&who, "%s%s", i ? ", " : "", in[i].mod);
@@ -548,7 +632,7 @@ static void entry_finish(Entry *e) {
         }
         for (int i = 0; i < n; i++) free((void *)in[i].data.data);
         for (int i = 0; i < m.ntmp; i++) free(m.tmp[i]);
-        free((void *)orig.data), free(in), free(src);
+        free((void *)orig.data), free(unchanged), free(in), free(src);
     }
     e->state = DONE;
 }
@@ -566,17 +650,37 @@ static int hidden_cmp(const void *a, const void *b) {
 }
 static void pack_finish(Entry *e, const Hidden *h, int nh) {
     e->state = DONE;
-    if (e->n == 1 && !nh) { entry_file(e, &e->src[0]); return; }
+    if (e->n > 0) {
+        e->alive = mt_alloc((size_t)e->n);
+        e->broken = mt_alloc((size_t)e->n);
+    }
+    if (e->n == 1 && !nh) {
+        entry_file(e, &e->src[0]);
+        e->alive[0] = true;
+        return;
+    }
     CmPackInput *in = mt_alloc(sizeof *in * (size_t)(e->n + 1));
     CmLoose *loose = mt_alloc(sizeof *loose * (size_t)(nh + 1));
     e->open = mt_alloc(sizeof *e->open * (size_t)(e->n + 1));
     for (int i = 0; i < e->n; i++) {
         in[i] = (CmPackInput){e->src[i].name, e->src[i].size};
-        if (!(e->open[i + 1] = disk_open(e->src[i].host))) on_note(e, e->src[i].name, "can't be read"), in[i].size = 0;
+        if (!(e->open[i + 1] = disk_open(e->src[i].host))) {
+            on_note(e, e->src[i].name, "can't be read");
+            in[i].size = 0;
+            e->broken[i] = true;
+        } else {
+            e->alive[i] = true;
+        }
     }
     for (int i = 0; i < nh; i++) {
-        const Source *s = &h[i].e->src[h[i].e->n - 1];
-        loose[i] = (CmLoose){.hash = cm_path_hash(h[i].e->path), .mod = s->name};
+        const Entry *he = h[i].e;
+        const Source *s = &he->src[he->n - 1];
+        if (he->alive) {
+            for (int k = he->n - 1; k >= 0; k--) {
+                if (he->alive[k]) { s = &he->src[k]; break; }
+            }
+        }
+        loose[i] = (CmLoose){.hash = cm_path_hash(he->path), .mod = s->name};
         for (int k = 0; k < e->n; k++) loose[i].before += e->src[k].order <= s->order;
     }
     Merging m = {.e = e};
@@ -585,8 +689,47 @@ static void pack_finish(Entry *e, const Hidden *h, int nh) {
     if (rc == CM_OK) {
         e->size = e->pack->size;
         mt_log(L, MT_LOG_INFO, "%s: %d entries from mods, %d new, %d served as loose files", e->path, e->pack->replaced, e->pack->added, e->pack->hidden);
-    } else if (e->n) entry_file(e, &e->src[e->n - 1]);
-    else {
+        if (e->n == 0 && nh > 0) {
+            const Source *best = NULL;
+            int distinct = 0;
+            int *seen_orders = NULL;
+            int cap_orders = 0;
+            for (int i = 0; i < nh; i++) {
+                const Entry *he = h[i].e;
+                for (int k = 0; k < he->n; k++) {
+                    if (he->alive ? !he->alive[k] : k != he->n - 1) continue;
+                    const Source *s = &he->src[k];
+                    if (!best || s->order > best->order) best = s;
+                    bool seen = false;
+                    for (int j = 0; j < distinct && !seen; j++) seen = seen_orders[j] == s->order;
+                    if (!seen) {
+                        if (distinct == cap_orders)
+                            seen_orders = mt_grow(seen_orders, sizeof *seen_orders * (size_t)(cap_orders = cap_orders ? cap_orders * 2 : 16));
+                        seen_orders[distinct++] = s->order;
+                    }
+                }
+            }
+            free(seen_orders);
+            bool from_layer = !best || best->id == NULL;
+            if (from_layer) {
+                free(e->owner_name_copy);
+                e->owner_name_copy = mt_strdup(best && best->name ? best->name : "");
+            }
+            e->owner = (CmFileOwner){
+                .path = e->path,
+                .owner_id = best ? best->id : NULL,
+                .owner_name = from_layer ? e->owner_name_copy : best->name,
+                .contributors = distinct,
+                .merged = distinct >= 2,
+                .from_layer = from_layer,
+            };
+        }
+    } else if (e->n) {
+        memset(e->alive, 0, (size_t)e->n);
+        entry_file(e, &e->src[e->n - 1]);
+        e->alive[e->n - 1] = true;
+        e->broken[e->n - 1] = false;
+    } else {
         e->dropped = true;
         mt_log(L, MT_LOG_WARN, "%s: can't be read, so the mods' files in it have no effect", e->path);
     }
@@ -651,6 +794,61 @@ static void summary(void) {
     }
 }
 
+static void entry_finalize_owner(Entry *e) {
+    int distinct = 0, alive_distinct = 0;
+    const Source *winner = NULL;
+    for (int i = 0; i < e->n;) {
+        int j = i;
+        bool any_alive = false;
+        while (j < e->n && e->src[j].order == e->src[i].order) {
+            if (e->alive && e->alive[j]) any_alive = true;
+            j++;
+        }
+        distinct++;
+        if (any_alive) {
+            alive_distinct++;
+            winner = &e->src[j - 1];
+        }
+        i = j;
+    }
+    if (!winner) winner = &e->src[e->n - 1];
+    bool is_merged = alive_distinct >= 2;
+    bool from_layer = (winner->id == NULL);
+    if (from_layer) {
+        free(e->owner_name_copy);
+        e->owner_name_copy = mt_strdup(winner->name ? winner->name : "");
+    }
+    e->owner = (CmFileOwner){
+        .path = e->path,
+        .owner_id = winner->id,
+        .owner_name = from_layer ? e->owner_name_copy : winner->name,
+        .contributors = distinct,
+        .merged = is_merged,
+        .from_layer = from_layer,
+    };
+    bool is_new = (e->game < 0 && e->npacks == 0);
+    for (int i = 0; i < e->n;) {
+        int j = i;
+        int ord = e->src[i].order;
+        bool any_alive = false, all_broken = true;
+        while (j < e->n && e->src[j].order == ord) {
+            if (e->alive && e->alive[j]) any_alive = true;
+            if (!e->broken || !e->broken[j]) all_broken = false;
+            j++;
+        }
+        if (e->src[i].id != NULL && ord >= 0 && ord < g_nmod_stats) {
+            if (any_alive) {
+                g_mod_stats[ord].active++;
+                if (is_merged) g_mod_stats[ord].merged++;
+                if (is_new) g_mod_stats[ord].new_files++;
+            } else if (!all_broken) {
+                g_mod_stats[ord].shadowed++;
+            }
+        }
+        i = j;
+    }
+}
+
 int cm_files_build(const CmLayer *layers, int nlayers) {
     uint64_t t0 = mt_time_ns();
     entries_free();
@@ -663,14 +861,32 @@ int cm_files_build(const CmLayer *layers, int nlayers) {
     free(g_orig_path), free(g_orig), free(g_where), free(g_by_path);  // (they are only needed here)
     g_orig_path = NULL, g_orig = NULL, g_where = NULL, g_by_path = NULL, g_nwhere = 0, g_where_done = false;
     g_list = mt_alloc(sizeof *g_list * (size_t)(g_n + 1));
+    g_owners = mt_alloc(sizeof *g_owners * (size_t)(g_n + 1));
     g_list_entry = mt_alloc(sizeof *g_list_entry * (size_t)(g_n + 1));
-    for (int i = 0; i < g_n; i++) if (!g_entries[i].dropped) g_list_entry[g_nlist++] = &g_entries[i];
+    g_nmod_stats = L ? mt_loader_count(L) : 0;
+    g_mod_stats = mt_alloc(sizeof *g_mod_stats * (size_t)(g_nmod_stats + 1));
+    for (int i = 0; i < g_n; i++) {
+        if (g_entries[i].dropped) continue;
+        if (g_entries[i].n > 0) entry_finalize_owner(&g_entries[i]);
+        g_list_entry[g_nlist++] = &g_entries[i];
+    }
     if (g_nlist) qsort(g_list_entry, (size_t)g_nlist, sizeof *g_list_entry, entry_cmp);
-    for (int i = 0; i < g_nlist; i++) g_list[i] = (CmFile){g_list_entry[i]->path, g_list_entry[i]->size, g_list_entry[i]->host};
+    for (int i = 0; i < g_nlist; i++) {
+        g_list[i] = (CmFile){g_list_entry[i]->path, g_list_entry[i]->size, g_list_entry[i]->host};
+        g_owners[i] = g_list_entry[i]->owner;
+        g_owners[i].path = g_list_entry[i]->path;
+    }
     mt_log(L, MT_LOG_INFO, "%d game files from mods, %d conflicts (%.0f ms)", g_nlist, g_nclash, (double)(mt_time_ns() - t0) / 1e6);
     return g_nlist;
 }
 const CmFile *cm_files_at(int i) { return i >= 0 && i < g_nlist ? &g_list[i] : NULL; }
+const CmFileOwner *cm_file_owner_at(int i) { return i >= 0 && i < g_nlist ? &g_owners[i] : NULL; }
+bool cm_mod_file_stats(int mod, CmModFileStats *out) {
+    if (!L || !out || mod < 0 || mod >= mt_loader_count(L)) return false;
+    if (mod < g_nmod_stats && g_mod_stats) *out = g_mod_stats[mod];
+    else memset(out, 0, sizeof *out);
+    return true;
+}
 
 int64_t cm_files_read(int i, uint64_t off, void *buf, uint64_t n) {
     if (i < 0 || i >= g_nlist) return -1;

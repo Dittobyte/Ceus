@@ -2,10 +2,12 @@
 // modloader/ beside the program; the newer VERSION that fits this Ceus is used, else the other one.
 // CEUS_MODLOADER=0: none, CEUS_MODLOADER=<file>: only that one. CEUS_MODS_DIR=<folder>: another mods folder.
 // CEUS_MODS_SHOW=<path in the game>: the library writes the names and values of that file (docs/mods/changing-files.md).
+// CEUS_MODS_OWNERSHIP=1: log a concise per-mod file ownership summary after building the resolved file list (docs/mods/ownership.md).
 #include "modloader_host.h"
 
 #include <SDL3/SDL.h>
 #include <dirent.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,6 +33,7 @@
 
 static const CmLoaderApi *g_api;
 static bool g_active;
+static int g_file_count;
 
 const char *modloader_mods_dir(void) {
     const char *e = getenv("CEUS_MODS_DIR");
@@ -452,8 +455,58 @@ void modloader_boot(void) {
     settings_rows();
 }
 
+static bool api_has_file_owner(void) {
+    return g_active && g_api && g_api->size >= offsetof(CmLoaderApi, file_owner) + sizeof g_api->file_owner && g_api->file_owner;
+}
+static bool api_has_mod_file_stats(void) {
+    return g_active && g_api && g_api->size >= offsetof(CmLoaderApi, mod_file_stats) + sizeof g_api->mod_file_stats && g_api->mod_file_stats;
+}
+
 void modloader_frame(void) { if (g_active) g_api->frame(); }
 void modloader_save_written(void) { if (g_active) g_api->save_written(); }
-int modloader_files(const CmLayer *layers, int n) { return g_active ? g_api->files(layers, n) : 0; }
+int modloader_files(const CmLayer *layers, int n) {
+    if (!g_active) { g_file_count = 0; return 0; }
+    g_file_count = g_api->files(layers, n);
+    const char *own = getenv("CEUS_MODS_OWNERSHIP");
+    if (own && *own && strcmp(own, "0")) modloader_log_ownership();
+    return g_file_count;
+}
 const CmFile *modloader_file(int i) { return g_api->file(i); }
 int64_t modloader_read(int i, uint64_t off, void *buf, uint64_t n) { return g_api->read(i, off, buf, n); }
+
+int modloader_file_count(void) { return g_active ? g_file_count : 0; }
+const CmFileOwner *modloader_file_owner(int i) { return api_has_file_owner() ? g_api->file_owner(i) : NULL; }
+int modloader_mod_count(void) { return g_active && g_api ? g_api->mod_count() : 0; }
+const MtModInfo *modloader_mod(int i) { return g_active && g_api ? g_api->mod(i) : NULL; }
+bool modloader_mod_file_stats(int mod, CmModFileStats *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    if (!api_has_mod_file_stats()) return false;
+    return g_api->mod_file_stats(mod, out);
+}
+
+void modloader_log_ownership(void) {
+    if (!g_active || !g_api) return;
+    if (!api_has_mod_file_stats() && !api_has_file_owner()) {
+        LOG("[loader] ownership: unavailable (mod loader %s does not expose ownership API)\n", g_api->version ? g_api->version : "?");
+        return;
+    }
+    int nmods = g_api->mod_count();
+    for (int i = 0; i < nmods; i++) {
+        const MtModInfo *m = g_api->mod(i);
+        CmModFileStats s;
+        if (!m || m->state != MT_STATE_OK || !modloader_mod_file_stats(i, &s)) continue;
+        LOG("[loader] ownership: %s (%s): %d active, %d merged, %d shadowed, %d new\n",
+            m->name, m->id, s.active, s.merged, s.shadowed, s.new_files);
+    }
+    if (api_has_file_owner()) {
+        int merged = 0, from_layer = 0;
+        for (int i = 0; i < g_file_count; i++) {
+            const CmFileOwner *o = g_api->file_owner(i);
+            if (!o) continue;
+            if (o->merged) merged++;
+            if (o->from_layer) from_layer++;
+        }
+        LOG("[loader] ownership: %d resolved files (%d merged, %d from Ceus layers)\n", g_file_count, merged, from_layer);
+    }
+}

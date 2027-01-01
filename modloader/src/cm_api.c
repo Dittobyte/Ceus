@@ -134,6 +134,7 @@ CM_EXPORT const CmLoaderApi *ceus_modloader(uint32_t host_interface) {
         .mod_count = mod_count, .mod = mod, .mod_enable = mod_enable, .mod_allow = mod_allow, .mod_move = mod_move,
         .setting_count = setting_count, .setting = setting, .setting_get = setting_get, .setting_set = setting_set,
         .clash_count = cm_clash_count, .clash = cm_clash_at, .setting_default = setting_default,
+        .file_owner = cm_file_owner_at, .mod_file_stats = cm_mod_file_stats,
     };
     return host_interface == CM_INTERFACE ? &api : NULL;
 }

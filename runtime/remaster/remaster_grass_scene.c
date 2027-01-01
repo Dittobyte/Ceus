@@ -67,7 +67,7 @@ void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t 
     Foot old[REMASTER_GRASS_BODIES];
     memcpy(old, feet, sizeof old);
     if (!inter) select_feet(f->eye, player_id, ride_id);
-    float follow = 1.0f - expf(-f->time[1] / 0.19f);
+    float follow = remaster_still() ? 1.0f : 1.0f - expf(-f->time[1] / 0.19f);
     for (int i = 0; i < REMASTER_GRASS_BODIES && feet[i].id; i++) {
         Foot *p = feet+i;
         const Foot *q = NULL;

@@ -19,11 +19,15 @@ void main() {
     int view = int(pc.range.w);
     // (no conversion: what the game keeps in this picture is already what the screen shows, whatever its format says)
     vec3 original = texelFetch(picture, ivec2(gl_FragCoord.xy), 0).rgb;
+    if (view == 0 && pc.eye.w <= 0.) {
+        colour = vec4(clamp(original + (cell(gl_FragCoord.xy) - .5) / 255., 0., 1.), 1);
+        return;
+    }
     vec3 c = original;
     float depth = texture(sceneDepth, uv).r;
-    vec4 info = texelFetch(sunShare, ivec2(gl_FragCoord.xy), 0);
     float dusk = pc.sun.w, rain = pc.fog.w, much = mix(.8, 1., dusk);
     bool sky = isSky(depth);
+    vec4 info = (sky && view == 0) ? vec4(0.) : texelFetch(sunShare, ivec2(gl_FragCoord.xy), 0);
     vec3 p = world(uv, sky ? .5 : depth), ray = normalize(p - pc.eye.xyz);
     float metres = sky ? -1. : distance(p, pc.eye.xyz);
 
@@ -31,12 +35,11 @@ void main() {
     float facing = pow(max(0., dot(ray, pc.sun.xyz)), 4.);
     vec3 light = mix(vec3(1, .99, .90), vec3(1, .87, .61), dusk);
     vec3 rim = mix(mix(vec3(.83, .92, .95), vec3(.98, .56, .36), dusk), light, facing * .86);
-    // (land: a high mountain far away stays pale, it would stand in the deep blue of the sky above it)
-    vec3 air = mix(rim, mix(vec3(.18, .46, .79), vec3(.35, .29, .49), dusk), 1. - exp(-4.8 * clamp(ray.y, 0., sky ? 1. : mix(.12, .4, dusk))));
     float covered = sky ? 0. : step(.02, abs(metres - info.b) / max(metres, 1.));  // water, effects: not the paint below
 
     float patches = 1.;
     if (sky) {
+        vec3 air = mix(rim, mix(vec3(.18, .46, .79), vec3(.35, .29, .49), dusk), 1. - exp(-4.8 * clamp(ray.y, 0., 1.)));
         // The game's clouds stay: only the blue (noon) or the height (dusk) is tinted
         vec3 day = mix(c, air, .52);
         day = mix(day, c * vec3(1.02, 1., .985), smoothstep(.62, .80, c.r));
@@ -77,7 +80,11 @@ void main() {
         float close = (1. - exp(-max(0., d - 8.) / 85.)) * (.04 + mix(.20, .28, dusk) * much);
         float haze = 1. - (1. - close) * exp(-d * (.00084 + mix(.00135, .00096, dusk) * much) - low * much * mix(.36, .26, dusk));
         vec3 veil = mix(mix(vec3(.47, .63, .805), vec3(.57, .49, .595), dusk), rim, .23 * facing + .14 * low);
-        veil = mix(veil, air, .85 * smoothstep(510., 2240., d));
+        if (d > 510.) {
+            // (land: a high mountain far away stays pale, it would stand in the deep blue of the sky above it)
+            vec3 air = mix(rim, mix(vec3(.18, .46, .79), vec3(.35, .29, .49), dusk), 1. - exp(-4.8 * clamp(ray.y, 0., mix(.12, .4, dusk))));
+            veil = mix(veil, air, .85 * smoothstep(510., 2240., d));
+        }
         haze = min(haze, .9);  // (never a flat shape)
         if (covered > .5) {
             // Water keeps its own colours: a little tint far out and much less air than the land

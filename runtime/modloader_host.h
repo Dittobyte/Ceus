@@ -27,6 +27,14 @@ int modloader_files(const CmLayer *layers, int n);
 const CmFile *modloader_file(int i);
 int64_t modloader_read(int i, uint64_t offset, void *buf, uint64_t n);
 
+// Layer-ownership inspection (optional on older mod loader binaries: returns NULL / false when unsupported)
+int modloader_file_count(void);
+const CmFileOwner *modloader_file_owner(int i);
+int modloader_mod_count(void);
+const MtModInfo *modloader_mod(int i);
+bool modloader_mod_file_stats(int mod, CmModFileStats *out);
+void modloader_log_ownership(void);
+
 // The game's own files, for the library (services/fs.c). Valid from the making of the file table on.
 int fs_game_file_count(void);
 const char *fs_game_file_path(int i);

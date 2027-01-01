@@ -227,26 +227,31 @@ void seaPaint(inout vec4 paint, Water w, vec2 p, float px, float depth, float co
     float slope = sin(6.2831853*wave);
     float v = .46+.54*crest;
     float fade = smoothstep(.16,.66,depth);
-    float soft = .032+.78*px;
-    float width = .018+.077*crest*set;
-    float rim = 1.-smoothstep(width-soft,width+soft,abs(q));
-    float tip = 1.-smoothstep(.01-soft,.01+soft,abs(q+.22+.072*tear));
-    float spray = (.37*rim+.16*tip*smoothstep(-.1,.6,-chop))*crest*set*(1.-smoothstep(.45,1.12,depth))
-          * (1.-smoothstep(.057,.23,px))*fade;
+    float sprayMask = (1.-smoothstep(.45,1.12,depth))*(1.-smoothstep(.057,.23,px))*fade;
+    float spray = 0.;
+    if (sprayMask > 0.) {
+        float soft = .032+.78*px;
+        float width = .018+.077*crest*set;
+        float rim = 1.-smoothstep(width-soft,width+soft,abs(q));
+        float tip = 1.-smoothstep(.01-soft,.01+soft,abs(q+.22+.072*tear));
+        spray = (.37*rim+.16*tip*smoothstep(-.1,.6,-chop))*crest*set*sprayMask;
+    }
     float face = (.155*peak-.072*slope)*v*fade;
     // Use the vertical water column for one incoming brush stroke.
     // Keep the thin existing bank lines and silhouettes independent.
-    float d = depth*3.1-.69*s+.104*bend+.056*tear+.025*chop;
-    float run = (fract(d/(spacing*.34)+turn*2.+.5)-.5)*(spacing*.34);
     float bank = smoothstep(.10,.23,depth)*(1.-smoothstep(.42,1.21,depth));
     bank *= (1.-smoothstep(.034,.14,px))*smoothstep(.12,.25,contact);
-    float edge = .017+px*1.25;
-    float widthBank = .035+.072*crest;
-    float foam = 1.-smoothstep(widthBank-edge,widthBank+edge,abs(run));
-    float lace = 1.-smoothstep(.027-edge,.027+edge,abs(run-.37-.11*chop));
-    float white = (foam+.45*lace*smoothstep(-.34,.52,tear))*(.24+.76*crest);
-    spray = max(spray,.7896*white*bank*set);
-    face += .11*exp2(-run*run*1.6)*bank*set;
+    if (bank > 0.) {
+        float d = depth*3.1-.69*s+.104*bend+.056*tear+.025*chop;
+        float run = (fract(d/(spacing*.34)+turn*2.+.5)-.5)*(spacing*.34);
+        float edge = .017+px*1.25;
+        float widthBank = .035+.072*crest;
+        float foam = 1.-smoothstep(widthBank-edge,widthBank+edge,abs(run));
+        float lace = 1.-smoothstep(.027-edge,.027+edge,abs(run-.37-.11*chop));
+        float white = (foam+.45*lace*smoothstep(-.34,.52,tear))*(.24+.76*crest);
+        spray = max(spray,.7896*white*bank*set);
+        face += .11*exp2(-run*run*1.6)*bank*set;
+    }
     vec3 lighting = .62*w.sun+.75*w.ambient;
     vec3 pale = w.foam*(.58*lighting+.17);
     paint.rgb *= 1.+weight*face;
@@ -463,11 +468,13 @@ float sunAtBed(vec3 bed, vec3 sunDir) {
 }
 
 vec3 bedGlow(Water w, vec3 toEye, float depth, float t, float px) {
-    if (!LAYER(7) || depth >= 2.1 || toEye.y <= .001 || px >= .16) return vec3(0.);
-    vec3 bed = camera[19].xyz - toEye * (1. + depth / toEye.y);
+    if (!LAYER(7) || depth <= 0. || depth >= 2.1 || toEye.y <= .001 || px >= .16 || frame.look.w <= 0.) return vec3(0.);
     float fade = smoothstep(0., .09, depth) * (1. - smoothstep(.35, 2.1, depth));
     fade *= (1. - smoothstep(.04, .16, px)) * smoothstep(0., .45, w.sunDir.y);
+    if (fade <= 0.) return vec3(0.);
+    vec3 bed = camera[19].xyz - toEye * (1. + depth / toEye.y);
     float pattern = bedLight(bed.xz + depth*w.sunDir.xz, t, frame.look2.y);
+    if (pattern <= 0.) return vec3(0.);
     return w.sun * (frame.look.w * pattern * fade * sunAtBed(bed, w.sunDir));
 }
 
@@ -559,8 +566,10 @@ void main() {
                 wave.y *= 1.-smoothstep(0.,.5,steep);
                 arc = -1.;
             }
-            outer = outerFoam(p,t,px,wave.x,arc)*wave.y;
-            outer *= smoothstep(.004,.023,depth)*(1.-smoothstep(.85,1.12,reach));
+            if (wave.y > 0. && px < .10) {
+                outer = outerFoam(p,t,px,wave.x,arc)*wave.y;
+                outer *= smoothstep(.004,.023,depth)*(1.-smoothstep(.85,1.12,reach));
+            }
         }
         bedVisible = smoothstep(1.12,1.48,reach);
     }
@@ -576,8 +585,8 @@ void main() {
     float fog = sceneFog(toEye);
     painted.rgb = mix(painted.rgb, light[63].rgb, fog);
     vec3 glow = vec3(0.);
-    if (bedVisible > 0.) glow = bedGlow(w, toEye, depth, t, px) * ((1.-fog)*bedVisible);
-    glow *= 1. - smoothstep(.25, .75, pigment-depth);
+    float glowMask = (1.-fog)*bedVisible*(1. - smoothstep(.25, .75, pigment-depth));
+    if (glowMask > 0.) glow = bedGlow(w, toEye, depth, t, px) * glowMask;
 #ifdef SCENE
     vec3 scene = textureLod(sceneColor, sampleUV(screen, SCENE), 0.).rgb;
     vec3 caustic = glow * (scene*.7 + vec3(.10, .22, .24));

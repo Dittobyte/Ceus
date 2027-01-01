@@ -15,8 +15,17 @@ import zipfile
 import test_modloader_merge as make  # (files in the game's formats)
 
 ROOT = Path(__file__).resolve().parent.parent
-CC = shlex.split(os.environ.get('CC', 'clang')) + shlex.split(os.environ.get('CFLAGS', ''))
 WINDOWS = os.name == 'nt'
+
+
+def _split_env(name, default=''):
+    raw = os.environ.get(name, default)
+    if not raw:
+        return []
+    return [t.strip('"') for t in shlex.split(raw, posix=not WINDOWS)]
+
+
+CC = _split_env('CC', 'clang') + _split_env('CFLAGS')
 LIB = 'ceus-modloader.dll' if WINDOWS else 'libceus-modloader.so'
 MOD_LIB = 'bin/windows-x64/mod.dll' if WINDOWS else 'bin/linux-x64/mod.so'
 VERSION = (ROOT / 'modloader/VERSION').read_text().strip()
@@ -176,6 +185,10 @@ class Pc:
 
     def run(self, *commands, code=0, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith('CEUS_')}
+        if WINDOWS and CC:
+            cc_dir = Path(CC[0]).parent
+            if cc_dir.is_dir():
+                e['PATH'] = str(cc_dir) + os.pathsep + e.get('PATH', '')
         r = subprocess.run([str(self.exe), *commands], cwd=self.dir, env=e | {'CEUS_SETTINGS': str(self.dir / 'ceus.ini')} | env, capture_output=True,
                            encoding='utf-8', timeout=120)
         assert r.returncode == code, (commands, r.returncode, r.stdout[-1500:], r.stderr[-3000:])
@@ -582,6 +595,283 @@ def test_code(new, lib, mods):
     pc.run(code=9)
 
 
+REMASTER_STUBS = r'''
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "remaster/remaster_tree_density.h"
+#include "remaster/remaster_trees.h"
+#include "remaster/remaster_tree_variety.h"
+bool settings_remaster_trees(void) { return false; }
+int remaster_tree_density(void) { return 100; }
+int remaster_debris_amount(void) { return 0; }
+bool remaster_tree_load(const RemasterTreeMember *m, size_t n, const float *h, const uint8_t *r) { (void)m; (void)n; (void)h; (void)r; return false; }
+void remaster_tree_clear(void) {}
+void remaster_debris_select(int a) { (void)a; }
+bool remaster_tree_generate(const RemasterTreeFiles *f, int a, int p, int s, RemasterTreeField *o) { (void)f; (void)a; (void)p; (void)s; (void)o; return false; }
+void remaster_tree_free(RemasterTreeField *f) { (void)f; }
+FILE *remaster_tree_bounds_file(void) { return NULL; }
+bool remaster_variety_places(int a, const RemasterTreeField *f) { (void)a; (void)f; return false; }
+void remaster_variety_want_area(int a) { (void)a; }
+'''
+
+OWNERSHIP_PROBE = r'''
+#define main test_host_main
+#include "tools/test_modloader_host.c"
+#undef main
+
+int main(int argc, char **argv) {
+    (void)argc; (void)argv;
+    setvbuf(stdout, NULL, _IONBF, 0);
+#ifdef _WIN32
+    _set_fmode(_O_BINARY);
+#endif
+    plat_commit(MAIN_BASE, GAME_SIZE);
+    plat_commit(UNPACK & ~0xFFFull, 0x1000);
+    *(uint32_t *)(uintptr_t)UNPACK = 0xF81C0FFC;
+#ifdef _WIN32
+    assert(VirtualAlloc((void *)(uintptr_t)HLE_HEAP, HLE_HEAP_SIZE + HLE_HEAP_MODS, MEM_RESERVE, PAGE_READWRITE));
+#else
+    assert(mmap((void *)(uintptr_t)HLE_HEAP, HLE_HEAP_SIZE + HLE_HEAP_MODS, PROT_NONE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED);
+#endif
+    g_romfs_dir = "game";
+    modloader_boot();
+    printf("ACTIVE %d\n", modloader_active());
+    open_image();
+    int nf = modloader_file_count();
+    printf("FILE_COUNT %d\n", nf);
+    for (int i = 0; i < nf; i++) {
+        const CmFile *f = modloader_file(i);
+        const CmFileOwner *o = modloader_file_owner(i);
+        if (!o) {
+            printf("OWNER %d|NULL\n", i);
+        } else {
+            assert(f && o->path && !strcmp(f->path, o->path));
+            printf("OWNER %s|%s|%s|%d|%d|%d\n",
+                   o->path,
+                   o->owner_id ? o->owner_id : "NULL",
+                   o->owner_name ? o->owner_name : "NULL",
+                   o->contributors,
+                   (int)o->merged,
+                   (int)o->from_layer);
+        }
+    }
+    assert(modloader_file_owner(-1) == NULL);
+    assert(modloader_file_owner(nf) == NULL);
+    int nm = modloader_mod_count();
+    printf("MOD_COUNT %d\n", nm);
+    for (int i = 0; i < nm; i++) {
+        const MtModInfo *m = modloader_mod(i);
+        CmModFileStats s = {99, 99, 99, 99};
+        bool ok = modloader_mod_file_stats(i, &s);
+        printf("STATS %d|%s|%d|%d|%d|%d|%d\n",
+               i, m ? m->id : "NULL", (int)ok, s.active, s.merged, s.shadowed, s.new_files);
+    }
+    CmModFileStats bad = {7, 7, 7, 7};
+    assert(!modloader_mod_file_stats(-1, &bad) && bad.active == 0 && bad.merged == 0 && bad.shadowed == 0 && bad.new_files == 0);
+    bad = (CmModFileStats){7, 7, 7, 7};
+    assert(!modloader_mod_file_stats(nm, &bad) && bad.active == 0 && bad.merged == 0 && bad.shadowed == 0 && bad.new_files == 0);
+    assert(!modloader_mod_file_stats(0, NULL));
+    return 0;
+}
+'''
+
+OLD_ABI_LIB = r'''
+#include <stddef.h>
+#include <string.h>
+#include "modloader/src/cm_api.h"
+
+static MtModInfo g_mod = {
+    .id = "legacy", .name = "Legacy Mod", .version = "1.0.0", .authors = "",
+    .description = "Old ABI test", .license = "", .source = "legacy",
+    .sha256 = "", .message = "", .network = "", .tags = "", .conflicts = "",
+    .state = MT_STATE_OK, .enabled = 1, .load_index = 0,
+};
+static CmFile g_file = {.path = "top.bin", .size = 3, .host = NULL};
+
+static int l_start(const CmHostApi *h) { (void)h; return 1; }
+static int l_files(const CmLayer *layers, int n) { (void)layers; (void)n; return 1; }
+static const CmFile *l_file(int i) { return i == 0 ? &g_file : NULL; }
+static int64_t l_read(int i, uint64_t off, void *buf, uint64_t n) {
+    static const char data[] = "old";
+    if (i != 0 || off > 3) return -1;
+    uint64_t k = 3 - off < n ? 3 - off : n;
+    memcpy(buf, data + off, (size_t)k);
+    return (int64_t)k;
+}
+static int l_dispatch(uint64_t s, void *c) { (void)s; (void)c; return MT_CONTINUE; }
+static void l_void(void) {}
+static int l_mod_count(void) { return 1; }
+static const MtModInfo *l_mod(int i) { return i == 0 ? &g_mod : NULL; }
+static int l_ok_id_int(const char *id, int x) { (void)id; (void)x; return MT_OK; }
+static int l_ok_id(const char *id) { (void)id; return MT_OK; }
+static int l_zero_int(int m) { (void)m; return 0; }
+static const MtSettingInfo *l_setting(int m, int i) { (void)m; (void)i; return NULL; }
+static double l_zero_d(int m, int i) { (void)m; (void)i; return 0.0; }
+static int l_set_d(int m, int i, double v) { (void)m; (void)i; (void)v; return MT_OK; }
+static int l_zero(void) { return 0; }
+static const CmClash *l_clash(int i) { (void)i; return NULL; }
+static const CmFileOwner *l_poison_owner(int i) { (void)i; __builtin_trap(); }
+static bool l_poison_stats(int m, CmModFileStats *o) { (void)m; (void)o; __builtin_trap(); }
+
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+const CmLoaderApi *ceus_modloader(uint32_t v) {
+    static const CmLoaderApi api = {
+        .size = (uint32_t)(offsetof(CmLoaderApi, setting_default) + sizeof(double (*)(int, int))),
+        .interface_version = CM_INTERFACE,
+        .version = "0.9.0-old",
+        .start = l_start, .files = l_files, .file = l_file, .read = l_read,
+        .dispatch = l_dispatch, .frame = l_void, .save_written = l_void,
+        .mod_count = l_mod_count, .mod = l_mod,
+        .mod_enable = l_ok_id_int, .mod_allow = l_ok_id, .mod_move = l_ok_id_int,
+        .setting_count = l_zero_int, .setting = l_setting,
+        .setting_get = l_zero_d, .setting_set = l_set_d,
+        .clash_count = l_zero, .clash = l_clash, .setting_default = l_zero_d,
+        .file_owner = l_poison_owner, .mod_file_stats = l_poison_stats,
+    };
+    return v == CM_INTERFACE ? &api : NULL;
+}
+'''
+
+
+def test_ownership(new, lib, probe_exe, old_lib):
+    # Test file_owner(i), mod_file_stats(mod, &out), CEUS_MODS_OWNERSHIP=1, and host size-guard compatibility
+    pc = Pc(new(lib).dir, probe_exe, lib)
+    speed = make.config_make([('kSpeed', ['3.5', '1'], '0', '9')] + player[1:])
+    life = make.config_make(player[:2] + [('kLife', ['9', '5'], '0', '9')])
+    pc.put('mods.toml', 'order = ["fs-alpha", "beta", "fs-gamma"]\ndisabled = ["fs-gamma"]\n')
+    # alpha: single override (other.dat), shadowed (plain.txt), merged (CONFIG), new file (added.bin), packed file (t1.bin)
+    pc.put('alpha/romfs/bin/misc/other.dat', b'alpha-other')
+    pc.put('alpha/romfs/bin/misc/plain.txt', 'from alpha')
+    pc.put(f'alpha/romfs/{CONFIG}', speed)
+    pc.put('alpha/romfs/bin/new/added.bin', b'brand new')
+    pc.put('alpha/romfs/bin/things/t1.bin', b'loose-t1')
+    # beta: wins plain.txt over alpha (not merged), merges CONFIG with alpha, shadowed on top.bin by Ceus layer
+    pc.put('beta/mod.toml', manifest('beta', name='Beta Mod'))
+    pc.put('beta/romfs/bin/misc/plain.txt', 'from beta, longer than the game has it')
+    pc.put(f'beta/romfs/{CONFIG}', life)
+    pc.put('beta/romfs/top.bin', 'from beta')
+    # gamma: disabled -> 0 stats and does not contribute
+    pc.put('gamma/romfs/bin/misc/plain.txt', 'from disabled gamma')
+    # Ceus built-in layer ("seed"): overrides beta's top.bin, adds layer_only.bin
+    seed = pc.dir / 'seed'
+    pc.put('../seed/romfs/top.bin', 'seed')
+    pc.put('../seed/romfs/bin/layer_only.bin', 'layer-only')
+
+    pc.run(TEST_SEED=str(seed), CEUS_MODS_OWNERSHIP='1')
+    owners = {}
+    stats = {}
+    for line in pc.out.splitlines():
+        if line.startswith('OWNER '):
+            parts = line[6:].split('|')
+            owners[parts[0]] = (parts[1], parts[2], int(parts[3]), bool(int(parts[4])), bool(int(parts[5])))
+        elif line.startswith('STATS '):
+            parts = line[6:].split('|')
+            stats[parts[1]] = (bool(int(parts[2])), int(parts[3]), int(parts[4]), int(parts[5]), int(parts[6]))
+
+    # Single-mod override
+    assert owners['bin/misc/other.dat'] == ('fs-alpha', 'alpha', 1, False, False), owners['bin/misc/other.dat']
+    # Multi-mod override (shadowing without merging)
+    assert owners['bin/misc/plain.txt'] == ('beta', 'Beta Mod', 2, False, False), owners['bin/misc/plain.txt']
+    # Multi-mod merge
+    assert owners[CONFIG] == ('beta', 'Beta Mod', 2, True, False), owners[CONFIG]
+    # New file added by single mod
+    assert owners['bin/new/added.bin'] == ('fs-alpha', 'alpha', 1, False, False), owners['bin/new/added.bin']
+    # Loose override of a file inside a base-game pack
+    assert owners['bin/things/t1.bin'] == ('fs-alpha', 'alpha', 1, False, False), owners['bin/things/t1.bin']
+    # Synthesized pack entry has valid ownership aligned with file(i)
+    assert owners[PACK] == ('fs-alpha', 'alpha', 1, False, False), owners[PACK]
+    # Ceus built-in layer overrides mod (shadowing)
+    assert owners['top.bin'][0] == 'NULL' and owners['top.bin'][2:] == (2, False, True), owners['top.bin']
+    # Ceus built-in layer only file
+    assert owners['bin/layer_only.bin'][0] == 'NULL' and owners['bin/layer_only.bin'][2:] == (1, False, True), owners['bin/layer_only.bin']
+
+    # Exact per-mod stats: (ok, active, merged, shadowed, new_files)
+    assert stats['fs-alpha'] == (True, 4, 1, 1, 1), stats['fs-alpha']
+    assert stats['beta'] == (True, 2, 1, 1, 0), stats['beta']
+    assert stats['fs-gamma'] == (True, 0, 0, 0, 0), stats['fs-gamma']
+
+    # Concise per-mod ownership summary logged when CEUS_MODS_OWNERSHIP=1
+    pc.said(
+        '[loader] ownership: alpha (fs-alpha): 4 active, 1 merged, 1 shadowed, 1 new',
+        '[loader] ownership: Beta Mod (beta): 2 active, 1 merged, 1 shadowed, 0 new',
+        '[loader] ownership: 8 resolved files (1 merged, 2 from Ceus layers)',
+    )
+
+    # Synthesized .gfpak entry whose loose file was merged from two mods
+    pc_pack = Pc(new(lib).dir, probe_exe, lib)
+    t5 = packed['bin/things/t5.bin']
+    pc_pack.put('mods.toml', 'order = ["fs-a", "beta"]\n')
+    pc_pack.put('a/romfs/bin/things/t5.bin', b'A' + t5[1:])
+    pc_pack.put('beta/mod.toml', manifest('beta', name='Beta Mod'))
+    pc_pack.put('beta/romfs/bin/things/t5.bin', t5[:-1] + b'B')
+    pc_pack.run()
+    pack_owners = {}
+    for line in pc_pack.out.splitlines():
+        if line.startswith('OWNER '):
+            parts = line[6:].split('|')
+            pack_owners[parts[0]] = (parts[1], parts[2], int(parts[3]), bool(int(parts[4])), bool(int(parts[5])))
+    assert pack_owners['bin/things/t5.bin'] == ('beta', 'Beta Mod', 2, True, False), pack_owners['bin/things/t5.bin']
+    assert pack_owners[PACK] == ('beta', 'Beta Mod', 2, True, False), pack_owners[PACK]
+
+    # Host size-guard compatibility with an older CmLoaderApi (size stops at setting_default, poison pointers after)
+    pc_old = Pc(new(old_lib).dir, probe_exe, old_lib)
+    pc_old.put('legacy/romfs/top.bin', 'x')
+    pc_old.run(CEUS_MODLOADER=str(old_lib), CEUS_MODS_OWNERSHIP='1')
+    assert 'ACTIVE 1' in pc_old.out and 'FILE_COUNT 1' in pc_old.out, pc_old.out
+    assert 'OWNER 0|NULL' in pc_old.out, pc_old.out
+    assert 'STATS 0|legacy|0|0|0|0|0' in pc_old.out, pc_old.out
+    pc_old.said('[loader] ownership: unavailable (mod loader 0.9.0-old does not expose ownership API)')
+
+
+def test_atomic_state(new, lib):
+    # Atomic mods.toml save: no leftover .tmp files, valid reload after save, and original preserved on failure
+    pc = new(lib)
+    for m in 'abc':
+        pc.put(f'{m}/romfs/top.bin', m)
+    pc.put('mods.toml', 'order = ["fs-a", "fs-b", "fs-c"]\ndisabled = []\n')
+
+    # Normal save via disabling fs-c -> fs-b wins, no leftover .tmp files
+    pc.run('rows', 'set=mods.on.fs-c=0')
+    tmp_left = list((pc.dir / 'mods').glob('*.tmp*')) + list((pc.dir / 'mods/.loader').glob('*.tmp*'))
+    assert not tmp_left, tmp_left
+    saved_bytes = (pc.dir / 'mods/mods.toml').read_bytes()
+    assert b'disabled = ["fs-c"]' in saved_bytes, saved_bytes
+    assert pc.files()['top.bin'] == b'b'
+
+    # Simulate save failure: lock / protect mods.toml so atomic replace (Windows) or temp creation (POSIX) fails
+    toml_path = pc.dir / 'mods/mods.toml'
+    mods_dir = pc.dir / 'mods'
+    try:
+        if WINDOWS:
+            os.chmod(toml_path, 0o444)
+        else:
+            os.chmod(mods_dir, 0o555)
+        pc.run('rows', 'set=mods.on.fs-b=0')
+        pc.said('cannot write')
+        # Zero leftover .tmp files and original mods.toml untouched byte-for-byte
+        assert not list(mods_dir.glob('*.tmp*')), list(mods_dir.glob('*.tmp*'))
+        assert toml_path.read_bytes() == saved_bytes
+    finally:
+        if WINDOWS:
+            os.chmod(toml_path, 0o666)
+        else:
+            os.chmod(mods_dir, 0o755)
+
+    # Reload after failed save still sees fs-b active and fs-c disabled
+    assert pc.files()['top.bin'] == b'b'
+    # Subsequent save after restoring write permission succeeds cleanly with no leftover .tmp files
+    pc.run('rows', 'set=mods.on.fs-b=0')
+    assert not list(mods_dir.glob('*.tmp*')), list(mods_dir.glob('*.tmp*'))
+    assert pc.files()['top.bin'] == b'a'
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         d = Path(directory)
@@ -594,21 +884,40 @@ def main():
         (d / 'odd.c').write_text('#include "modloader/src/cm_api.h"\n' + ('__declspec(dllexport) ' if WINDOWS else '') + 'const CmLoaderApi *ceus_modloader(uint32_t v) { (void)v; return 0; }\n')
         odd = d / 'odd.bin'
         cc(*SO, '-I.', d / 'odd.c', '-o', odd)
+        (d / 'old_abi.c').write_text(OLD_ABI_LIB)
+        old_lib = d / ('old_' + LIB)
+        cc('-O1', '-Wall', *SO, '-I.', d / 'old_abi.c', '-o', old_lib)
         mods = {}
         for i in 1, 2, 3:
             mods[i] = d / f'mod{i}.bin'
             cc('-O1', '-Wall', *SO, f'-DMOD={i}', f'-I{core}/include', '-Wno-unused-function', 'tools/test_modloader_mod.c', '-o', mods[i])
+        stubs = d / 'remaster_stubs.c'
+        stubs.write_text(REMASTER_STUBS)
         exe = d / ('host.exe' if WINDOWS else 'host')
         cc('-O1', '-Wall', '-Wno-unused-function', '-Wno-format', '-D_FILE_OFFSET_BITS=64', *(['-DWIN32_LEAN_AND_MEAN'] if WINDOWS else []), '-Iruntime', 'tools/test_modloader_host.c',
-           'runtime/modloader_host.c', 'runtime/settings_api.c', '-o', exe, *(libs or ['-lpthread']))
+           'runtime/modloader_host.c', 'runtime/settings_api.c', stubs, '-o', exe, *(libs or ['-lpthread']))
+        probe_src = d / 'ownership_probe.c'
+        probe_src.write_text(OWNERSHIP_PROBE)
+        probe_exe = d / ('ownership_probe.exe' if WINDOWS else 'ownership_probe')
+        cc('-O1', '-Wall', '-Wno-unused-function', '-Wno-format', '-D_FILE_OFFSET_BITS=64', *(['-DWIN32_LEAN_AND_MEAN'] if WINDOWS else []), '-I.', '-Iruntime', probe_src,
+           'runtime/modloader_host.c', 'runtime/settings_api.c', stubs, '-o', probe_exe, *(libs or ['-lpthread']))
         for header in 'modloader/src/cm_api.h', 'runtime/modloader_host.h':
             subprocess.run([*CC, '-std=c++17', '-Wall', '-fsyntax-only', '-x', 'c++', header], cwd=ROOT, check=True, stderr=subprocess.DEVNULL)
         count = iter(range(1000))
         new = lambda lib_, game=None: Pc(d / f'pc{next(count)}', exe, lib_, game)
         assert romfs_read(romfs_make(GAME | INDEX)) == GAME | INDEX
-        for part in lambda: test_library(new, lib, odd), lambda: test_files(new, lib), lambda: test_order(new, lib), lambda: test_draw(new, lib), lambda: test_author(new, lib, cc), lambda: test_code(new, lib, mods):
+        for part in (
+            lambda: test_library(new, lib, odd),
+            lambda: test_files(new, lib),
+            lambda: test_order(new, lib),
+            lambda: test_draw(new, lib),
+            lambda: test_author(new, lib, cc),
+            lambda: test_code(new, lib, mods),
+            lambda: test_ownership(new, lib, probe_exe, old_lib),
+            lambda: test_atomic_state(new, lib),
+        ):
             part()
-    print('PASS: mod loader (library choice, game files, order, draw distance, settings, code mods)')
+    print('PASS: mod loader (library choice, game files, order, draw distance, settings, code mods, ownership, atomic state)')
 
 
 if __name__ == '__main__':

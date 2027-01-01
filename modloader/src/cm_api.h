@@ -52,6 +52,24 @@ typedef struct {
 // Two mods wanted different things in the same place
 typedef struct { const char *path, *what, *winner, *loser; } CmClash;
 
+// Who owns a resolved game file in the last `files` list
+typedef struct {
+    const char *path;                             // in the game (matches CmFile.path)
+    const char *owner_id;                         // winning mod id, or NULL for a Ceus built-in layer
+    const char *owner_name;                       // winning mod or layer name
+    int contributors;                             // total number of mods/layers touching this file
+    bool merged;                                  // true if file was merged from multiple sources rather than single-winner replacement
+    bool from_layer;                              // true if won by a Ceus built-in layer
+} CmFileOwner;
+
+// Per-mod file ownership summary from the last `files` call
+typedef struct {
+    int active;                                   // files this mod owns outright or participates in via merge
+    int merged;                                   // files where this mod was merged with others
+    int shadowed;                                 // files this mod provided that were completely overridden without merging
+    int new_files;                                // files added by this mod that did not exist in the base game
+} CmModFileStats;
+
 typedef struct {
     uint32_t size, interface_version;
     const char *version;                          // modloader/VERSION
@@ -82,6 +100,9 @@ typedef struct {
     int (*clash_count)(void);                     // of the last `files`
     const CmClash *(*clash)(int i);
     double (*setting_default)(int mod, int i);
+
+    const CmFileOwner *(*file_owner)(int i);      // aligned with `file(i)` index 0..n-1
+    bool (*mod_file_stats)(int mod, CmModFileStats *out);  // for `mod` index 0..mod_count()-1
 } CmLoaderApi;
 
 // The library's one export. NULL: it can't work with a host of this interface

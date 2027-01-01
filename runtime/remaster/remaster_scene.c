@@ -235,6 +235,7 @@ static float distance2(Contact p, const float eye[4]) {
 }
 
 static void ripple(Contact p, float strength) {
+    if (remaster_still()) return;
     Ring *ring = &scene.rings[scene.next++ % REMASTER_RINGS];
     *ring = (Ring){p.x, p.z, strength, scene.clock, p.id};
     if (trace) LOG("[remaster] ring %.2f %.2f strength %.1f at %.3f\n",
@@ -284,11 +285,12 @@ static void tick(const float eye[4], uint64_t player, uint64_t ride) {
     memcpy(scene.tracks, nearest, sizeof nearest);
 }
 static void water_frame(RemasterFrame *f, bool valid, int previous_area, uint64_t player_id, uint64_t ride_id,
-                        bool inter, float blend) {
+                        bool inter, float blend, bool still) {
     if (!valid || previous_area != scene.area) {
         memset(scene.tracks, 0, sizeof scene.tracks);
         memset(scene.rings, 0, sizeof scene.rings);
     }
+    if (still) memset(scene.rings, 0, sizeof scene.rings);
     Track previous[REMASTER_BODIES];
     memcpy(previous, scene.tracks, sizeof previous);
     if (valid && !inter) tick(f->eye, player_id, ride_id);
@@ -307,11 +309,13 @@ static void water_frame(RemasterFrame *f, bool valid, int previous_area, uint64_
         }
         memcpy(f->body[i], (float[]){p.x, p.z, p.radius, p.y}, 16);
     }
-    for (int i = 0; i < REMASTER_RINGS; i++) {
-        Ring r = scene.rings[i];
-        uint64_t age = scene.clock - r.born;
-        if (r.strength && age < RING_LIFE)
-            memcpy(f->ring[i], (float[]){r.x, r.z, f->time[0] - age / (float)FRAME_UNITS_PER_SECOND, r.strength}, 16);
+    if (!still) {
+        for (int i = 0; i < REMASTER_RINGS; i++) {
+            Ring r = scene.rings[i];
+            uint64_t age = scene.clock - r.born;
+            if (r.strength && age < RING_LIFE)
+                memcpy(f->ring[i], (float[]){r.x, r.z, f->time[0] - age / (float)FRAME_UNITS_PER_SECOND, r.strength}, 16);
+        }
     }
 }
 
@@ -331,17 +335,19 @@ static void advance(uint64_t modules) {
     RemasterFrame *f = &scene.frame;
     int previous_area = scene.area;
     memset(f, 0, sizeof *f);
+    const bool still = remaster_still();
     uint8_t loading = 0;
     if (!read_at(MAP_JUMP, &loading, 1)) loading = 1;
-    unsigned step = loading ? 0 : (unsigned)frame_rate_step_units();
+    unsigned step = (loading || still) ? 0 : (unsigned)frame_rate_step_units();
     scene.clock += step;
     bool eye = !loading && main_eye(f->eye);
     bool valid = !loading && field_area(modules) && eye;
     remaster_tree_select(valid && remaster_on("trees") ? scene.area : 0);
     // The shader mirrors drift at 4096 s, so it meets itself at 8192 s.
     // Keep absolute integer times for movement and rebase live ring births.
-    f->time[0] = (float)(scene.clock % (8192 * FRAME_UNITS_PER_SECOND)) / FRAME_UNITS_PER_SECOND;
-    f->time[1] = step / (float)FRAME_UNITS_PER_SECOND;
+    // In composed-still mode (CEUS_REMASTER_STILL=1), freeze animation time at t = 0.
+    f->time[0] = still ? 0.0f : (float)(scene.clock % (8192 * FRAME_UNITS_PER_SECOND)) / FRAME_UNITS_PER_SECOND;
+    f->time[1] = still ? 0.0f : step / (float)FRAME_UNITS_PER_SECOND;
     f->time[2] = (float)scene.area;
     f->time[3] = valid;
     uint64_t player = valid ? ptr(modules + 0x98) : 0;
@@ -391,7 +397,7 @@ static void advance(uint64_t modules) {
         if (!inter || !valid) { scene.obs_valid = false; scene.obs_entered = false; }
     }
     if (remaster_on("water")) {
-        water_frame(f, valid, previous_area, player_id, ride_id, inter, blend);
+        water_frame(f, valid, previous_area, player_id, ride_id, inter, blend, still);
     }
     if (trace && !inter && step && ((scene.clock / FRAME_TICK_UNITS) % (scene.count ? 3 : 15) == 0))
         LOG("[remaster] scene %.3f area %d valid %d field %d probes %u wet %u eye %.2f %.2f %.2f body %.2f %.2f r %.2f level %.2f\n",

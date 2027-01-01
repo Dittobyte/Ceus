@@ -194,6 +194,11 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
     static int last = -1;
     static Look start, current;
     static float blend;
+    bool still = remaster_still();
+    if (still) {
+        g->time[0] = 0.0f;
+        g->time[1] = 0.0f;
+    }
     float dt = fmaxf(0, g->time[1]);
     update(dt);
     if (area < 0 || area >= AREAS) area = 0;
@@ -202,7 +207,7 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
         blend = last < 0 ? 1 : 0;
     }
     last = g->time[3] ? area : -1;
-    blend = last < 0 ? 1 : fminf(1, blend + dt * .5f);
+    blend = (last < 0 || still) ? 1 : fminf(1, blend + dt * .5f);
     for (int i = 0; i < GROUPS; i++)
         for (int j = 0; j < 4; j++)
             current.v[i][j] = start.v[i][j] * (1 - blend) + looks[area].v[i][j] * blend;
@@ -231,8 +236,12 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
     // All coefficients of the travelling wave are multiples of 0.01.
     // Wrapping after 100 cycles preserves every harmonic.
     static double cycles;
-    if (g->time[3]) cycles = fmod(cycles + dt * (double)g->wind[2] / g->wind[3], 100.);
-    g->blade_shade[3] = (float)(cycles * 6.283185307179586);
+    if (still) {
+        g->blade_shade[3] = 0.0f;
+    } else {
+        if (g->time[3]) cycles = fmod(cycles + dt * (double)g->wind[2] / g->wind[3], 100.);
+        g->blade_shade[3] = (float)(cycles * 6.283185307179586);
+    }
     g->debug[0] = mode;
     g->debug[1] = layers;
     g->debug[2] = looks[area].v[OTHER][1];

@@ -89,6 +89,8 @@ typedef struct {
     uint8_t sink_used, sink_inputs, sink_input[6];
     Effect *fx;
     SDL_AudioStream *stream;
+    AudioPreroll preroll;
+    uint32_t preroll_ms;
     FILE *wav;
     uint32_t wav_bytes;
     pthread_t thread;
@@ -645,6 +647,30 @@ static void audio_thread_ends(volatile bool *ended) {
     pthread_mutex_unlock(&g_klock);
 }
 
+// Push leading silence frames into an SDL float stream while a preroll window is active,
+// then close the window so subsequent buffers stream continuously. Returns frames pushed.
+static uint32_t emit_preroll_silence(SDL_AudioStream *stream, AudioPreroll *p,
+                                     uint32_t rate, uint32_t ch) {
+    static const float zero[1024 * 6];
+    if (!stream || !p || rate == 0 || ch == 0 || ch > 6) return 0;
+    if (!audio_preroll_active(p)) return 0;
+    uint32_t max_frames = (uint32_t)(((uint64_t)AUDIO_PREROLL_MAX_MS * rate + 999) / 1000);
+    uint32_t want = audio_preroll_silence_frames(p, SDL_GetTicksNS(), rate, max_frames);
+    audio_preroll_close(p);
+    if (!want) return 0;
+    int queued = SDL_GetAudioStreamQueued(stream);
+    uint32_t queued_frames = queued > 0 ? (uint32_t)((uint64_t)queued / (ch * sizeof(float))) : 0;
+    if (queued_frames >= want) return 0;
+    uint32_t emit = want - queued_frames;
+    uint32_t done = 0;
+    while (done < emit) {
+        uint32_t n = emit - done > 1024 ? 1024 : emit - done;
+        if (!SDL_PutAudioStreamData(stream, zero, (int)(n * ch * sizeof(float)))) break;
+        done += n;
+    }
+    return done;
+}
+
 static void *renderer_tick(void *arg) {
     if (g_lab_clock) g_lab_clock->enter(NULL);
     Renderer *r = arg;
@@ -661,8 +687,8 @@ static void *renderer_tick(void *arg) {
         if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(r->stream), &dev, &dev_frames) && dev_frames > 0) {
             int t = (2 * dev_frames * (int)r->sample_rate / (dev.freq ? dev.freq : 48000) + (int)N) * 2 * (int)sizeof(float);
             if (t > target) target = t;
-            LOG("[audren] device %d Hz, %d frames/period; queue target %d samples\n", dev.freq, dev_frames,
-                target / (2 * (int)sizeof(float)));
+            LOG("[audren] device %d Hz, %d frames/period; queue target %d samples (preroll %u ms)\n", dev.freq, dev_frames,
+                target / (2 * (int)sizeof(float)), r->preroll_ms);
         }
     }
     while (!r->quit) {
@@ -680,19 +706,21 @@ static void *renderer_tick(void *arg) {
             next += (uint64_t)N * 1000000000ull / r->sample_rate;
         }
         pthread_mutex_lock(&r->lock);
-        if (r->state == 0) {
+        bool active = (r->state == 0);
+        if (active) {
             render_frame(r, out);
             r->elapsed_frames++;
         } else {
             memset(out, 0, frame_bytes);
         }
         pthread_mutex_unlock(&r->lock);
-        if (r->wav && r->state == 0) {
+        if (r->wav && active) {
             fwrite(out, 1, frame_bytes, r->wav);
             r->wav_bytes += frame_bytes;
             if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes); fflush(r->wav); }
         }
         if (r->stream) {
+            if (active) emit_preroll_silence(r->stream, &r->preroll, r->sample_rate, 2);
             audio_gain(&gain, out, N, 2, r->sample_rate, total_gain());
             SDL_PutAudioStreamData(r->stream, out, frame_bytes);
         }
@@ -981,8 +1009,20 @@ static void audio_renderer(Service *s, IpcReq *req, IpcResp *resp) {
     case 2: OUT(uint32_t, 0) = r->mix_buffers; resp_size(resp, 4); break;
     case 3: OUT(uint32_t, 0) = r->state; resp_size(resp, 4); break;
     case 4: case 10: request_update(r, req, resp); break;
-    case 5: r->state = 0; break;
-    case 6: r->state = 1; break;
+    case 5:
+        pthread_mutex_lock(&r->lock);
+        if (r->state != 0) {
+            r->state = 0;
+            if (r->stream) audio_preroll_start(&r->preroll, SDL_GetTicksNS(), r->preroll_ms);
+        }
+        pthread_mutex_unlock(&r->lock);
+        break;
+    case 6:
+        pthread_mutex_lock(&r->lock);
+        r->state = 1;
+        audio_preroll_close(&r->preroll);
+        pthread_mutex_unlock(&r->lock);
+        break;
     case 7: resp->copy_handles[resp->ncopy++] = r->event_r; break;
     case 8: break;
     case 9: OUT(uint32_t, 0) = 100; resp_size(resp, 4); break;
@@ -1052,6 +1092,8 @@ SERVICE("audren:u", audren_u) {
         r->chst = calloc(r->voices, sizeof(ChanState));
         r->mix = calloc(r->nmix, sizeof(Mix));
         r->fx = calloc(r->effects ? r->effects : 1, sizeof(Effect));
+        r->preroll_ms = audio_preroll_ms_from_env();
+        audio_preroll_close(&r->preroll);
         renderer_open_output(r);
         r->event = kernel_create_event_pair(&r->event_w, &r->event_r);
         if (g_lab_clock) g_lab_clock->start(NULL);
@@ -1073,6 +1115,9 @@ typedef struct AudioOut {
     uint32_t rate, channels, state;
     uint64_t tags[64], sizes[64], datas[64];
     SDL_AudioStream *stream;
+    AudioPreroll preroll;
+    uint32_t preroll_ms;
+    uint8_t preroll_pending;
     FILE *wav;
     uint32_t wav_bytes;
     int queued, released_n;
@@ -1161,8 +1206,8 @@ static void *audout_thread(void *arg) {
         // during shader builds. Set CEUS_AUDOUT_QUEUE_MS=0 for two periods.
         const char *qe = getenv("CEUS_AUDOUT_QUEUE_MS");
         target = audio_queue_bytes(a->rate, ch, dev.freq, dev_frames, qe ? atoi(qe) : 64);
-        LOG("[audout] queue: %d ms ahead of the device (period %d frames at %d Hz)\n",
-            (int)((int64_t)target * 1000 / (sizeof(float) * ch) / a->rate), dev_frames, dev.freq);
+        LOG("[audout] queue: %d ms ahead of the device (period %d frames at %d Hz, preroll %u ms)\n",
+            (int)((int64_t)target * 1000 / (sizeof(float) * ch) / a->rate), dev_frames, dev.freq, a->preroll_ms);
     }
     uint64_t starved = 0, starved_total = 0, starve_window = 0;  // (the device found the queue empty: an audible gap)
     AudioGain gain = {0};
@@ -1189,7 +1234,9 @@ static void *audout_thread(void *arg) {
             fwrite(data, 1, size, a->wav);
             a->wav_bytes += (uint32_t)size;
         }
+        uint32_t preroll_frames = 0;
         if (a->stream) {
+            preroll_frames = emit_preroll_silence(a->stream, &a->preroll, a->rate, ch);
             if (a->played && SDL_GetAudioStreamQueued(a->stream) <= 0) starved++, starved_total++;
             uint64_t t_ns = SDL_GetTicksNS();
             if (!starve_window) starve_window = t_ns;
@@ -1212,7 +1259,8 @@ static void *audout_thread(void *arg) {
         if (a->stream) {
             // a device that stops pulling (seen with PulseAudio) must not hold the buffer forever: the game's audio
             // thread waits for the release and everything else waits for it. Past a few buffers' time, let go.
-            uint64_t limit = SDL_GetTicksNS() + 4 * frames * 1000000000ull / (a->rate ? a->rate : 48000) + 100000000ull;
+            uint64_t rate = a->rate ? a->rate : 48000;
+            uint64_t limit = SDL_GetTicksNS() + (4 * frames + preroll_frames) * 1000000000ull / rate + 100000000ull;
             while (SDL_GetAudioStreamQueued(a->stream) > target && !a->quit) {
                 if (SDL_GetTicksNS() > limit) {
                     static int warned;
@@ -1264,11 +1312,25 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
     }
     switch (req->cmd) {
     case 0: OUT(uint32_t, 0) = a->state; resp_size(resp, 4); break;   // GetAudioOutState
-    case 1: case 2:  // Start / Stop
+    case 1: case 2: {  // Start / Stop
         pthread_mutex_lock(&a->lock);
+        uint32_t prev = a->state;
         a->state = req->cmd == 2;
+        if (prev != 0 && a->state == 0) {
+            if (a->queued > 0 && a->stream) {
+                audio_preroll_start(&a->preroll, SDL_GetTicksNS(), a->preroll_ms);
+                a->preroll_pending = 0;
+            } else {
+                audio_preroll_close(&a->preroll);
+                a->preroll_pending = 1;
+            }
+        } else if (a->state != 0) {
+            audio_preroll_close(&a->preroll);
+            a->preroll_pending = 1;
+        }
         pthread_mutex_unlock(&a->lock);
         break;
+    }
     case 3: case 7: {  // AppendAudioOutBuffer(tag) <- AudioOutBuffer {next, samples, capacity, size, offset}
         IpcBuf *b = in_buf(req, 0);
         uint64_t tag = IN(uint64_t, 0);
@@ -1286,6 +1348,10 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
             a->sizes[a->queued] = size ? size : 4096;
             a->datas[a->queued] = size ? data : 0;
             a->queued++;
+            if (a->state == 0 && a->preroll_pending) {
+                a->preroll_pending = 0;
+                if (a->stream) audio_preroll_start(&a->preroll, SDL_GetTicksNS(), a->preroll_ms);
+            }
         }
         pthread_mutex_unlock(&a->lock);
         break;
@@ -1325,6 +1391,8 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
         for (int i = 0; i < n; i++) if (a->released_n < 64) a->released[a->released_n++] = a->tags[i];
         a->queued = 0;
         a->flush_id++;
+        audio_preroll_close(&a->preroll);
+        a->preroll_pending = 1;
         if (a->stream) SDL_ClearAudioStream(a->stream);
         pthread_mutex_unlock(&a->lock);
         if (n) {
@@ -1362,6 +1430,9 @@ SERVICE("audout:u", audout_u) {
         a->channels = IN(uint16_t, 4) ? IN(uint16_t, 4) : 2;
         if (a->channels != 1 && a->channels != 2 && a->channels != 6) a->channels = 2;
         a->state = 1;
+        a->preroll_ms = audio_preroll_ms_from_env();
+        audio_preroll_close(&a->preroll);
+        a->preroll_pending = 1;
         pthread_mutex_init(&a->lock, NULL);
         a->event = kernel_create_event_pair(&a->ev_w, &a->ev_r);
         if (getenv("CEUS_AUDOUT_WAV")) a->wav = fopen(getenv("CEUS_AUDOUT_WAV"), "wb");

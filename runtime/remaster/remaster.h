@@ -2,6 +2,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define REMASTER_BINDING 24  // fragment set 1
 #define REMASTER_BODIES 8
@@ -22,6 +24,11 @@ typedef struct {
 extern const char remaster_areas[];
 void remaster_boot(void);
 bool remaster_on(const char *part);
+// Freeze remaster animation time cleanly at t = 0 when CEUS_REMASTER_STILL=1 (off by default).
+static inline bool remaster_still(void) {
+    const char *s = getenv("CEUS_REMASTER_STILL");
+    return s && !strcmp(s, "1");
+}
 void remaster_scene_boot(void);
 void remaster_scene_fill(RemasterFrame *f);
 void remaster_config_fill(RemasterFrame *f, int area);

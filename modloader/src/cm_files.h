@@ -17,6 +17,8 @@ void cm_files_show(const char *what, const char *out_dir);
 
 int cm_files_build(const CmLayer *layers, int n);
 const CmFile *cm_files_at(int i);
+const CmFileOwner *cm_file_owner_at(int i);
+bool cm_mod_file_stats(int mod, CmModFileStats *out);
 int64_t cm_files_read(int i, uint64_t offset, void *buf, uint64_t n);
 int cm_clash_count(void);
 const CmClash *cm_clash_at(int i);

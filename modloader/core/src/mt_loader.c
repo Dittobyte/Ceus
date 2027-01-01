@@ -6,6 +6,88 @@
 #include <ctype.h>
 #include <limits.h>
 #include <math.h>
+#include <stdatomic.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+static _Atomic unsigned g_state_tmp_seq;
+
+/* Durable atomic state-file write: write to a sibling .tmp file in the same directory, flush to disk, close, and atomically
+   replace the target. On any error, delete the .tmp file and leave any existing target untouched. */
+static int write_state_atomic(const char *path, const void *data, size_t n) {
+    if (!path) return -1;
+    unsigned seq = atomic_fetch_add_explicit(&g_state_tmp_seq, 1u, memory_order_relaxed);
+#ifdef _WIN32
+    char *tmp = mt_fmt("%s.%lu.%u.tmp", path, (unsigned long)GetCurrentProcessId(), seq);
+    int nw_tmp = MultiByteToWideChar(CP_UTF8, 0, tmp, -1, NULL, 0);
+    int nw_dst = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    wchar_t *wtmp = nw_tmp > 0 ? mt_alloc(sizeof *wtmp * (size_t)nw_tmp) : NULL;
+    wchar_t *wdst = nw_dst > 0 ? mt_alloc(sizeof *wdst * (size_t)nw_dst) : NULL;
+    if (!wtmp || !wdst ||
+        !MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wtmp, nw_tmp) ||
+        !MultiByteToWideChar(CP_UTF8, 0, path, -1, wdst, nw_dst)) {
+        free(wtmp), free(wdst), free(tmp);
+        return -1;
+    }
+    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        free(wtmp), free(wdst), free(tmp);
+        return -1;
+    }
+    int ok = 1;
+    const uint8_t *p = (const uint8_t *)data;
+    size_t left = n;
+    while (ok && left > 0) {
+        DWORD chunk = left > (1u << 30) ? (1u << 30) : (DWORD)left;
+        DWORD wrote = 0;
+        if (!WriteFile(h, p, chunk, &wrote, NULL) || wrote == 0) ok = 0;
+        else p += wrote, left -= wrote;
+    }
+    if (ok && !FlushFileBuffers(h)) ok = 0;
+    if (!CloseHandle(h)) ok = 0;
+    if (ok && !MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = 0;
+    if (!ok) DeleteFileW(wtmp);
+    free(wtmp), free(wdst), free(tmp);
+    return ok ? 0 : -1;
+#else
+    char *tmp = mt_fmt("%s.%lu.%u.tmp", path, (unsigned long)getpid(), seq);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) { free(tmp); return -1; }
+    int ok = 1;
+    const uint8_t *p = (const uint8_t *)data;
+    size_t left = n;
+    while (ok && left > 0) {
+        ssize_t wrote = write(fd, p, left);
+        if (wrote < 0) {
+            if (errno == EINTR) continue;
+            ok = 0;
+        } else if (wrote == 0) {
+            ok = 0;
+        } else {
+            p += (size_t)wrote, left -= (size_t)wrote;
+        }
+    }
+    if (ok) {
+        int sr;
+        while ((sr = fsync(fd)) < 0 && errno == EINTR) {}
+        if (sr < 0 && errno != EINVAL && errno != ENOTSUP) ok = 0;
+    }
+    if (close(fd) < 0) ok = 0;
+    if (ok && rename(tmp, path) != 0) ok = 0;
+    if (!ok) unlink(tmp);
+    free(tmp);
+    return ok ? 0 : -1;
+#endif
+}
 
 /* Strip the host parent prefix from any absolute path under the loader's folders so logs and messages never leak user names. */
 static void shorten_paths(const MtLoader *L, char *s) {
@@ -245,7 +327,7 @@ int mt_loader_save_list(MtLoader *L) {
     }
     mt_mkdirs(L->mods_dir);
     char *p = mt_path_join(L->mods_dir, "mods.toml");
-    int rc = mt_write_file(p, b.p, b.n);
+    int rc = write_state_atomic(p, b.p ? b.p : "", b.n);
     if (rc) mt_log(L, MT_LOG_ERROR, "cannot write %s", p);
     free(p);
     free(b.p);
@@ -262,7 +344,7 @@ static int save_known(MtLoader *L) {
     }
     mt_mkdirs(L->cache_dir);
     char *p = mt_path_join(L->cache_dir, "known-code.toml");
-    int rc = mt_write_file(p, b.p, b.n);
+    int rc = write_state_atomic(p, b.p ? b.p : "", b.n);
     free(p);
     free(b.p);
     return rc;
@@ -288,7 +370,7 @@ int mt_loader_trust_mod(MtLoader *L, const char *only) {
    stopped in it. Its code counts as new again, so it is held until the player allows it once more */
 void mt_starting(MtLoader *L, const char *id) {
     char *p = mt_path_join(L->cache_dir, "starting.txt");
-    if (id) mt_mkdirs(L->cache_dir), mt_write_file(p, id, strlen(id));
+    if (id) mt_mkdirs(L->cache_dir), write_state_atomic(p, id, strlen(id));
     else mt_remove_file(p);
     free(p);
 }
@@ -1046,7 +1128,7 @@ int mt_plan_write(MtLoader *L, const char *path) {
     mt_buf_fmt(&b, "# modtopia hooks 1\n# game %s\n# hash %s\n# module\toffset\tkind\tword\n", L->be.game_version ? L->be.game_version : "?", L->plan_hash);
     for (int i = 0; i < L->nplan; i++)
         mt_buf_fmt(&b, "%s\t%#llx\t%s\t%#010x\n", L->plan[i].module, (unsigned long long)L->plan[i].offset, kind_name(L->plan[i].kind), L->plan[i].word);
-    int rc = mt_write_file(path, b.p ? b.p : "", b.n);
+    int rc = write_state_atomic(path, b.p ? b.p : "", b.n);
     free(b.p);
     return rc;
 }
@@ -1186,13 +1268,30 @@ int mt_loader_set_enabled(MtLoader *L, const char *id, int on) {
     int rc;
     if (L->config_account[0]) rc = mt_profile_set_enabled(L, id, !!on);
     else {
-        int k = mt_strs_find(&L->disabled, id);
-        if (on && k >= 0) mt_strs_remove(&L->disabled, k);
-        if (!on && k < 0) mt_strs_add(&L->disabled, id);
-        for (int i = 0; i < L->nmods; i++)
-            if (!strcmp(L->mods[i]->m.id, id)) L->mods[i]->info.enabled = on;
-        if (mt_strs_find(&L->player_order, id) < 0) mt_strs_add(&L->player_order, id);
+        int was_disabled_at = mt_strs_find(&L->disabled, id);
+        int added_order = 0;
+        if (on && was_disabled_at >= 0) mt_strs_remove(&L->disabled, was_disabled_at);
+        if (!on && was_disabled_at < 0) mt_strs_add(&L->disabled, id);
+        if (mt_strs_find(&L->player_order, id) < 0) {
+            mt_strs_add(&L->player_order, id);
+            added_order = 1;
+        }
         rc = mt_loader_save_list(L);
+        if (rc) {
+            /* rollback in-memory state if mods.toml could not be saved */
+            if (on && was_disabled_at >= 0) mt_strs_insert(&L->disabled, was_disabled_at, id);
+            if (!on && was_disabled_at < 0) {
+                int cur = mt_strs_find(&L->disabled, id);
+                if (cur >= 0) mt_strs_remove(&L->disabled, cur);
+            }
+            if (added_order) {
+                int cur = mt_strs_find(&L->player_order, id);
+                if (cur >= 0) mt_strs_remove(&L->player_order, cur);
+            }
+        } else {
+            for (int i = 0; i < L->nmods; i++)
+                if (!strcmp(L->mods[i]->m.id, id)) L->mods[i]->info.enabled = on;
+        }
     }
     mt_conflict_marks(L);
     return rc;
@@ -1230,14 +1329,26 @@ void mt_loader_set_order(MtLoader *L, const char *const *ids, int n) {
     }
 }
 int mt_loader_move(MtLoader *L, const char *id, int delta) {
+    int added = 0;
     int k = mt_strs_find(&L->player_order, id);
-    if (k < 0) { mt_strs_add(&L->player_order, id); k = L->player_order.n - 1; }
+    if (k < 0) { mt_strs_add(&L->player_order, id); k = L->player_order.n - 1; added = 1; }
     int to = k + delta;
-    if (to < 0 || to >= L->player_order.n) return MT_ERR_STATE;
+    if (to < 0 || to >= L->player_order.n) {
+        if (added) mt_strs_remove(&L->player_order, k);
+        return MT_ERR_STATE;
+    }
     char *s = L->player_order.v[k];
     L->player_order.v[k] = L->player_order.v[to];
     L->player_order.v[to] = s;
-    return mt_loader_save_list(L);
+    int rc = mt_loader_save_list(L);
+    if (rc) {
+        /* rollback in-memory order if mods.toml could not be saved */
+        s = L->player_order.v[k];
+        L->player_order.v[k] = L->player_order.v[to];
+        L->player_order.v[to] = s;
+        if (added) mt_strs_remove(&L->player_order, k);
+    }
+    return rc;
 }
 
 static int collect_scope_mods(MtLoader *L, int flag, void (*fn)(void *user, const char *id_at_version), void *user) {
@@ -1328,7 +1439,7 @@ static void refuse_patch(MtLoader *L, const char *sha) {
     MtBuf b = {0};
     for (int i = 0; i < L->refused.n; i++) mt_buf_fmt(&b, "%s\n", L->refused.v[i]);
     char *p = mt_path_join(L->cache_dir, "patched/refused.txt");
-    mt_write_file(p, b.p, b.n);
+    write_state_atomic(p, b.p ? b.p : "", b.n);
     free(p), free(b.p);
 }
 
