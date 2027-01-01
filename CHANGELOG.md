@@ -17,7 +17,25 @@
 - **Crystal-clear water:** adds riverbed pebbles and softened underwater caustics to painted water.
 - **Universal painted grass and wind waves:** expands painted grass blades across terrain with darker, distinct hiding grass, traveling wind waves, and staggered foot trails behind moving characters.
 - **3-tier tree wind sway and foliage fixes:** upgrades trees with three-tier wind motion, a live **Tree sway** slider, reactive bush shake, fixed loose twigs, and a clean live toggle.
-- **Shadows:** adds GPU-tier shadow defaults (Standard, High, Ultra), depth-clamped tall-caster shadows, longer shadow fade distance, and rotated Vogel-disk soft shadow edges.
+- **Shadows:** adds GPU-tier shadow defaults (Standard, High, Ultra), optional four shadow cascades with PSSM splits, depth-clamped tall-caster shadows, longer shadow fade distance, and rotated Vogel-disk soft shadow edges.
+
+![Universal painted grass and wildflowers](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-universal-grass.jpg)
+
+**[Watch the video: three-tier tree wind sway](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-tree-sway.mp4)**
+
+![Woodland floor with fallen leaf carpet](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-leaf-carpet.jpg)
+
+![Crystal-clear water with riverbed pebbles and caustics](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-river-pebbles.jpg)
+
+**[Watch the video: riverbed pebbles and caustics](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-river-pebbles.mp4)**
+
+![Sculpted cliffs and mossy boulders](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-cliffs.jpg)
+
+![Rain-wet stone and reflective puddles](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-rain-puddles.jpg)
+
+![Snow dusting and frost on terrain](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-snow-dusting.jpg)
+
+![Painterly sky clouds and atmosphere](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.0-painterly-sky.jpg)
 
 ### Performance and frame pacing
 
