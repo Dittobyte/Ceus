@@ -7835,6 +7835,20 @@ static void draw_(CmdRec *r, bool indexed) {
         remaster_active = remaster_frame(&remaster_data);
         remaster_depth_frame(remaster_active);
         grass_active = remaster_grass_frame(&grass_data);
+        if (grass_active) {
+            if (veg_light.valid && veg_light.area == (int)grass_data.time[2]) {
+                memcpy(grass_data.sun_dir, veg_light.dir, 12);
+                grass_data.sun_dir[3] = (1.0f - veg_light.night) * fminf(1.0f, fmaxf(0.0f, veg_light.sun[3]));
+            } else if (remaster_data.sun_dir[3] > 0.0f) {
+                memcpy(grass_data.sun_dir, remaster_data.sun_dir, 12);
+                grass_data.sun_dir[3] = 1.0f;
+            } else {
+                grass_data.sun_dir[0] = 0.453f;
+                grass_data.sun_dir[1] = 0.805f;
+                grass_data.sun_dir[2] = 0.382f;
+                grass_data.sun_dir[3] = 1.0f;
+            }
+        }
         remaster_active |= grass_active;
         remaster_active |= veg_begin(&remaster_data);
         if (remaster_active && remaster_reload_due(SDL_GetTicks())) run_job(remaster_reload, NULL, NULL);

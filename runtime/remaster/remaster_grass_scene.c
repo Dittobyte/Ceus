@@ -2,6 +2,8 @@
 #include "remaster_grass.h"
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern uint64_t renderer_exec_frame(void);
@@ -16,14 +18,36 @@ typedef struct {
     float time[4], eye[4];
     float chest[4], riding;
     float body[REMASTER_GRASS_BODIES][4], trail[REMASTER_GRASS_BODIES][4];
+    float trail_pos[REMASTER_GRASS_TRAILS][4], trail_dir[REMASTER_GRASS_TRAILS][4];
 } Snapshot;
 
-// Only the two callbacks touch pending and feet, under the shared scene lock.
+typedef struct {
+    float pos[4]; // xyz (m), w = birth time s (0 unused)
+    float dir[4]; // xz normalized travel dir, y = radius m, w = base recovery duration s
+} TrailStamp;
+
+// Only the two callbacks touch pending, feet, and trail_ring, under the shared scene lock.
 // The renderer takes just the snapshot lock and never follows guest pointers.
 static Foot pending[256], feet[REMASTER_GRASS_BODIES];
+static TrailStamp trail_ring[REMASTER_GRASS_TRAILS];
+static unsigned trail_cursor;
+static float last_stamp_xyz[3];
+static bool has_last_stamp;
 static unsigned count;
 static Snapshot current, previous;
 static pthread_mutex_t snapshot_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int live_weather = 1;
+static float weather_cur[4];
+static bool weather_init;
+static int last_forced_weather;
+
+void remaster_grass_set_weather(int weather) {
+    atomic_store_explicit(&live_weather, (weather >= 1 && weather <= 8) ? weather : 1, memory_order_relaxed);
+}
+
+int remaster_grass_weather(void) {
+    return atomic_load_explicit(&live_weather, memory_order_relaxed);
+}
 
 void remaster_grass_observe(uint64_t id, const float xyz[3]) {
     if (!id) return;
@@ -60,14 +84,21 @@ void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t 
     Snapshot next = {.id = frame_id};
     memcpy(next.time, f->time, sizeof next.time);
     memcpy(next.eye, f->eye, sizeof next.eye);
-    if (!f->time[3] || current.time[2] != f->time[2]) {
+    const char *still_env = getenv("CEUS_REMASTER_STILL");
+    bool still = still_env && !strcmp(still_env, "1");
+    if (!f->time[3] || current.time[2] != f->time[2] || still) {
         memset(feet, 0, sizeof feet);
+        memset(trail_ring, 0, sizeof trail_ring);
+        trail_cursor = 0;
+        has_last_stamp = false;
         count = 0;
     }
     Foot old[REMASTER_GRASS_BODIES];
     memcpy(old, feet, sizeof old);
     if (!inter) select_feet(f->eye, player_id, ride_id);
-    float follow = 1.0f - expf(-f->time[1] / 0.19f);
+    float follow = still ? 1.0f : 1.0f - expf(-f->time[1] / 0.19f);
+    float primary_xyz[3] = {0}, primary_rad = 0.0f;
+    bool has_primary = false;
     for (int i = 0; i < REMASTER_GRASS_BODIES && feet[i].id; i++) {
         Foot *p = feet+i;
         const Foot *q = NULL;
@@ -89,8 +120,55 @@ void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t 
             next.chest[1] += p->id == player_id ? 1.05f : 1.8f;
             next.chest[3] = 1;
             next.riding = ride_id ? .35f : 0;
+            memcpy(primary_xyz, next.body[i], sizeof primary_xyz);
+            primary_rad = p->id == ride_id ? 1.15f : 0.85f;
+            has_primary = true;
         }
         next.trail[i][3] = 1;
+    }
+    // Persistent staggered-rebound footprint ring buffer for player/ride traversal.
+    if (!still && !inter && f->time[3] && has_primary && f->time[0] > 0.0f) {
+        if (!has_last_stamp) {
+            memcpy(last_stamp_xyz, primary_xyz, sizeof last_stamp_xyz);
+            has_last_stamp = true;
+        } else {
+            float dx = primary_xyz[0] - last_stamp_xyz[0];
+            float dy = primary_xyz[1] - last_stamp_xyz[1];
+            float dz = primary_xyz[2] - last_stamp_xyz[2];
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > 16.0f) {
+                // Teleport / cut: reset trail cleanly.
+                memset(trail_ring, 0, sizeof trail_ring);
+                trail_cursor = 0;
+                memcpy(last_stamp_xyz, primary_xyz, sizeof last_stamp_xyz);
+            } else if (d2 >= 0.35f * 0.35f) {
+                float hlen = sqrtf(dx * dx + dz * dz);
+                float dirx = hlen > 1e-4f ? dx / hlen : 0.0f;
+                float dirz = hlen > 1e-4f ? dz / hlen : 0.0f;
+                TrailStamp *st = &trail_ring[trail_cursor % REMASTER_GRASS_TRAILS];
+                st->pos[0] = primary_xyz[0];
+                st->pos[1] = primary_xyz[1];
+                st->pos[2] = primary_xyz[2];
+                st->pos[3] = f->time[0];
+                st->dir[0] = dirx;
+                st->dir[1] = primary_rad;
+                st->dir[2] = dirz;
+                st->dir[3] = 3.6f; // Base recovery duration (s); staggered per clump/blade in shader.
+                trail_cursor++;
+                memcpy(last_stamp_xyz, primary_xyz, sizeof last_stamp_xyz);
+            }
+        }
+        // Expire stamps well past the maximum staggered recovery window (~6.5 s).
+        for (int i = 0; i < REMASTER_GRASS_TRAILS; i++) {
+            float born = trail_ring[i].pos[3];
+            if (born > 0.0f && (f->time[0] < born || f->time[0] - born > 7.0f)) {
+                memset(&trail_ring[i], 0, sizeof trail_ring[i]);
+            }
+        }
+    }
+    for (int i = 0; i < REMASTER_GRASS_TRAILS; i++) {
+        memcpy(next.trail_pos[i], trail_ring[i].pos, sizeof next.trail_pos[i]);
+        memcpy(next.trail_dir[i], trail_ring[i].dir, sizeof next.trail_dir[i]);
     }
     pthread_mutex_lock(&snapshot_lock);
     if (current.id != frame_id) previous = current;
@@ -106,6 +184,8 @@ void remaster_grass_scene_fill(RemasterGrass *g) {
     memcpy(g->eye, s->eye, sizeof g->eye);
     memcpy(g->body, s->body, sizeof g->body);
     memcpy(g->trail, s->trail, sizeof g->trail);
+    memcpy(g->trail_pos, s->trail_pos, sizeof g->trail_pos);
+    memcpy(g->trail_dir, s->trail_dir, sizeof g->trail_dir);
     pthread_mutex_unlock(&snapshot_lock);
 }
 

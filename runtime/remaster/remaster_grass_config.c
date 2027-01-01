@@ -30,6 +30,7 @@ static const struct {
     {"blade_shade", BLADE, 0, 3, 0, 4}, {"tall_shade", TALL_SHADE, 0, 3, 0, 4},
     {"tall_sunny", TALL_SUNNY, 0, 3, 0, 4}, {"tall_blade", TALL_BLADE, 0, 3, 0, 4},
     {"tall_height", TALL_SHADE, 3, 1, .1f, 4}, {"width", SHAPE, 3, 1, .1f, 4},
+    {"bend", TALL_SUNNY, 3, 1, 0, 3}, {"translucency", TALL_BLADE, 3, 1, 0, 2},
     {"heading", WIND, 0, 1, -360, 360}, {"strength", WIND, 1, 1, 0, 2},
     {"speed", WIND, 2, 1, 0, 1000}, {"gust_size", WIND, 3, 1, 1, 10000},
     {"low_cut", SHAPE, 0, 1, 0, 100}, {"press", SHAPE, 1, 1, 0, 100},
@@ -64,6 +65,16 @@ static bool read_debug(const char *s, int *out, int max) {
     long n = strtol(s, &end, !strncmp(s, "0x", 2) || !strncmp(s, "0X", 2) ? 16 : 10);
     if (end == s || *end || n < 0 || n > max) return false;
     *out = (int)n;
+    return true;
+}
+
+static bool read_env_float(const char *name, float min, float max, float *out) {
+    const char *s = getenv(name);
+    if (!s || !*s) return false;
+    char *end;
+    float x = strtof(s, &end);
+    if (end == s || *end || !isfinite(x)) return false;
+    *out = fminf(max, fmaxf(min, x));
     return true;
 }
 
@@ -194,6 +205,12 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
     static int last = -1;
     static Look start, current;
     static float blend;
+    const char *still_env = getenv("CEUS_REMASTER_STILL");
+    bool still = still_env && !strcmp(still_env, "1");
+    if (still) {
+        g->time[0] = 0.0f;
+        g->time[1] = 0.0f;
+    }
     float dt = fmaxf(0, g->time[1]);
     update(dt);
     if (area < 0 || area >= AREAS) area = 0;
@@ -202,7 +219,7 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
         blend = last < 0 ? 1 : 0;
     }
     last = g->time[3] ? area : -1;
-    blend = last < 0 ? 1 : fminf(1, blend + dt * .5f);
+    blend = (last < 0 || still) ? 1 : fminf(1, blend + dt * .5f);
     for (int i = 0; i < GROUPS; i++)
         for (int j = 0; j < 4; j++)
             current.v[i][j] = start.v[i][j] * (1 - blend) + looks[area].v[i][j] * blend;
@@ -223,6 +240,9 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
     g->wind[1] = fminf(2, g->wind[1] * (float)player.wind / .3f);
     g->wind[2] *= player.speed / 72.f;
     g->wind[3] *= player.gust / 1750.f;
+    read_env_float("CEUS_GRASS_WIND_SPEED", 0.0f, 1000.0f, &g->wind[2]);
+    read_env_float("CEUS_GRASS_BEND", 0.0f, 3.0f, &g->tall_sunny[3]);
+    read_env_float("CEUS_GRASS_TRANSLUCENCY", 0.0f, 2.0f, &g->tall_blade[3]);
     g->eye[3] = current.v[OTHER][0] * (player.distance / 32.f);
     g->shape[2] *= player.distance / 32.f;
     g->shade[3] = player.height * .01f;
@@ -231,8 +251,12 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
     // All coefficients of the travelling wave are multiples of 0.01.
     // Wrapping after 100 cycles preserves every harmonic.
     static double cycles;
-    if (g->time[3]) cycles = fmod(cycles + dt * (double)g->wind[2] / g->wind[3], 100.);
-    g->blade_shade[3] = (float)(cycles * 6.283185307179586);
+    if (still) {
+        g->blade_shade[3] = 0.0f;
+    } else {
+        if (g->time[3]) cycles = fmod(cycles + dt * (double)g->wind[2] / g->wind[3], 100.);
+        g->blade_shade[3] = (float)(cycles * 6.283185307179586);
+    }
     g->debug[0] = mode;
     g->debug[1] = layers;
     g->debug[2] = looks[area].v[OTHER][1];
