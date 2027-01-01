@@ -192,7 +192,9 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
             sCliff.albedo = mix(sCliff.albedo, mossCol, mossAmt);
             sCliff.normal = normalize(mix(sCliff.normal, normalize(sCliff.normal + vec3(mn * 0.18, 0.22, -mn * 0.18)), mossAmt * 0.55));
             sCliff.rough = mix(sCliff.rough, 0.95, mossAmt);
-        }
+        }            if (groundCliffSculptEnabled(grass.variation.w))
+                sculptCliffFace(worldPos, baseN, dist, int(grass.time.z + 0.5), wOrig, sCliff);
+
         hwCliff = wCliff * (0.28 + 0.72 * sCliff.height);
     }
     if (wSoil > 0.004) {

@@ -33,3 +33,12 @@ bool remaster_rock_texture(uint64_t hash);
 
 // Wraps the live translated vertex or fragment shader for loose rocks.
 char *remaster_rock_source(bool vertex, const char *original);
+
+// Runtime toggle for sculpted cliffs, faceted boulders, and mossy boulder accents (CEUS_CLIFF_SCULPT=0/1).
+bool remaster_cliff_sculpt_enabled(void);
+float remaster_ground_shader_flag(bool ground_enabled);
+
+// Ecological mossy boulder accent CVM1 models.
+const char *remaster_boulder_moss_model(int variant);
+bool remaster_boulder_moss_name(const char *name);
+
