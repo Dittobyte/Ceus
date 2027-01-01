@@ -333,7 +333,10 @@ static void veg_sample_light(const Prog *p, int area) {
 
 
 static bool veg_begin(const RemasterFrame *scene) {
-    seeded_begin(scene->time[3] && scene->time[2] > 0 ? (int)scene->time[2]%6 : -1);
+    bool trees_on = remaster_on("trees");
+    remaster_variety_enable(trees_on);
+    if (trees_on) seeded_begin(scene->time[3] && scene->time[2] > 0 ? (int)scene->time[2]%6 : -1);
+    else seeded_bury(false);
     static bool initialized;
     static const char *compare;
     static unsigned poll;

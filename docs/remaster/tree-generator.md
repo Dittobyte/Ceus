@@ -4,9 +4,9 @@ title: Trees grown from a seed
 
 # Trees grown from a seed
 
-With **Trees** set to Painted, Ceus grows the ordinary trees itself while an area loads. Each kind of tree has a recipe. A recipe and a seed number give one tree: trunk, branches, roots and leaf cards. No tree model files are shipped for these kinds.
+With **Trees** set to Painted, Ceus grows the ordinary trees, weathered bare trees, standing poles and broken stumps itself while an area loads. Each kind has a recipe. A recipe and a seed number give one tree: trunk, branches, roots and (for leafy kinds) leaf cards. No tree model files are shipped for these kinds.
 
-Bare trees, poles, stumps and shrubs still use the painted model files in [Painted trees and flowers](trees.md). Trees that take part in the game are never replaced: trees that shake, trees with items or events, and the king trees.
+Shrubs, low snags/thorns and solid fallen logs still use the painted model files in [Painted trees and flowers](trees.md). Trees that take part in the game are never replaced: trees that shake, trees with items or events, and the king trees.
 
 ## Kinds
 
@@ -21,8 +21,13 @@ Bare trees, poles, stumps and shrubs still use the painted model files in [Paint
 | `rowan` | `plants_area02_tree02` |
 | `spire` | `plants_area02_tree09` |
 | `slim` | `plants_area02_tree06` |
+| `bare` | `plants_area02_tree05`, `plants_area02_tree10`, `plants_area02_tree11`, `plants_area03_tree02` |
+| `pole` | `plants_area03_tree03`, `plants_area03_tree06`, `plants_area05_tree04` |
+| `stump` | `plants_area03_tree05` |
 
-Each kind has 12 fixed seeds: three young trees, seven grown and two old. Players therefore all see the same trees.
+Each kind has 12 fixed seeds: three young trees, seven grown and two old. Players therefore all see the same trees. `bare`, `pole` and `stump` are wood-only recipes (no foliage cards) with weathered dry-bark U bands and snapped/broken top caps.
+
+Leafy kinds prune any limb whose leaf pad was dropped and aim interior twigs strictly inside their own leaf groups (conifers omit broadleaf end-twigs completely), preventing thin bare twigs from sticking out into the sky beside crowns. `round`, `snowcrown` and `spire` use wider pad spacing and lighter bridge foliage to keep natural sky gaps between leaf layers.
 
 ## Which tree stands where
 
@@ -34,7 +39,7 @@ The choice depends only on the position, rounded to millimetres. It does not cha
 - Only young trees stand under a king tree.
 - On a slope the tree sits deeper, at most 1.2 m, so that no root hangs in the air.
 
-Collision stays as the game has it. A trunk can be wider or narrower than the part that blocks the player.
+Collision stays as the game has it. Trunk chest radii are kept within 0.52 m (with tighter root flares) so trunks stay aligned with the game's original trunk colliders (up to 0.50 m).
 
 ## Loading
 
@@ -44,9 +49,9 @@ Collision stays as the game has it. A trunk can be wider or narrower than the pa
 4. A kind is shown once all its 12 trees are on the graphics card. Until then the game's original trees are drawn.
 5. In the next area, kinds that do not stand there are removed from graphics memory.
 
-If a kind cannot be grown, the log says so and the original trees stay. Turning Trees on while playing works at once. Extra trees, the free space around special trees and the larger draw bounds need a restart if Trees was off when Ceus started.
+If a kind cannot be grown, the log says so and the original trees stay. Turning Trees off while playing stops background tree growth when entering new areas (`remaster_variety_enable(false)`). Turning Trees on while playing starts growing the current area's kinds immediately; extra tree density still needs a restart.
 
-On the development PC a tree takes 6 to 8 ms and all 108 take 0.8 s on one thread. They use 215 MB together. An area uses at most four kinds, about 25 MB each.
+On the development PC a leafy tree takes 4 to 6 ms (wood-only kinds 0.1 to 1.2 ms) and all 144 take ~0.66 s on one thread. They use ~152 MB together (about 16–20 MB per leafy kind and 0.5–1.2 MB per wood-only kind). LOD 0 is capped at 13,500 triangles per tree, with 20-sided trunks, smarter upper-trunk/branch ring density and tighter card budgets.
 
 ## Distance and shadows
 
@@ -94,4 +99,4 @@ clang -O2 -std=gnu11 -march=x86-64-v3 -ffp-contract=off -Iruntime -o build/test_
 build/test_variety
 ```
 
-The first test grows seeds 1 to 20 of every kind and reads them with the game's own reader. With a folder as third argument it also writes the files. The second test checks the choice per place, the worker thread and the seed table.
+The first test grows seeds 1 to 20 (default 1 to 30) of every kind, reads them with the game's own reader, and audits every LOD and shadow mesh for NaNs/Infs, degenerate triangles, bounding limits and stray twigs/wood protruding past the foliage envelope. With a folder as third argument it also writes the files. The second test checks the choice per place, the worker thread, the live-toggle background growth gate and the seed table.

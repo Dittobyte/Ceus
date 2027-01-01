@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Models without an entry (bare trees, poles, stumps) and all special trees keep what they have.
+// Shrubs and all special trees (shaking, item, event, king) keep what they have.
 static const struct { const char *model; uint8_t kind; } replaced[] = {
     {"plants_area01_tree01", TREEGEN_OAK},     {"plants_tree04", TREEGEN_OAK},         {"plants_tree05", TREEGEN_OAK},
     {"plants_area01_tree02", TREEGEN_ROUND},   {"plants_area02_tree01", TREEGEN_ROUND},
@@ -15,6 +15,10 @@ static const struct { const char *model; uint8_t kind; } replaced[] = {
     {"plants_tree01", TREEGEN_PINE},           {"plants_area04_tree01", TREEGEN_PINE}, {"plants_area04_tree02", TREEGEN_PINE},
     {"plants_area05_tree01", TREEGEN_SNOWFIR}, {"plants_area05_tree03", TREEGEN_SNOWCROWN},
     {"plants_area02_tree02", TREEGEN_ROWAN},   {"plants_area02_tree09", TREEGEN_SPIRE}, {"plants_area02_tree06", TREEGEN_SLIM},
+    {"plants_area02_tree05", TREEGEN_BARE},    {"plants_area02_tree10", TREEGEN_BARE},  {"plants_area02_tree11", TREEGEN_BARE},
+    {"plants_area03_tree02", TREEGEN_BARE},
+    {"plants_area03_tree03", TREEGEN_POLE},    {"plants_area03_tree06", TREEGEN_POLE},  {"plants_area05_tree04", TREEGEN_POLE},
+    {"plants_area03_tree05", TREEGEN_STUMP},
 };
 int remaster_variety_kind(const char *model) {
     for (size_t i = 0; i < sizeof replaced / sizeof *replaced; i++)
@@ -28,24 +32,30 @@ enum { YOUNG, GROWN, OLD };
 static const uint8_t age_first[4] = {0, 3, 10, TREE_VARIANTS};
 typedef struct { uint8_t seed; float reach; } Variant;
 static const Variant variants[TREEGEN_KINDS][TREE_VARIANTS] = {
-    [TREEGEN_OAK] = {{2, 7.73f}, {4, 5.82f}, {10, 6.79f}, {1, 7.52f}, {3, 12.03f}, {5, 9.01f},
-        {7, 9.04f}, {8, 9.23f}, {9, 8.74f}, {11, 11.16f}, {6, 14.83f}, {12, 12.62f}},
-    [TREEGEN_SLIM] = {{4, 4.84f}, {10, 4.72f}, {11, 5.04f}, {1, 6.39f}, {2, 5.56f}, {3, 6.75f},
-        {5, 7.67f}, {6, 5.72f}, {8, 6.05f}, {9, 6.94f}, {7, 10.64f}, {20, 9.08f}},
-    [TREEGEN_BIRCH] = {{2, 4.15f}, {5, 3.93f}, {7, 3.34f}, {3, 6.07f}, {4, 5.74f}, {6, 4.71f},
-        {9, 5.80f}, {11, 4.06f}, {12, 4.37f}, {13, 4.84f}, {1, 7.40f}, {10, 7.79f}},
-    [TREEGEN_ROUND] = {{2, 4.84f}, {3, 5.45f}, {6, 4.94f}, {1, 7.64f}, {4, 6.66f}, {5, 7.86f},
-        {9, 7.48f}, {10, 6.50f}, {12, 7.13f}, {16, 7.63f}, {13, 11.33f}, {23, 10.32f}},
-    [TREEGEN_SPIRE] = {{6, 4.03f}, {7, 4.03f}, {8, 4.41f}, {2, 5.53f}, {3, 5.17f}, {4, 5.32f},
-        {5, 5.43f}, {13, 5.30f}, {14, 6.61f}, {16, 4.98f}, {1, 6.86f}, {10, 6.66f}},
-    [TREEGEN_PINE] = {{4, 4.15f}, {8, 2.68f}, {9, 2.71f}, {1, 6.57f}, {2, 5.84f}, {5, 4.14f},
-        {6, 5.33f}, {11, 5.07f}, {12, 5.08f}, {15, 5.19f}, {3, 8.48f}, {7, 9.02f}},
-    [TREEGEN_SNOWFIR] = {{2, 3.22f}, {7, 3.76f}, {12, 3.24f}, {3, 5.60f}, {5, 6.34f}, {6, 4.92f},
-        {8, 4.68f}, {9, 5.95f}, {10, 6.20f}, {11, 5.66f}, {1, 7.58f}, {4, 6.57f}},
-    [TREEGEN_ROWAN] = {{4, 4.84f}, {10, 4.72f}, {11, 5.04f}, {1, 6.39f}, {2, 5.56f}, {3, 6.75f},
-        {5, 7.67f}, {6, 5.72f}, {8, 6.05f}, {9, 6.94f}, {7, 10.64f}, {20, 9.08f}},
-    [TREEGEN_SNOWCROWN] = {{3, 3.94f}, {8, 5.02f}, {10, 4.27f}, {1, 9.14f}, {2, 6.69f}, {4, 8.59f},
-        {6, 7.05f}, {7, 6.66f}, {9, 5.88f}, {13, 6.99f}, {5, 8.83f}, {11, 11.08f}},
+    [TREEGEN_OAK] = {{2, 7.82f}, {4, 6.03f}, {10, 6.51f}, {1, 7.43f}, {3, 12.12f}, {5, 9.10f},
+        {7, 9.16f}, {8, 9.73f}, {9, 8.94f}, {11, 11.08f}, {6, 14.41f}, {12, 12.61f}},
+    [TREEGEN_SLIM] = {{4, 4.82f}, {10, 4.86f}, {11, 5.32f}, {1, 6.24f}, {2, 5.66f}, {3, 6.73f},
+        {5, 7.55f}, {6, 5.80f}, {8, 5.97f}, {9, 7.03f}, {7, 10.79f}, {20, 9.33f}},
+    [TREEGEN_BIRCH] = {{2, 4.16f}, {5, 3.95f}, {7, 3.38f}, {3, 6.15f}, {4, 5.63f}, {6, 4.60f},
+        {9, 5.90f}, {11, 4.11f}, {12, 4.45f}, {13, 4.76f}, {1, 7.55f}, {10, 8.07f}},
+    [TREEGEN_ROUND] = {{2, 4.65f}, {3, 5.61f}, {6, 4.60f}, {1, 7.76f}, {4, 6.30f}, {5, 7.73f},
+        {9, 6.84f}, {10, 6.50f}, {12, 7.01f}, {16, 7.53f}, {13, 11.15f}, {23, 10.10f}},
+    [TREEGEN_SPIRE] = {{6, 4.29f}, {7, 3.62f}, {8, 4.18f}, {2, 5.64f}, {3, 5.29f}, {4, 4.79f},
+        {5, 5.01f}, {13, 4.82f}, {14, 6.67f}, {16, 4.70f}, {1, 7.23f}, {10, 6.78f}},
+    [TREEGEN_PINE] = {{4, 4.54f}, {8, 2.99f}, {9, 3.12f}, {1, 7.02f}, {2, 6.18f}, {5, 4.74f},
+        {6, 5.66f}, {11, 5.43f}, {12, 5.41f}, {15, 5.63f}, {3, 8.91f}, {7, 9.46f}},
+    [TREEGEN_SNOWFIR] = {{2, 3.49f}, {7, 4.01f}, {12, 3.44f}, {3, 6.04f}, {5, 6.52f}, {6, 5.30f},
+        {8, 5.33f}, {9, 6.25f}, {10, 6.34f}, {11, 6.09f}, {1, 7.83f}, {4, 7.01f}},
+    [TREEGEN_ROWAN] = {{4, 4.82f}, {10, 4.86f}, {11, 5.32f}, {1, 6.24f}, {2, 5.66f}, {3, 6.73f},
+        {5, 7.55f}, {6, 5.80f}, {8, 5.97f}, {9, 7.03f}, {7, 10.79f}, {20, 9.33f}},
+    [TREEGEN_SNOWCROWN] = {{3, 4.18f}, {8, 4.65f}, {10, 4.36f}, {1, 7.95f}, {2, 6.61f}, {4, 8.17f},
+        {6, 6.43f}, {7, 6.70f}, {9, 6.06f}, {13, 6.41f}, {5, 9.14f}, {11, 11.43f}},
+    [TREEGEN_BARE] = {{4, 1.25f}, {6, 1.49f}, {7, 1.83f}, {1, 2.12f}, {2, 1.73f}, {3, 2.42f},
+        {5, 1.71f}, {9, 2.00f}, {10, 1.93f}, {11, 1.88f}, {8, 2.47f}, {28, 2.29f}},
+    [TREEGEN_POLE] = {{1, 0.50f}, {6, 0.45f}, {8, 0.55f}, {4, 1.96f}, {5, 2.39f}, {9, 0.76f},
+        {10, 1.77f}, {11, 1.69f}, {12, 1.78f}, {14, 0.89f}, {2, 1.14f}, {3, 1.49f}},
+    [TREEGEN_STUMP] = {{2, 0.94f}, {5, 1.20f}, {6, 1.04f}, {1, 1.53f}, {3, 1.55f}, {4, 1.46f},
+        {9, 1.39f}, {10, 1.29f}, {11, 1.14f}, {12, 1.15f}, {19, 1.38f}, {30, 1.88f}},
 };
 
 float remaster_variety_reach(int kind, int variant) { return variants[kind][variant].reach; }
@@ -253,11 +263,15 @@ void remaster_variety_pick(int area, int kind, const float (*world)[16], unsigne
 
 // IDLE -> WANTED (any thread) -> GROWN or FAILED (the worker) -> TAKEN (render thread) -> IDLE
 enum { IDLE, WANTED, GROWN_ALL, TAKEN, FAILED };
+static _Atomic bool variety_enabled = true;
 static _Atomic int state[TREEGEN_KINDS];
 static TreegenResult grown[TREEGEN_KINDS][TREE_VARIANTS];
 static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t work_ready = PTHREAD_COND_INITIALIZER;
 static bool worker_started;
+
+void remaster_variety_enable(bool on) { atomic_store(&variety_enabled, on); }
+bool remaster_variety_enabled(void) { return atomic_load(&variety_enabled); }
 
 static bool grow_kind(int kind) {
     for (int v = 0; v < TREE_VARIANTS; v++) {
@@ -301,7 +315,10 @@ void remaster_variety_want(unsigned kinds) {
     pthread_cond_signal(&work_ready);
     pthread_mutex_unlock(&work_lock);
 }
-void remaster_variety_want_area(int area) { remaster_variety_want(remaster_variety_kinds(area)); }
+void remaster_variety_want_area(int area) {
+    if (!atomic_load(&variety_enabled)) return;
+    remaster_variety_want(remaster_variety_kinds(area));
+}
 
 TreegenResult *remaster_variety_take(int kind, bool *failed) {
     int now = atomic_load(&state[kind]);

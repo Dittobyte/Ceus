@@ -7,7 +7,8 @@
 
 typedef enum {
     TREEGEN_OAK, TREEGEN_SLIM, TREEGEN_BIRCH, TREEGEN_ROUND, TREEGEN_SPIRE,
-    TREEGEN_PINE, TREEGEN_SNOWFIR, TREEGEN_ROWAN, TREEGEN_SNOWCROWN, TREEGEN_KINDS
+    TREEGEN_PINE, TREEGEN_SNOWFIR, TREEGEN_ROWAN, TREEGEN_SNOWCROWN,
+    TREEGEN_BARE, TREEGEN_POLE, TREEGEN_STUMP, TREEGEN_KINDS
 } TreegenKind;
 enum { TREEGEN_CROWNS = 24, TREEGEN_ANCHORS = 8 };
 typedef struct {
@@ -22,5 +23,6 @@ typedef struct {
 } TreegenResult;
 extern const char *const treegen_names[TREEGEN_KINDS];
 
+bool treegen_wood_only(TreegenKind kind);
 bool treegen_make(TreegenKind kind, uint32_t seed, TreegenResult *out);
 void treegen_free(TreegenResult *r);

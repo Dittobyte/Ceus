@@ -13,8 +13,8 @@ the original draw. Model and shader changes take effect after restarting Ceus.
 
 ## Controls
 
-To see the trees, open **Settings > Remaster** and enable Graphics remaster.
-Trees are Painted by default once it is on. Choose Original to go back. The developer flower hook is off.
+To try the trees, enable Graphics remaster and choose Painted under Trees.
+The tree switch defaults to Original. The developer flower hook is off.
 It requires a separate flower asset set and has no menu entry in this build.
 
 ```ini
@@ -101,12 +101,58 @@ use a single level. Trees grown from a seed have their own distances. Near trees
 cards, with solid filler used for distant trees or crowns without cards.
 
 The trees use a fixed green shade for oak and fir. The first value of
-`look13 = 0 .72 .77 .64` is reserved. The second and third
+`look13 = 0 .72 .77 .64` is reserved for runtime undergrowth bush wind shake
+gain (populated by `remaster_veg_frame`). The second and third
 values control bark and leaf relief. Use zero to disable either. The bark
 normal flattens at grazing angles and where the pixel footprint is wider
 than the groove. Leaf detail eases out with distance and mip level. The fourth
 value controls the fraction of close oak sprays omitted from shadows.
 The game lights trees without additive fill at every hour.
+
+## Weather-reactive wind sway and bush shake
+
+Painted trees and undergrowth bushes share a 3-tier procedural wind sway system
+in `tree.vert.glsl` driven by coherent world-space traveling gusts
+(`treeGust`) and calm lulls synced with the grass field:
+
+1. **Tier 1 — Trunk and crown cantilever bend** (all roles: wood, filler, leaf
+   cards, and cast shadows in `REMASTER_PASS == 1`): strictly pinned for
+   `localPos.y <= 0` so trunks never slide off game colliders, bending along a
+   `pow(clamp(localPos.y / 16.0, 0.0, 1.0), 1.85)` cantilever with
+   arc-length-preserving vertical drop (`L * (cos(theta) - 1)`). Scenery props
+   (logs, stumps, rocks with `world[1].w < 0`) never sway.
+2. **Tier 2 — Secondary branch and bough flex** (all roles and passes): radial
+   distance `length(localPos.xz)` drives smooth out-of-phase horizontal flex
+   and vertical limb bobbing gated above the trunk root.
+3. **Tier 3 — Leaf spray flutter and undergrowth bush shake**: leaf cards
+   (`role == 2`) flutter with gust-synced multi-harmonic motion and calm lulls;
+   `UNDERGROWTH` shrubs and tufts stay pinned at `localPos.y <= 0` while adding
+   gust-synced lean and storm leaf rustle on top of meadow displacement and
+   actor contact pushing.
+
+Weather multiplies wind strength via `remaster_trees_weather_wind(weather)`:
+
+| Weather | Multiplier |
+| :--- | :--- |
+| Fog, Drought | `0.65x` |
+| Sunny (default) | `1.00x` |
+| Cloudy | `1.25x` |
+| Rain, Snow | `1.75x` |
+| Rainstorm, Snowstorm | `2.60x` |
+
+### Controls and `trees.ini` tunables
+
+- `CEUS_TREE_SWAY` (float, default `1.0`, clamped `[0.0, 4.0]`): global sway
+  multiplier. Set `CEUS_TREE_SWAY=0` to turn tree sway and extra bush shake
+  completely off.
+- `CEUS_REMASTER_STILL=1`: freezes animation time, wind phases, and all sway
+  uniforms strictly to `0.0` so still captures remain 100% deterministic.
+- `trees.ini` supports a four-float `sway` entry in `[default]` or any area
+  section (default `sway = .48 .14 1.0 1.0`): trunk bend metres at 16 m height,
+  branch flex metres, leaf flutter gain, and undergrowth bush shake gain.
+  At runtime `remaster_veg_frame` pipes these into `veg.look[31].y` (trunk),
+  `veg.look[31].w` (branch), `veg.wind.x` (leaf flutter), and `veg.look[13].x`
+  (undergrowth bush shake).
 
 The game adds a rim light where a normal turns away from the camera. Seen
 from below, a crown would be white in the sun and cyan in the shade. For the
@@ -119,9 +165,11 @@ U from 32 to 48. The bark relief follows the same pattern.
 
 ## Tree sizes
 
-Ordinary trees are grown from a seed and come in 12 sizes and shapes per kind.
-See [Trees grown from a seed](tree-generator.md). Collision is unchanged, so a
-trunk can be wider or narrower than the area that blocks the player.
+Ordinary trees, weathered bare trees, poles and stumps are grown from a seed and
+come in 12 sizes and shapes per kind. See
+[Trees grown from a seed](tree-generator.md). Trunk chest radii stay within
+0.52 m (and tighter root flares) so trunks stay aligned with the game's original
+trunk colliders (up to 0.50 m). Collision itself stays under the game's control.
 
 ## Wood and crown colours
 
@@ -172,3 +220,11 @@ build/tree-test runtime/remaster/painted/trees/*.cvm
 The test checks file boundaries, invalid indices, orientation, scale,
 transition edges, shadow levels and fallback during pipeline warmup. It
 requires no game data and does not measure rendering speed.
+
+To verify the wind-sway vertex shader SPIR-V variants (`REMASTER_PASS = 0, 1, 2`,
+`UNDERGROWTH = 0, 1`, `SEEDED = 0, 1`), weather wind multipliers, `CEUS_TREE_SWAY`,
+and `CEUS_REMASTER_STILL=1` freeze behavior, run:
+
+```sh
+python tools/test_remaster_tree_sway.py
+```

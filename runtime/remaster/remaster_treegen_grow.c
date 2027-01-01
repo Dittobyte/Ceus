@@ -74,7 +74,7 @@ static void branch(Tree *t, Stream *r, int order, int parent, int knot, V3 d, do
             branch(t, r, order + 1, l->id, i + 1, s, next_length, inter);
         }
     }
-    leaf(t, r, l, size[order]);
+    if (!R->wood_only) leaf(t, r, l, size[order]);
 }
 
 // The limbs that leave each limb, in the order they grew.
@@ -99,8 +99,10 @@ static void weigh(Tree *t) {
     }
     for (int i = t->nlimb - 1; i >= 0; i--) {
         Limb *l = &t->limb[i];
+        if (l->dead) continue;
         // Bare limbs carry a little too, for the leaves they have lost.
-        double load = l->pad >= 0 && t->big[l->pad].rx > 0 ? t->big[l->pad].rx * t->big[l->pad].rx : .12;
+        double load = l->pad >= 0 && t->big[l->pad].rx > 0 ? t->big[l->pad].rx * t->big[l->pad].rx
+                    : t->R->wood_only ? .32 : .12;
         for (int k = l->n - 1; k >= 0; k--) {
             for (int c = 0; c < l->nkid; c++)
                 if (t->limb[l->kid[c]].knot == k) load += t->limb[l->kid[c]].load[0];
@@ -111,13 +113,20 @@ static void weigh(Tree *t) {
     double total = t->limb[0].load[1];
     for (int i = 0; i < t->nlimb; i++) {
         Limb *l = &t->limb[i];
+        if (l->dead) continue;
         int n = l->n;
         for (int k = 0; k < n; k++) l->r[k] = t->radius * tg_pow(l->load[k] / total, 1 / t->R->taper);
-        // The last piece runs out to a point inside the pad.
-        l->r[n - 1] = .012;
-        bool forks = false;
-        for (int c = 0; c < l->nkid; c++) forks |= t->limb[l->kid[c]].knot == n - 2;
-        if (n > 2 && !forks) l->r[n - 2] = maxd(.02, l->r[n - 2] * .78);
+        // The last piece runs out to a point inside the pad, or to a snapped top on poles/stumps.
+        if (!l->order && t->R->stump) {
+            l->r[n - 1] = l->r[1] * .86;
+        } else if (!l->order && t->R->pole) {
+            l->r[n - 1] = maxd(.035, l->r[1] * .28);
+        } else {
+            l->r[n - 1] = t->R->wood_only ? .018 : .012;
+            bool forks = false;
+            for (int c = 0; c < l->nkid; c++) forks |= t->limb[l->kid[c]].knot == n - 2;
+            if (n > 2 && !forks) l->r[n - 2] = maxd(.02, l->r[n - 2] * .78);
+        }
     }
 }
 
@@ -196,6 +205,7 @@ static void bridge_pads(Tree *t, Stream *r) {
     int full = t->npad;
     for (int i = 0; i < t->nlimb; i++) {
         Limb *l = &t->limb[i];
+        if (l->dead) continue;
         if (l->order != 1 && l->order != 2) continue;
         int n = l->n - 1;
         for (int k = (int)ceil(n * .42); k < n; k++) for (int j = 0; j < 2; j++) {
@@ -229,11 +239,14 @@ static void finish(Tree *t, const int *kept, int nkept) {
     b.start = next(&r) * TG_TAU;
     for (int i = 0; i < t->nlimb; i++) {
         Limb *l = &t->limb[i];
+        if (l->dead) continue;
         for (int k = 0; k < l->n; k++) l->p[k] = bend(t, &b, l->p[k]);
         curve(t, l, l->order < 2 ? 3 : l->order < 3 ? 2 : 1);
     }
-    for (int i = 1; i < t->nlimb; i++) t->limb[i].knot *= t->limb[t->limb[i].parent].cut;
+    for (int i = 1; i < t->nlimb; i++)
+        if (!t->limb[i].dead) t->limb[i].knot *= t->limb[t->limb[i].parent].cut;
 
+    if (t->R->wood_only) return;
     if (t->R->layers) tg_conifer_groups(t, &r);
     else {
         for (int i = 0; i < nkept; i++) fill_pad(t, &r, &b, kept[i]);
@@ -308,7 +321,57 @@ static void fork_tree(Tree *t, Stream *r, double reach) {
         p = mad(p, dir, rise * range(r, .78, 1.16) / maxd(.75, dir.y));
         point(t, trunk, p);
     }
-    leaf(t, r, trunk, 1.06);
+    if (!R->wood_only) leaf(t, r, trunk, 1.06);
+}
+
+// Short weathered stump: one fluted trunk with slight lean, no limbs.
+static void stump_tree(Tree *t, Stream *r) {
+    const Recipe *R = t->R;
+    Limb *trunk = tg_limb(t, 0, -1, 0);
+    double H = t->height, heading = next(r) * TG_TAU, lean = at_age(R->lean, t->age) * RAD;
+    V3 dir = unit(v3(tg_sin(heading) * tg_sin(lean), 1, tg_cos(heading) * tg_sin(lean)));
+    point(t, trunk, v3(0, -.55, 0));
+    point(t, trunk, v3(0, 0, 0));
+    point(t, trunk, mad(v3(0, 0, 0), dir, H * .52));
+    point(t, trunk, mad(v3(0, 0, 0), dir, H));
+}
+
+// Tall weathered pole: slightly kinked trunk with a few short broken upper forks.
+static void pole_tree(Tree *t, Stream *r, double reach) {
+    const Recipe *R = t->R;
+    double H = t->height, clear = t->clear, age = t->age, inter = at_age(R->internode, age);
+    Limb *trunk = tg_limb(t, 0, -1, 0);
+    double heading = next(r) * TG_TAU, lean = at_age(R->lean, age) * RAD;
+    V3 dir = unit(v3(tg_sin(heading) * tg_sin(lean), 1, tg_cos(heading) * tg_sin(lean)));
+    V3 p = {0, 0, 0};
+    point(t, trunk, v3(0, -.55, 0));
+    point(t, trunk, p);
+    int segs = (int)maxd(3, roundi(H / maxd(1.2, inter)));
+    double step = H / segs, az = next(r) * TG_TAU;
+    for (int i = 0; i < segs && !t->bad; i++) {
+        V3 axis = turn(across(v3(1, 0, 0), dir), dir, next(r) * TG_TAU);
+        if (i) {
+            double angle = at_age(R->kink, age) * RAD * range(r, .4, 1);
+            dir = unit(add(turn(dir, axis, angle), mul(TG_UP, .22)));
+        }
+        p = mad(p, dir, step / maxd(.8, dir.y));
+        point(t, trunk, p);
+        if (p.y >= clear && i + 1 < segs && next(r) < .45) {
+            az += 2.39996 + spread(r, .6);
+            double steep = range(r, R->steep[1], R->steep[0]) * RAD;
+            V3 out = {tg_sin(az), 0, tg_cos(az)};
+            V3 d = unit(add(mul(out, tg_sin(steep)), mul(TG_UP, tg_cos(steep))));
+            double blen = clampd(reach * range(r, .45, .95), .5, 1.8);
+            Limb *b = tg_limb(t, 1, 0, trunk->n - 1);
+            if (!t->bad) {
+                point(t, b, p);
+                V3 mid = mad(p, d, blen * .55);
+                point(t, b, mid);
+                V3 d2 = unit(add(d, v3(spread(r, .35), range(r, .05, .35), spread(r, .35))));
+                point(t, b, mad(mid, d2, blen * .45));
+            }
+        }
+    }
 }
 
 // Long upper limbs can overshoot. Press the crown down to the tree's height.
@@ -338,7 +401,11 @@ static int fit_pads(Tree *t, int *kept) {
         a->low = t->walk && from < 3.2 + a->rx ? 5.15 : .9;
         double lift = a->low + a->ry * .45 - a->c.y;
         if (lift > a->ry * .8 && lift > 0) a->rx = 0;
-        else if (lift > 0) a->c = mad(a->c, TG_UP, lift);
+        else if (lift > 0) {
+            a->c = mad(a->c, TG_UP, lift);
+            Limb *l = &t->limb[a->limb];
+            if (l->order > 0 && l->n >= 2) l->p[l->n - 1].y += lift;
+        }
         if (a->rx > 0) order[n++] = a;
     }
     qsort(order, n, sizeof *order, larger_pad);
@@ -354,9 +421,43 @@ static int fit_pads(Tree *t, int *kept) {
         if (fit < .62) { a->rx = 0; continue; }
         a->rx *= fit;
         a->ry *= fit;
+        // Keep the limb tip tucked inside the pad after any shrink.
+        Limb *l = &t->limb[a->limb];
+        if (l->order > 0 && l->n >= 2) {
+            V3 *tip = &l->p[l->n - 1];
+            if (tip->y < a->c.y - a->ry * .30) tip->y = a->c.y - a->ry * .30;
+        }
         kept[nkept++] = (int)(a - t->big);
     }
     return nkept;
+}
+
+// Prune limbs whose leaf pad was dropped and that carry no live descendants, and trim any bare
+// tail extending past a limb's last live fork so no leafless sticks poke out into the sky.
+static void prune_dead(Tree *t) {
+    bool *alive = tg_alloc(t->mem, t->nlimb * sizeof(bool));
+    for (int i = t->nlimb - 1; i >= 0; i--) {
+        Limb *l = &t->limb[i];
+        bool has_pad = l->pad >= 0 && t->big[l->pad].rx > 0;
+        int last_knot = -1;
+        for (int c = 0; c < l->nkid; c++) {
+            int cid = l->kid[c];
+            if (alive[cid] && t->limb[cid].knot > last_knot) last_knot = t->limb[cid].knot;
+        }
+        if (i > 0 && !has_pad && last_knot < 0) {
+            l->dead = true;
+            continue;
+        }
+        alive[i] = true;
+        if (!has_pad && last_knot > 0 && last_knot + 1 < l->n) l->n = last_knot + 1;
+    }
+    for (int i = 0; i < t->nlimb; i++) {
+        Limb *l = &t->limb[i];
+        int m = 0;
+        for (int c = 0; c < l->nkid; c++)
+            if (!t->limb[l->kid[c]].dead) l->kid[m++] = l->kid[c];
+        l->nkid = m;
+    }
 }
 
 void tg_grow(Tree *t, double age) {
@@ -373,7 +474,19 @@ void tg_grow(Tree *t, double age) {
     t->clear = at_age(R->clear, age) * range(&r, .92, 1.10);
     t->walk = age >= R->walk;
     t->padR = at_age(R->pad, age);
-    if (R->layers) {
+    if (R->stump) {
+        stump_tree(t, &r);
+        if (t->bad) return;
+        link_kids(t);
+    } else if (R->pole) {
+        pole_tree(t, &r, reach);
+        if (t->bad) return;
+        link_kids(t);
+    } else if (R->wood_only) {
+        fork_tree(t, &r, reach);
+        if (t->bad) return;
+        link_kids(t);
+    } else if (R->layers) {
         // Boughs cannot be lifted like pads, so a walkable conifer starts high enough for its
         // lowest boughs to hang.
         tg_conifer(t, &r, t->height, t->walk ? maxd(t->clear, 6.5) : t->clear, reach);
@@ -385,6 +498,7 @@ void tg_grow(Tree *t, double age) {
         link_kids(t);
         press_crown(t);
         nkept = fit_pads(t, kept);
+        prune_dead(t);
     }
     weigh(t);
     finish(t, kept, nkept);
@@ -428,8 +542,10 @@ void tg_conifer(Tree *t, Stream *r, double H, double clear, double reach) {
             point(t, b, from);
             for (int k = 1; k <= n; k++) {
                 double s = (double)k / n;
-                point(t, b, add(mad(mad(from, out, length * s), side, sway * tg_sin(TG_PI * s)),
-                                mul(TG_UP, length * rise * s - sag * tg_sin(TG_PI * .72 * s))));
+                V3 pt = add(mad(mad(from, out, length * s), side, sway * tg_sin(TG_PI * s)),
+                            mul(TG_UP, length * rise * s - sag * tg_sin(TG_PI * .72 * s)));
+                if (pt.y < .95) pt.y = .95;
+                point(t, b, pt);
             }
             conifer_pad(t, r, b, b->p[n - 1], length * .42);
         }
@@ -445,7 +561,7 @@ void tg_conifer_groups(Tree *t, Stream *r) {
         V3 a = l->p[0], b = l->p[n];
         if (!l->order) {
             for (int i = 0; i < 3; i++)
-                tg_group(t, r, l, b, v3(b.x, b.y - .35 - .5 * i, b.z), .34 + .16 * i, .4, .9,
+                tg_group(t, r, l, b, v3(b.x, b.y - .15 - .48 * i, b.z), .42 + .16 * i, .45, .9,
                          v3(tg_sin(i * 2.4), .9, tg_cos(i * 2.4)));
             continue;
         }
@@ -453,12 +569,13 @@ void tg_conifer_groups(Tree *t, Stream *r) {
         V3 dir = unit(v3(b.x - a.x, 0, b.z - a.z)), side = {dir.z, 0, -dir.x};
         int count = (int)maxd(2, roundi(length * 1.35));
         for (int i = 0; i < count; i++) {
-            double f = lerpd(.30, 1, (i + .5) / count), x = f * n;
+            double f = count > 1 ? lerpd(.30, 1.0, (double)i / (count - 1)) : 1.0, x = f * n;
             int k = (int)mind(n - 1, floor(x));
             V3 foot = mix(l->p[k], l->p[k + 1], x - k);
-            double wide = length * .24 * (1.25 - f), s = i % 2 ? 1 : -1;
-            double rx = maxd(.42, mind(1.25, length * lerpd(.25, .17, f))) * range(r, .85, 1.15);
-            double aside = s * wide * range(r, .3, 1), above = spread(r, .06) * length;
+            double wide = length * .22 * (1.12 - f), s = i % 2 ? 1 : -1;
+            double rx = maxd(.46, mind(1.25, length * lerpd(.25, .18, f))) * range(r, .85, 1.15);
+            double aside = (i == count - 1) ? 0 : s * wide * range(r, .3, 1);
+            double above = spread(r, .05) * length;
             V3 c = add(foot, add(mul(side, aside), v3(0, above, 0)));
             tg_group(t, r, l, foot, c, rx, rx * t->R->flat, .9, unit(add(dir, mul(side, s * .55 * (1.2 - f)))));
         }

@@ -6,7 +6,7 @@
 
 // Share of the cards each level draws, and their growth in exchange. From level 2 on every card
 // shows the picture with the smallest leaves.
-static const double KEEP[3] = {1, .5, .19}, GROW[3] = {1, 1.38, 2.05}, SHIFT[3] = {0, .12, .34};
+static const double KEEP[3] = {1, .44, .16}, GROW[3] = {1, 1.44, 2.15}, SHIFT[3] = {0, .12, .34};
 static const double FOLD = .10;
 
 // Where a point lies in the crown: -1 to 1 sideways and from foot to top.

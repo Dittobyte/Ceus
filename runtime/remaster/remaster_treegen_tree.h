@@ -32,6 +32,7 @@ typedef struct {
     int leaf_kind, wood_kind, bark;   // palette kinds, and the U band of the bark
     double grain[2];
     bool layers;                      // conifer: rings of boughs instead of forking limbs
+    bool wood_only, pole, stump;      // dead bare trees, weathered poles, broken stumps
     double gap[2], boughs[2], rise[2], sag[2], hang;
 } Recipe;
 extern const Recipe tg_recipes[TREEGEN_KINDS];
@@ -52,7 +53,7 @@ typedef struct {
     double first;         // length of the first straight piece
     Flute flute[7];
     Ridge *ridge;
-    bool has_twigs;
+    bool has_twigs, dead;
     double twig[6];
 } Limb;
 typedef struct { int limb; V3 foot, dir, c; double rx, ry, turn, wave[3], low; } Pad;
