@@ -10,7 +10,7 @@ characters, Pokémon and HUD keep their look. Off by default.
 
 ## Setting
 
-**Settings > Graphics > Light**: `Original` or `Painted`. It needs the **Graphics remaster** switch. In `ceus.ini`:
+**Settings > Remaster > Light**: `Original` or `Painted`. It needs the **Graphics remaster** switch. In `ceus.ini`:
 
 ```ini
 remaster = 1

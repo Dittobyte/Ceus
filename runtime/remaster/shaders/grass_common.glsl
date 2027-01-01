@@ -1,5 +1,7 @@
 // std140 layout of RemasterGrass. World positions and radii here are metres.
-#if REMASTER_VERTEX
+#ifdef UNDERGROWTH
+layout(std140, set = 0, binding = 27)
+#elif REMASTER_VERTEX
 layout(std140, set = 0, binding = 24)
 #else
 layout(std140, set = 1, binding = 24)

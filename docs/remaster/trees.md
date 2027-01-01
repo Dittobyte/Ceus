@@ -1,0 +1,174 @@
+---
+title: Painted trees and flowers
+---
+
+# Painted trees and flowers
+
+This experimental Vulkan path reads artist-made meshes. The ordinary trees
+have no mesh files. They are [grown from a seed](tree-generator.md) while an
+area loads. Draw matching covers 34 scenery tree and shrub families and five
+solid timber models. The six outdoor maps contain 32 of these families. Two additional shrubs occur in separate map layouts. Harvests, hidden encounters,
+story trees and collision stay under the game's control. Missing models keep
+the original draw. Model and shader changes take effect after restarting Ceus.
+
+## Controls
+
+To see the trees, open **Settings > Remaster** and enable Graphics remaster.
+Trees are Painted by default once it is on. Choose Original to go back. The developer flower hook is off.
+It requires a separate flower asset set and has no menu entry in this build.
+
+```ini
+remaster = 1
+remaster_trees = 1
+remaster_flowers = 0
+remaster_tree_density = 100
+remaster_debris_amount = 100
+remaster_undergrowth_amount = 100
+remaster_undergrowth_distance = 12
+remaster_falling_leaves = 1
+remaster_particles = 100
+```
+
+Tree density ranges from 100 to 160 percent and takes effect at restart.
+100 keeps the original placement. Each area stops at its last validated
+site, so the actual increase can be smaller. Each new tree is added through
+the game's normal placement file, including its trunk collision. Mods that
+replace a required archive take priority. Changes stay in memory.
+
+The Logs and rocks slider ranges from 0 to 200 percent, with 100 as the default.
+Small pieces change immediately and can be walked through. Large pieces
+are solid and change at restart. At 0 the original scenery placement table
+is left untouched. See [Tree placement](tree-placement.md) for site limits.
+
+With both painted grass and trees enabled, Undergrowth controls shrubs and
+tufts from 0 to 200 percent. Distance from trees sets the radius around
+trunks from 2 to 20 metres. Both controls update while playing. At the default
+100 percent and 12 metres, plants cluster within 6 metres of a trunk. Smaller
+plants become sparser over the next 6 metres. They do not change collision.
+
+Falling leaves belong to the [Ambient particles](particles.md) slider. They need
+painted trees. At 0 percent no leaves fall. Set `remaster_falling_leaves` to 0
+to stop only the leaves and keep the other particles.
+
+## Artist files
+
+The shipped tree assets live in `painted` beside the executable or in the
+app resources. Development builds also search `runtime/remaster/painted`
+in the source checkout. Flower files default to `runtime/remaster`.
+`CEUS_TREE_MODELS` and `CEUS_FLOWER_MODELS` override the roots containing
+`trees/` and `flowers/`. Use one `name.cvm` per model, plus `leaf.rgba`
+in the same directory. The latter is two little-endian unsigned 32-bit integers
+(width and height, each 1 to 4096), then exactly width × height linear RGBA8
+pixels with straight alpha, top row first. The renderer builds the mip chain.
+Trees also require `trees/leaf_nrm.rgba` in the same format and UV layout.
+Supply opaque tangent normals with positive X toward increasing U and positive
+Y down the sheet. Encode signed XYZ as linear RGB, with (128,128,255) flat.
+The shader normalizes the filtered result. Missing textures keep originals.
+
+`CEUS_TREE_LOOK` selects the directory with `trees.ini` and
+`shaders/tree.vert.glsl`, `tree.frag.glsl`, `tree_common.glsl` and
+`vegetation_light.glsl` under `shaders/`. `CEUS_FLOWER_LOOK` does the same
+for `flowers.ini` and the flower shaders. Both use the tree lighting include.
+
+CVM1 stores little-endian data without padding. The file starts with ASCII
+`CVM1`, then three unsigned 32-bit integers giving the level count (1 to 4),
+vertex stride (64) and a reserved zero. For each level write four unsigned
+32-bit counts for vertices, wood indices, filler indices and leaf indices.
+Then write that level's vertices followed by the three ranges of unsigned
+16-bit indices, local to this level. Each range is a triangle list. Up to
+65,535 vertices per level and 32 MiB per file are supported.
+
+Each vertex has 16 floats. Use meters, Y up and a local origin at the root.
+Write XYZ position, XYZ spray root or filler centre, UV, tip weight, palette
+number, XYZ outward normal, two random values and role (0 wood, 1 filler,
+2 leaf). Wood UV measures distance around and up the trunk in meters.
+Filler uses horizontal and vertical radii in place of the random values.
+All indices in a range must point to vertices with its own role. Flowers
+use the same ranges for stem, filler and cutout petals.
+
+## Look and distance
+
+Each INI has a `[default]` section and optional overrides named
+`[fieldlands]`, `[mirelands]`, `[coastlands]`, `[highlands]`, `[icelands]`
+and `[village]`. Use four space-separated floats per entry. The palette
+keys are deep, middle, bright and wood with suffixes 0 through 7. The
+remaining keys are sun, sky, fog, wind and numbered look vectors.
+
+`look29 = 35 80 140 .10` sets tree distances in meters and the full blend
+width as a fraction of each distance. The first crossfade runs from 33.25 to
+36.75 meters. Color and main depth use complementary coverage. Tree shadows
+use a single level. Trees grown from a seed have their own distances. Near trees cast shadows from wood and alpha-tested leaf
+cards, with solid filler used for distant trees or crowns without cards.
+
+The trees use a fixed green shade for oak and fir. The first value of
+`look13 = 0 .72 .77 .64` is reserved. The second and third
+values control bark and leaf relief. Use zero to disable either. The bark
+normal flattens at grazing angles and where the pixel footprint is wider
+than the groove. Leaf detail eases out with distance and mip level. The fourth
+value controls the fraction of close oak sprays omitted from shadows.
+The game lights trees without additive fill at every hour.
+
+The game adds a rim light where a normal turns away from the camera. Seen
+from below, a crown would be white in the sun and cyan in the shade. For the
+Fieldlands trees, `limitRim` in `tree.frag.glsl` turns leaf and wood normals
+until they face the eye by at least 0.40. It keeps as much of their direct
+sun as it can. At midday the shaded leaves also get a warmer green.
+
+`oldBark` adds ridges, furrows, fibres and light and dark patches to wood with
+U from 32 to 48. The bark relief follows the same pattern.
+
+## Tree sizes
+
+Ordinary trees are grown from a seed and come in 12 sizes and shapes per kind.
+See [Trees grown from a seed](tree-generator.md). Collision is unchanged, so a
+trunk can be wider or narrower than the area that blocks the player.
+
+## Wood and crown colours
+
+`look16` through `look23` control pale wood, oak, smooth wood, fir, blossom,
+snow, dead wood and shrubs in order. Their first three numbers scale wood
+RGB and the last controls crown brightness. `look24` and `look25` tint
+Fieldlands green and Highlands red foliage separately. `look26` applies to
+the blue-green shrub, `look27` to the green Mirelands tree and `look28` to
+its golden neighbor. These five tints use RGB for foliage and W for wood.
+`look14` controls the share of sprays skipped in close birch, amber, lime
+and golden shadows. `look15` controls crown brightness for the two birches
+and two round hill trees. Pigment is constant at every distance.
+
+Flower levels switch at 8 and 18 meters, including the petals in shadows. The original pass controls
+visibility and clipping. The renderer keeps the last level if fewer exist.
+
+Under `[debug]`, use `layers = 2046` for all ten layers and `mode = 0`
+for normal color. Modes 1 through 4 show pink, tip weight, flat color
+or part identity. The level display (mode 5) is reserved for integration.
+
+## First runtime check
+
+Start with the tree switch on and `CEUS_VEG_TEST=capture`. It leaves the
+original vegetation visible and logs candidate draws and light samples.
+Use `CEUS_VEG_TEST=pink` to restrict the tree test to the first fir and
+show it in pink. Pink flowers use their first detail level. Set
+`CEUS_VEG_TRACE=1` to log candidate draws, lighting rows and target masks
+during replacement. Unset both variables for normal operation.
+
+
+## Matched views and offline checks
+
+For developer comparisons set `CEUS_TREE_COMPARE` to an absolute path to a
+small text file. Write a single `0` for original trees or `1` for painted.
+Keep Trees enabled. The renderer checks this file every eight frames when
+the variable is set. A missing file follows the menu. Wait for the tree
+pipelines to warm up before capturing. This changes drawing only. It does
+not move trees or change collision. Unset the variable for timing tests.
+
+From the repository root in a POSIX shell, compile the small mesh test and
+pass one or more CVM paths. The last line should say `mesh checks passed`.
+
+```sh
+cc -std=c11 -O2 tools/test_remaster_trees.c runtime/remaster/remaster_mesh.c -lm -o build/tree-test
+build/tree-test runtime/remaster/painted/trees/*.cvm
+```
+
+The test checks file boundaries, invalid indices, orientation, scale,
+transition edges, shadow levels and fallback during pipeline warmup. It
+requires no game data and does not measure rendering speed.

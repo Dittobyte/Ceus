@@ -735,6 +735,8 @@ bool fs_game_file_read(int i, uint64_t off, void *buf, uint64_t n) {
     return base_pread(buf, n, game_files[i].off + off) == (ssize_t)n;
 }
 
+#include "tree_archive.inc"
+
 static void dd_index(void);
 static void rom_index(void) {
     uint64_t h[10];
@@ -787,6 +789,7 @@ static void rom_index(void) {
         nf = layers_new_files(&nnew);
     }
     if (ov_n) LOG("[fs] %d romfs files replaced (mods / randomizer)\n", ov_n);
+    tree_mount(fmeta,foff,fsz);
     prompt_patch();
     if (ov_meta) { patches[npatches++] = (Patch){ov_meta_off, ov_meta_size, ov_meta}; }
     rt_romfs_files = rom_nfiles;  // (the game's own: before a seed's added files; the crash dialog checks it)
@@ -996,6 +999,8 @@ static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off) {
             if (ov[i].mem) {  // in-memory blob (the extended file table)
                 r = in < ov[i].size ? (ssize_t)(n < ov[i].size - in ? n : ov[i].size - in) : 0;
                 memcpy(dst + done, ov[i].mem + in, (size_t)r);
+            } else if (ov[i].lib < 0) {  // tree placement, preserving all unchanged ranges
+                r = in < ov[i].size ? tree_range(-ov[i].lib-1,in,dst+done,n < ov[i].size-in ? n : ov[i].size-in) : 0;
             } else if (ov[i].lib) {  // the mod loader's: merged from several mods
                 r = in < ov[i].size ? (ssize_t)modloader_read(ov[i].lib - 1, in, dst + done, n < ov[i].size - in ? n : ov[i].size - in) : 0;
                 if (r < 0 && !ov[i].warned) LOG("[fs] ERROR: can't read the mods' %s: zeros there\n", ov[i].path), ov[i].warned = true;

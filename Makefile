@@ -196,8 +196,25 @@ $(B)/rt/remaster/remaster_leaf.o: $(B)/inc/remaster_leaf.inc
 $(B)/rt/remaster/remaster_leaf.o: RTFLAGS += -I$(B)/inc
 $(B)/rt/remaster/remaster_shaders.o: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc/remaster_shaders.inc
 $(B)/rt/remaster/remaster_shaders.o: RTFLAGS += -I$(B)/inc
-$(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/main.o $(B)/rt/nvn/vulkan/exec.o $(B)/rt/nvn/vulkan/shaders.o: runtime/remaster/remaster.h runtime/remaster/remaster_grass.h
+$(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/main.o $(B)/rt/nvn/vulkan/exec.o $(B)/rt/nvn/vulkan/shaders.o: runtime/remaster/remaster.h runtime/remaster/remaster_grass.h runtime/remaster/remaster_ground.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/grass_tuft.h
+$(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/particles.inc
+$(B)/rt/nvn/vulkan/exec.o $(B)/rt/remaster/remaster_particles.o $(B)/rt/remaster/remaster_scene.o: runtime/remaster/remaster_particles.h
+$(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/undergrowth.inc runtime/nvn/vulkan/debris.inc runtime/nvn/vulkan/falling.inc
+$(B)/rt/remaster/remaster_undergrowth.o: runtime/remaster/remaster_tree_density.h
+$(B)/rt/remaster/remaster_undergrowth.o $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/remaster_undergrowth.h
+$(B)/rt/settings.o $(B)/rt/ceus_settings_rows.o: runtime/remaster/remaster_mesh.h
+$(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/vegetation.inc runtime/remaster/remaster_flowers.h
+$(B)/rt/remaster/remaster_trees.o: runtime/remaster/remaster_tree_draws.inc
+# The seeded trees must come out the same on every PC: no fused multiply-add in the generator.
+TREEGEN_OBJ := $(filter $(B)/rt/remaster/remaster_treegen%,$(RT_OBJ))
+$(TREEGEN_OBJ): RTFLAGS += -ffp-contract=off
+$(TREEGEN_OBJ): runtime/remaster/remaster_treegen_tree.h runtime/remaster/remaster_treegen_num.h
+$(TREEGEN_OBJ) $(B)/rt/remaster/remaster_tree_variety.o $(B)/rt/remaster/remaster_particles.o $(B)/rt/nvn/vulkan/exec.o $(B)/rt/services/fs.o: runtime/remaster/remaster_treegen.h runtime/remaster/remaster_tree_variety.h runtime/remaster/remaster_tree_density.h
+$(B)/rt/services/fs.o: runtime/services/tree_archive.inc runtime/remaster/remaster_tree_density.h runtime/remaster/remaster_trees.h
+$(B)/rt/remaster/remaster_tree_density.o $(B)/rt/remaster/remaster_tree_generate.o: runtime/remaster/remaster_tree_density.h
+$(B)/rt/remaster/remaster_tree_generate.o: runtime/remaster/remaster_tree_sites.inc
+$(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/nvn/vulkan/exec.o $(B)/rt/nvn/vulkan/shaders.o: runtime/remaster/remaster_mesh.h runtime/remaster/remaster_trees.h
 $(B)/rt/nvn/vulkan/exec.o $(B)/rt/hle/light_values.o $(B)/rt/ceus_settings_rows.o: runtime/hle/light_values.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/light.inc
 
@@ -213,6 +230,11 @@ remaster-check: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc
 	@grep -Fq '"grass.vert.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"grass.frag.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"ground.frag.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"ground_common.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"rock.vert.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"rock.frag.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"particles.vert.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"particles.frag.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"light_common.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"light_sun.frag.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"light_look.frag.glsl"' $(B)/inc/remaster_shaders.inc

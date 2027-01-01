@@ -6,10 +6,9 @@ title: Painted grass
 
 ## Player controls
 
-In the game, open **Settings > Graphics**. Turn on **Graphics remaster**
+In the game, open **Settings > Remaster**. Turn on **Graphics remaster**
 and choose **Grass > Painted**. The eight controls below Grass take effect
-during play. The launcher has only the main switch. It keeps your in-game
-choices when saving. Use numbers without units in the file.
+during play. Dittobyte Launcher has the same controls. Use numbers without units in the file.
 
 | Setting | Key in `ceus.ini` | Default | Range and step | Effect |
 | --- | --- | --- | --- | --- |
@@ -113,7 +112,9 @@ after changing it.
 Start the game with the graphics remaster and painted grass enabled to see
 blades part around the player. Water can stay off. Switching both effects
 off at startup skips the shared character observers. In that case, restart
-after enabling grass to get character trails.
+after enabling grass to get character trails. The scene observer looks for the
+field process in the whole process list. Menus, the map and tutorial windows add
+their own process on top, and the remaster stays on.
 
 Grass uses the same clock, area and camera as water. Each frame can hold
 16 contacts. The player and ride have priority, followed by nearby characters
@@ -319,7 +320,7 @@ These checks do not measure in-game lighting, performance or actual map coverage
 
 ## Settings and testing
 
-In the game under **Settings > Graphics**, turn on the master switch and choose **Grass > Painted**.
+In the game under **Settings > Remaster**, turn on the master switch and choose **Grass > Painted**.
 Choose **Original** to keep the original grass while leaving the water choice alone.
 In `ceus.ini`,
 `remaster_grass = 1` is the default. It takes effect only with `remaster = 1`.

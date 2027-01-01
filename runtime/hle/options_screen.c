@@ -127,7 +127,7 @@ typedef struct {
     int type, form, choices, index;  // index: the chosen one
     float part;              // how far the slider's handle is, 0 to 1
     unsigned flags;
-    bool enabled;
+    bool enabled, restart_pending;
 } Row;
 typedef struct { char id[96], title[128]; } Tab;
 
@@ -280,7 +280,7 @@ static int info_text(const char *id, uint16_t out[1200]) {
     CeusSettingInfo e;
     if (!ceus_settings_info(id, &e)) return 0;
     const char *note = !e.enabled ? TR("Not available right now.", "Indisponível agora.") :
-                       e.flags & CEUS_SETTING_RESTART ? TR("Applies at the next start.", "Vale no próximo início.") : "";
+                       e.restart_pending ? TR("Restart the game to use this.", "Reinicie o jogo para usar isso.") : "";
     uint16_t t[600], tail[64];
     int n = cut(t, utf16(e.description, t, 511, true)), ntail = utf16(note, tail, 60, false), whole = n;
     for (;;) {
@@ -310,6 +310,7 @@ static void row_set(Row *r, const CeusSettingInfo *e) {
     snprintf(r->label, sizeof r->label, "%s", e->label);
     snprintf(r->value, sizeof r->value, "%s", e->value_text);
     r->type = e->type, r->flags = e->flags, r->choices = e->choice_count, r->enabled = e->enabled;
+    r->restart_pending = e->restart_pending;
     switch (e->type) {
     case CEUS_SETTING_TOGGLE: r->form = FORM_TWO, r->index = e->value == 0; break;  // ("On" is the left one, as in the game)
     case CEUS_SETTING_SLIDER:
@@ -643,7 +644,7 @@ static void sync(Cpu *c, uint64_t view) {
         return;
     }
     if (!memcmp(g_rows, g_new, (size_t)n * sizeof *g_rows)) return;
-    bool info = g_rows[sel].enabled != g_new[sel].enabled;
+    bool info = g_rows[sel].enabled != g_new[sel].enabled || g_rows[sel].restart_pending != g_new[sel].restart_pending;
     memcpy(g_rows, g_new, (size_t)n * sizeof *g_rows);
     uint64_t panel = call_named(c, FN_FIND_PANEL, view, &k_panel);
     if (ok(panel, PANEL_SIZE)) CALL(c, FN_PANEL_REFRESH, panel);
@@ -739,7 +740,17 @@ static int label_text(uint64_t label, uint16_t out[TITLE_MAX + 1]) {
     char b[128] = "";
     if ((uint32_t)label >> 8 == KIND_TABS) return tab_text(part, out);
     if (!r) return 0;
-    if (part == PART_TITLE) return utf16(r->label, out, TITLE_MAX, false);
+    if (part == PART_TITLE) {
+        if (r->flags & CEUS_SETTING_RESTART) {
+            const char *mark = TR(" (restart)", " (reiniciar)");
+            uint16_t m[32];
+            int mlen = utf16(mark, m, 31, false);
+            int n = utf16(r->label, out, TITLE_MAX - mlen, false);
+            memcpy(out + n, m, (size_t)mlen * 2);
+            return n + mlen;
+        }
+        return utf16(r->label, out, TITLE_MAX, false);
+    }
     if (part == PART_VALUE) snprintf(b, sizeof b, "%s", r->value);
     else if (part == PART_PLACE) snprintf(b, sizeof b, "%d / %d", r->index + 1, r->choices);
     else if (part >= PART_CHOICE) ceus_settings_choice_text(r->id, part - PART_CHOICE, b, sizeof b);

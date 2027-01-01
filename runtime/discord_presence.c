@@ -156,6 +156,9 @@ static bool activity_send(conn_t c, long long started) {
     return frame_send(c, OP_FRAME, json) && frame_drop(c);
 }
 
+#include <stdatomic.h>
+static _Atomic bool g_presence_running;
+
 static void *presence_main(void *arg) {
     const char *id = (const char *)arg;
     long long started = (long long)time(NULL);
@@ -185,6 +188,7 @@ static void *presence_main(void *arg) {
         if (was_connected && !ok) LOG("[discord] connection to Discord lost\n"), was_connected = false;
         if (g_settings.discord) sleep_s(RETRY_S);
     }
+    atomic_store(&g_presence_running, false);
     return NULL;
 }
 
@@ -202,10 +206,12 @@ bool discord_presence_available(void) {
     return presence_app_id() != NULL;
 }
 
-// Turning the setting on later takes effect at the next start.
+// Starts the presence thread if enabled and not already running (live toggle support).
 void discord_presence_start(void) {
     const char *id = presence_app_id();
     if (!id || !g_settings.discord) return;
+    if (atomic_exchange(&g_presence_running, true)) return;
     pthread_t t;
     if (!pthread_create(&t, NULL, presence_main, (void *)id)) pthread_detach(t);
+    else atomic_store(&g_presence_running, false);
 }

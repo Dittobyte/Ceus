@@ -14,3 +14,6 @@ Containerfile text eol=lf
 *.r8 binary
 *.tar.xz binary
 *.tar.gz binary
+*.cvm binary
+*.cgt binary
+*.rgba binary

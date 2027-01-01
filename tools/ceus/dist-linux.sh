@@ -69,6 +69,8 @@ fi
 rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin/gamelib-src" "$APPDIR/usr/lib"
 D=$APPDIR/usr/bin
 cp "$B/ceus" "$D/"
+cp -R runtime/remaster/painted "$D/"
+[ -d runtime/remaster/ground ] && cp -R runtime/remaster/ground "$D/"  # (Ground and cliffs)
 mkdir "$D/modloader" && cp "$B"/modloader/{libceus-modloader.so,VERSION,LICENSE-modtopia.txt} "$D/modloader/"  # (modloader/)
 llvm-strip --strip-debug "$D/ceus" "$D/modloader/libceus-modloader.so"  # (symbols stay: crash backtraces name functions)
 cp -R "$L/helper/ceusgen" "$L/helper/ceusprompts" build/zig "$D/"

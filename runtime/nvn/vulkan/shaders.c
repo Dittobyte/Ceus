@@ -8,6 +8,8 @@
 #include "shaders.h"
 #include "../../remaster/remaster.h"
 #include "../../remaster/remaster_grass.h"
+#include "../../remaster/remaster_ground.h"
+#include "../../remaster/remaster_mesh.h"
 #include "../screen_filter.h"
 
 void vk_shaders_init(void) {  // (compilers are per thread: check shaderc works at all)
@@ -167,7 +169,7 @@ VkShaderModule vk_compile_glsl(const char *src, int stage, const char *name) {
 
 // ================================================================== reflection
 // Just enough SPIR-V parsing to list the descriptor bindings a module declares (set, binding, type).
-enum { OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22, OP_TYPE_VECTOR = 23, OP_TYPE_IMAGE = 25, OP_TYPE_SAMPLER = 26, OP_TYPE_SAMPLED_IMAGE = 27, OP_TYPE_ARRAY = 28, OP_TYPE_RUNTIME_ARRAY = 29,
+enum { OP_TYPE_INT = 21, OP_TYPE_FLOAT = 22, OP_TYPE_VECTOR = 23, OP_TYPE_MATRIX = 24, OP_TYPE_IMAGE = 25, OP_TYPE_SAMPLER = 26, OP_TYPE_SAMPLED_IMAGE = 27, OP_TYPE_ARRAY = 28, OP_TYPE_RUNTIME_ARRAY = 29,
        OP_TYPE_STRUCT = 30, OP_TYPE_POINTER = 32, OP_CONSTANT = 43, OP_VARIABLE = 59, OP_DECORATE = 71, OP_MEMBER_DECORATE = 72 };
 enum { DEC_BLOCK = 2, DEC_BUFFER_BLOCK = 3, DEC_LOCATION = 30, DEC_BINDING = 33, DEC_SET = 34, DEC_OFFSET = 35 };
 enum { SC_UNIFORM_CONSTANT = 0, SC_INPUT = 1, SC_UNIFORM = 2, SC_OUTPUT = 3, SC_PUSH_CONSTANT = 9, SC_STORAGE_BUFFER = 12 };
@@ -181,7 +183,7 @@ static uint32_t sampler_kind(const ShaderTexture *t) {
 }
 
 // A stale developer include must not read beyond the uploaded frame.
-static bool frame_layout(const uint32_t *spv, size_t n, uint32_t type, const uint32_t *rows, bool grass) {
+static bool frame_layout(const uint32_t *spv, size_t n, uint32_t type, const uint32_t *rows, bool grass, bool vegetation) {
     static const uint16_t water_offsets[] = {
 #define FIELD(x) offsetof(RemasterFrame, x)
         FIELD(time), FIELD(eye), FIELD(sun_dir), FIELD(sun), FIELD(ambient), FIELD(body), FIELD(ring),
@@ -197,6 +199,12 @@ static bool frame_layout(const uint32_t *spv, size_t n, uint32_t type, const uin
     const uint16_t *offsets = grass ? grass_offsets : water_offsets;
     unsigned fields = (grass ? sizeof grass_offsets : sizeof water_offsets) / sizeof *offsets;
     size_t bytes = grass ? sizeof(RemasterGrass) : sizeof(RemasterFrame);
+    if (vegetation) {
+        static const uint16_t veg_offsets[] = {0,16,32,48,64,80,96,112,128,144,272,400,528,656};
+        offsets = veg_offsets;
+        fields = sizeof veg_offsets / sizeof *offsets;
+        bytes = sizeof(RemasterVegetation);
+    }
     unsigned matched = 0;
     for (size_t i = 5; i < n;) {
         const uint32_t *w = spv + i;
@@ -260,6 +268,9 @@ static int reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max, c
             op[w[1]] = OP_TYPE_VECTOR;
             if (op[w[2]] == OP_TYPE_FLOAT || op[w[2]] == OP_TYPE_INT) ref[w[1]] = w[3];
             if (w[3] == 4 && op[w[2]] == OP_TYPE_FLOAT) sc[w[1]] = 1; // std140 vec4 rows
+        } else if (vertex && o == OP_TYPE_MATRIX && wc == 4 && w[1] < bound && w[2] < bound &&
+                   w[3] == 4 && op[w[2]] == OP_TYPE_VECTOR && ref[w[2]] == 4 && !flags[w[2]]) {
+            op[w[1]] = OP_TYPE_MATRIX;
         } else if ((o == OP_TYPE_IMAGE || o == OP_TYPE_SAMPLER || o == OP_TYPE_SAMPLED_IMAGE || o == OP_TYPE_STRUCT) && wc >= 2 && w[1] < bound) {
             op[w[1]] = o;
             if (fs && o == OP_TYPE_IMAGE && wc >= 9 && w[2] < bound)
@@ -291,8 +302,13 @@ static int reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max, c
                 // Tufts use only built-in vertex inputs. Support float vectors
                 // at explicit locations, with matching interpolation.
                 uint32_t loc = set[id];
-                if (loc >= 32 || ref[t] < 2 || ref[t] > 4 || op[t] != OP_TYPE_VECTOR || flags[t] ||
-                    (vertex && sc[id] == SC_INPUT)) bad = true;
+                if (vertex && sc[id] == SC_INPUT) {
+                    static const unsigned width[] = {3,3,4,3,3};
+                    if (io->rock) {
+                        if (loc >= 32 || !(fs->attr_mask & (1u << loc)) || flags[t] || op[t] != OP_TYPE_VECTOR || ref[t] != 4) bad = true;
+                    } else if (!io->vegetation || (loc == 5 && io->vegetation == 1 ? op[t] != OP_TYPE_MATRIX :
+                        loc >= 5 || op[t] != OP_TYPE_VECTOR || flags[t] || ref[t] != width[loc])) bad = true;
+                } else if (loc >= 32 || ref[t] < 2 || ref[t] > 4 || op[t] != OP_TYPE_VECTOR || flags[t]) bad = true;
                 else if (vertex) io->varying[loc] = ref[t] | flags[id];
                 else if (io->varying[loc] != (ref[t] | flags[id])) bad = true;
             } else if (set[id] >= 0 && sc[id] == SC_INPUT) { // translated vertex shader outputs vec4
@@ -305,10 +321,19 @@ static int reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max, c
                     op[t] != OP_TYPE_VECTOR || ref[t] != 4) bad = true;
                 else outputs |= 15u << (4 * loc);
             }
-            if (binding[id] == REMASTER_BINDING && !frame_layout(spv, n, t, sc, io->grass)) bad = true;
+            if (binding[id] == REMASTER_BINDING && !frame_layout(spv, n, t, sc, io->grass, io->vegetation)) bad = true;
+            if (binding[id] == REMASTER_UNDERGROWTH_BINDING &&
+                (!vertex || io->vegetation != 1 || !frame_layout(spv,n,t,sc,true,false))) bad = true;
             if (binding[id] >= 0 && (op[t] == OP_TYPE_ARRAY || op[t] == OP_TYPE_RUNTIME_ARRAY)) bad = true;
-            if (op[t] == OP_TYPE_SAMPLED_IMAGE && binding[id] == REMASTER_LEAF_BINDING && io->leaf && !vertex) {
+            if (op[t] == OP_TYPE_SAMPLED_IMAGE && io->leaf && !vertex &&
+                (binding[id] == REMASTER_LEAF_BINDING ||
+                 (io->vegetation == 1 && binding[id] == REMASTER_TREE_NORMAL_BINDING))) {
                 if (flags[t] != 1) bad = true;  // float sampler2D
+            } else if (op[t] == OP_TYPE_SAMPLED_IMAGE && io->ground && !vertex &&
+                (binding[id] == REMASTER_GROUND_COLOR_BINDING ||
+                 binding[id] == REMASTER_GROUND_NORMAL_BINDING ||
+                 binding[id] == REMASTER_GROUND_ROUGH_BINDING)) {
+                if (flags[t] != (1 | 16)) bad = true;  // float sampler2DArray
             } else if (op[t] == OP_TYPE_SAMPLED_IMAGE) {
                 if (binding[id] < 32) { bad = true; break; }
                 int i = binding[id] - 32;

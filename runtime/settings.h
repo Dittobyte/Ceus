@@ -68,6 +68,13 @@ typedef struct {
     int frame_rate;  // 30 or 60 (default 30; applies on next start, runtime/frame_rate.c)
     bool hud_decoupling; // HUD Decoupling: isolate 3D scene from 2D interface via hdr_snapshot for clean interpolation
     bool remaster, remaster_water, remaster_grass;
+    bool remaster_trees, remaster_flowers, remaster_ground;
+    int remaster_tree_density;
+    int remaster_debris_amount;
+    int remaster_undergrowth_amount, remaster_undergrowth_distance;
+    bool remaster_falling_leaves;
+    int remaster_leaf_amount;
+    int remaster_particles;
     int remaster_water_vibrance;
     bool remaster_light;  // painted light: cool shade, golden low sun, layered distance (nvn/vulkan/light.inc)
     GrassSettings painted_grass;
@@ -190,6 +197,15 @@ bool settings_game_ao(void);
 bool settings_remaster_water(void);
 int settings_water_vibrance(void);
 bool settings_remaster_grass(void);
+bool settings_remaster_trees(void);
+bool settings_remaster_flowers(void);
+bool settings_remaster_ground(void);
+int remaster_tree_density(void);
+int remaster_debris_amount(void);
+int remaster_undergrowth_amount(void);
+int remaster_undergrowth_distance(void);
+int remaster_falling_leaves(void);
+int settings_remaster_particles(void);
 bool settings_remaster_light(void);
 GrassSettings settings_grass(void);
 void settings_save(void);

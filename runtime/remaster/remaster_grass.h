@@ -8,6 +8,7 @@
 
 #define REMASTER_GRASS_BINDING 24  // set 0 in the vertex shader, 1 in the fragment shader
 #define REMASTER_LEAF_BINDING 25   // set 1, ground only
+#define REMASTER_UNDERGROWTH_BINDING 27  // grass block alongside the tree block
 #define REMASTER_GRASS_BODIES 16
 
 // std140, kept in sync with shaders/grass_common.glsl.
@@ -26,7 +27,7 @@ typedef struct {
 
 extern const char remaster_grass_ini[];
 void remaster_grass_observe(uint64_t id, const float xyz[3]);
-void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t player_id, uint64_t ride_id, bool inter, bool mixed);
+void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t player_id, uint64_t ride_id, bool inter, float blend);
 void remaster_grass_boot(void);
 void remaster_grass_scene_fill(RemasterGrass *g);
 void remaster_grass_config_fill(RemasterGrass *g, int area);
@@ -52,4 +53,4 @@ bool remaster_flower_texture(uint64_t hash, const RemasterSpecies *card);
 char *remaster_grass_marker(const RemasterPlant *plant, int mode, const char *original);
 uint64_t remaster_grass_revision(void);
 char *remaster_grass_source(const RemasterPlant *plant, bool vertex, const char *original,
-                            bool flip_x, bool flip_y, bool depth_minus_one, bool leaf);
+                            bool flip_x, bool flip_y, bool depth_minus_one, bool leaf, bool ground);

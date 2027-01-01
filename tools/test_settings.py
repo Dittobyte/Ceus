@@ -29,32 +29,29 @@ with tempfile.TemporaryDirectory() as directory:
     count = 0
     for newline in ['\n', '\r\n']:
         for setting, locale, code in cases:
-            for seed in ['Regression seed', '']:
-                ini = directory / 'test.ini'
-                lines = [f'language = {setting}', 'aspect = original', 'upscaler = bilinear',
-                         'prompts = xbox', 'volume = 1.25', 'volume =', 'language =', f'rando_seed = {seed}']
-                ini.write_bytes((newline.join(lines) + newline).encode())
-                env = dict(os.environ, CEUS_SETTINGS=str(ini), LC_ALL='', LC_MESSAGES='', LANG='C')
-                env.update(locale)
-                subprocess.run([str(exe), code, seed], env=env, check=True, capture_output=True)
-                saved = ini.read_text()
-                expected = 'auto' if setting in ['auto', 'unknown'] else code
-                assert f'language = {expected}\n' in saved
-                assert f'rando_seed = {seed}\n' in saved
-                count += 1
-    # the upscaler's default follows the GPU until the player picks one (settings_resolve_defaults)
-    for lines, mode in [(['upscaler = auto'], 'upscaler-auto'), (['volume = 1'], 'upscaler-auto'),
-                        (['upscaler = fsr1'], 'upscaler-chosen'), (['upscaler = metalfx'], 'upscaler-chosen')]:
+            ini = directory / 'test.ini'
+            lines = [f'language = {setting}', 'aspect = original', 'upscaler = bilinear',
+                     'prompts = xbox', 'volume = 1.25', 'volume =', 'language =']
+            ini.write_bytes((newline.join(lines) + newline).encode())
+            env = dict(os.environ, CEUS_SETTINGS=str(ini), LC_ALL='', LC_MESSAGES='', LANG='C')
+            env.update(locale)
+            subprocess.run([str(exe), code], env=env, check=True, capture_output=True)
+            saved = ini.read_text()
+            expected = 'auto' if setting in ['auto', 'unknown'] else code
+            assert f'language = {expected}\n' in saved
+            count += 1
+    # upscaler is always automatic from the GPU and no longer written
+    for lines in (['upscaler = auto'], ['volume = 1'], ['upscaler = fsr1'], ['upscaler = xess']):
         ini = directory / 'test.ini'
         ini.write_text('\n'.join(lines) + '\n')
-        subprocess.run([str(exe), mode], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
-        if mode == 'upscaler-auto':
-            assert 'upscaler = auto\n' in ini.read_text()
+        subprocess.run([str(exe), 'upscaler-auto'], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
+        assert 'upscaler =' not in ini.read_text()
         count += 1
-    # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
-    for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
+    # resolution: Auto (dynamic) by default on every GPU; saved values (including old 75%, 3x) are kept
+    for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'dynamic'), (['volume = 1'], 'res-auto', 'dynamic'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),
-                               (['resolution = 75%'], 'res-chosen', '75%'), (['resolution = dynamic'], 'res-chosen', 'dynamic')]:
+                               (['resolution = 75%'], 'res-chosen', '75%'), (['resolution = 3x'], 'res-chosen', '3x'),
+                               (['resolution = dynamic'], 'res-chosen', 'dynamic')]:
         ini = directory / 'test.ini'
         ini.write_text('\n'.join(lines) + '\n')
         env = dict(os.environ, CEUS_SETTINGS=str(ini))
@@ -62,28 +59,43 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
-    # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
+    # Old ceus.ini containing EVERY removed key loads and saves without losing any active value, and omits all removed keys
+    removed_keys = [
+        'fps60', 'fps60_lock', 'framegen', 'hud_decoupling', 'remaster_leaf_amount',
+        'operation_mode', 'dynamic_res', 'ambient_occlusion', 'ambient_occlusion_strength',
+        'indirect_light', 'indirect_light_strength', 'water_reflections', 'upscaler', 'xess_quality',
+        'controller_light', 'inv_keys', 'dpad_move', 'move_360', 'blur_removal', 'hide_hero_icon',
+        'mirror_mode', 'tracker', 'tracker_filters', 'aspect_asked', 'video_recommended',
+        'screen_mode_set', 'menu_tip_seen', 'onedrive_kept', 'chaos_letters', 'cheat_hearts',
+        'cheat_ammo', 'cheat_rupees', 'cheat_hookshot', 'no_buff_drops', 'diff_damage', 'diff_ohko',
+        'diff_hero', 'walk_speed', 'walk_speed_dungeons', 'timer_position', 'timer', 'livesplit',
+        'livesplit_host', 'tunic', 'hearts', 'hair', 'shield', 'skin', 'leaves', 'grass', 'sand',
+        'enemy_colours', 'rando_seed', 'rando_options',
+    ]
     ini = directory / 'test.ini'
-    ini.write_text('tunic = Yellow\nhearts = Pink\nhair = #12ab34\nshield = Sparkly\nskin = Random\n')
-    subprocess.run([str(exe), 'colours'], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
-    saved = ini.read_text()
-    for line in ['tunic = Gold', 'hearts = Pink', 'hair = #12AB34', 'shield = Default', 'skin = Random']:
-        assert line + '\n' in saved, (line, saved)
+    old_lines = [f'{k} = 1' for k in removed_keys] + [
+        'aspect = original', 'fullscreen = 1', 'volume = 2.50', 'volume_v2 = 1',
+        'frame_rate = 60', 'resolution = 75%', 'present_mode = immediate', 'vsync = 2',
+        'game_ao = 1', 'shadow_resolution = 3', 'shadow_sharpness = 2',
+        'temporal_aa = fsr3', 'fov = 75', 'draw_distance = ultra',
+        'remaster = 1', 'remaster_ground = 1',
+    ]
+    ini.write_text('\n'.join(old_lines) + '\n')
+    subprocess.run([str(exe), 'removed-keys'], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
+    saved_lines = ini.read_text().splitlines()
+    saved_keys = {l.split('=')[0].strip() for l in saved_lines if '=' in l and not l.startswith('#')}
+    for k in removed_keys:
+        assert k not in saved_keys, f'removed key still written: {k}'
+    for expect in ['aspect = original', 'fullscreen = 1', 'volume = 2.50', 'frame_rate = 60',
+                   'resolution = 75%', 'vsync = 0', 'present_mode = mailbox', 'game_ao = 1',
+                   'shadow_resolution = 3', 'shadow_sharpness = 2', 'temporal_aa = fsr3',
+                   'fov = 75', 'draw_distance = ultra', 'remaster = 1', 'remaster_ground = 1']:
+        assert expect in saved_lines, (expect, saved_lines)
     count += 1
-    # the Randomizer tab's New seed options: an older file without the key stays without it (the defaults)
-    for lines, value in [(['rando_options = 50000-00004-20000-40G20-04000-0G11R', 'rando_seed = X'],
-                          '50000-00004-20000-40G20-04000-0G11R'), (['rando_seed = X'], '')]:
-        ini = directory / 'test.ini'
-        ini.write_text('\n'.join(lines) + '\n')
-        subprocess.run([str(exe), 'rando-options', value], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True,
-                       capture_output=True)
-        saved = ini.read_text()
-        assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
-        count += 1
-    # frame_rate = 30|60 (default 30, any other value -> 30, saved back; legacy fps60/framegen never turn it on)
-    for lines, expected in [(['volume = 1'], '30'), (['frame_rate = 30'], '30'), (['frame_rate = 60'], '60'),
-                            (['frame_rate = 120'], '30'), (['frame_rate = 0'], '30'), (['frame_rate = 1'], '30'),
-                            (['frame_rate = 60fps'], '30'), (['frame_rate = auto'], '30'),
+    # frame_rate = 30|45|60 (default 30, any other value -> 30, saved back; legacy fps60/framegen never turn it on)
+    for lines, expected in [(['volume = 1'], '30'), (['frame_rate = 30'], '30'), (['frame_rate = 45'], '45'),
+                            (['frame_rate = 60'], '60'), (['frame_rate = 120'], '30'), (['frame_rate = 0'], '30'),
+                            (['frame_rate = 1'], '30'), (['frame_rate = 60fps'], '30'), (['frame_rate = auto'], '30'),
                             (['fps60 = 1', 'fps60_lock = 1', 'framegen = 1'], '30')]:
         ini = directory / 'test.ini'
         ini.write_text('\n'.join(lines) + '\n')
@@ -91,7 +103,7 @@ with tempfile.TemporaryDirectory() as directory:
                        capture_output=True)
         saved = ini.read_text()
         assert f'frame_rate = {expected}\n' in saved, (lines, saved)
-        assert 'fps60 = 0\nfps60_lock = 0\nframegen = 0\n' in saved, (lines, saved)
+        assert 'fps60 =' not in saved and 'framegen =' not in saved, saved
         count += 1
     # Painted grass uses the new default only when no height was saved.
     ini = directory / 'test.ini'
@@ -101,6 +113,11 @@ with tempfile.TemporaryDirectory() as directory:
         ini.write_text(f'remaster_water_vibrance = {value}\n')
         subprocess.run([str(exe), 'grass'], cwd=directory, env=env, capture_output=True, check=True, timeout=15)
         assert f'remaster_water_vibrance = {expected}' in ini.read_text().splitlines()
+        count += 1
+    for value, expected in [('nan', 100), ('-10', 0), ('203', 200), ('147', 145), ('0', 0)]:
+        ini.write_text(f'remaster_particles = {value}\n')
+        subprocess.run([str(exe), 'grass'], cwd=directory, env=env, capture_output=True, check=True, timeout=15)
+        assert f'remaster_particles = {expected}' in ini.read_text().splitlines()
         count += 1
     for raw, colour, vibrance in [
         ('', 'meadow', 100), ('fresh', 'fresh', 0), ('late_summer', 'late_summer', 200),
@@ -130,15 +147,15 @@ with tempfile.TemporaryDirectory() as directory:
         count += 1
     # settings_save: whole when several threads save at once, and a failed save leaves the old file and no leftovers
     ini = directory / 'test.ini'
-    ini.write_text('volume = 2\nrando_seed = threads\n')
+    ini.write_text('volume = 2\n')
     subprocess.run([str(exe), 'save-threads'], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
     lines = ini.read_text().splitlines()
     assert lines[0].startswith('# Ceus settings') and lines[-1].startswith('launcher_language =')
     assert not any(l.startswith(('mods_order', 'mods_off')) for l in lines)
-    assert lines.count('rando_seed = threads') == 1 and not (directory / 'test.ini.tmp').exists()
+    assert not (directory / 'test.ini.tmp').exists()
     before = ini.read_bytes()
     (directory / 'test.ini.tmp').mkdir()  # (the temporary file can't be written)
     subprocess.run([str(exe), 'save-threads'], env=dict(os.environ, CEUS_SETTINGS=str(ini)), check=True, capture_output=True)
     assert ini.read_bytes() == before
     count += 2
-    print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')
+    print(f'{count} parser, locale, removed-keys, upscaler / resolution default and roundtrip cases passed')

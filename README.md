@@ -18,7 +18,7 @@
 > **No game files are included.** You need your own dump of the game (title ID 01001F5010DFA000, version **1.1.1**) and `prod.keys` from your console. This project provides no game files, keys or dumping tools. See [LEGAL.md](LEGAL.md).
 
 > [!WARNING]
-> **60 FPS is here, but still early.** The game is playable at 60 FPS, and you may still run into visual glitches or slowdowns. It is off by default. To try it, set **Settings → Video → Frame rate** to **60**, in the game or in Dittobyte Launcher, and restart the game. If something looks wrong, switch back to **30** and [tell us about it](https://github.com/Dittobyte/Ceus/issues).
+> **45 and 60 FPS are here, but still early.** The game is playable at both, and you may still run into visual glitches or slowdowns. 30 FPS remains the default. To try them, set **Settings → Video → Frame rate** to **45** or **60**, in the game or in Dittobyte Launcher, and restart the game. If something looks wrong, switch back to **30** and [tell us about it](https://github.com/Dittobyte/Ceus/issues).
 
 Open Dittobyte Launcher, select **Ceus** and press **Install**. Choose your game folder, press **Set up**, then **Play**. Features, setup on each platform, controls and help with problems are in the **[guide](docs/guide.md)**.
 

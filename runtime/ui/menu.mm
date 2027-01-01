@@ -460,20 +460,14 @@ static void tab_display() {
     }
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
                TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
-    ImGui::TextDisabled("%s", TR("Frame rate: 30 fps", "Taxa de quadros: 30 fps"));
+    ImGui::TextDisabled(TR("Frame rate: %d fps", "Taxa de quadros: %d fps"), g_settings.frame_rate);
 #ifndef __APPLE__
-    {   // Sincronização Vertical (VSync) e Modo de Apresentação
-        int vs = g_settings.vsync;
-        const char *vs_names[] = {
-            TR("Off (Mailbox)", "Desligado (Mailbox)"),
-            TR("On (FIFO)", "Ligado (FIFO)"),
-            TR("Off (Immediate)", "Desligado (Imediato)")
-        };
-        if (opt_choice(TR("VSync Mode", "Modo VSync"), &vs, vs_names, 3, 0,
-                       TR("Mailbox shows the newest frame at refresh. FIFO displays frames in order. "
-                          "Immediate may tear. All modes are capped at 30 fps.",
-                          "Mailbox mostra o quadro mais recente. FIFO exibe os quadros em ordem. "
-                          "O modo imediato pode causar cortes na imagem. Todos os modos são limitados a 30 fps."))) {
+    {   // Sincronização Vertical (VSync)
+        int vs = g_settings.vsync == 1 ? 1 : 0;
+        const char *vs_names[] = {TR("Off", "Desligado"), TR("On", "Ligado")};
+        if (opt_choice("VSync", &vs, vs_names, 2, 0,
+                       TR("Off uses low-latency presentation. On locks frames to the display refresh.",
+                          "Desligado usa apresentação de baixa latência. Ligado trava na taxa da tela."))) {
             g_settings.vsync = vs;
             g_settings.present_fifo = (vs == 1);
         }
@@ -511,73 +505,26 @@ static void tab_display() {
         }
     }
 #endif
-    {   // Pokémon Z-A's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
-        extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
-            int dr = g_settings.game_drs ? 1 : 0;
-            const char *drs[] = {TR("Off (full)", "Desligada (cheia)"), TR("Game's", "Do jogo")};
-            if (opt_choice(TR("Dynamic resolution", "Resolução dinâmica"), &dr, drs, 2, 0,
-                           TR("Off: the game always renders at its full resolution - sharp. Game's: as on the Switch, it "
-                              "lowers the resolution (to about 55%) whenever it thinks the GPU is busy.",
-                              "Desligada: o jogo sempre renderiza na resolução cheia - nítido. Do jogo: como no Switch, ele "
-                              "baixa a resolução (para uns 55%) quando acha que a GPU está ocupada.")))
-                g_settings.game_drs = dr == 1;
-        }
-    }
-    {   // the mode the game is told it runs in (runtime/services/am.c): read when the game starts
-        extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
-            int hh = g_settings.opmode;
-            const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
-                                   TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
-            if (opt_choice(TR("Game mode", "Modo do jogo"), &hh, modes, 3, 0,
-                           TR("The mode the game believes it runs in, from the next start. Handheld: the game draws 720p and lighter "
-                              "effects, like on the Switch's own screen - far less for the GPU (a Steam Deck: ~25 fps instead of ~12). "
-                              "Docked: 1080p. Auto picks handheld on a Steam Deck.",
-                              "O modo em que o jogo acha que está, a partir do próximo início. Portátil: o jogo desenha em 720p "
-                              "com efeitos mais leves, como na tela do Switch - bem menos trabalho para a GPU (no Steam Deck: "
-                              "~25 fps em vez de ~12). Na base: 1080p. Auto escolhe portátil no Steam Deck.")))
-                g_settings.opmode = hh;
-        }
-    }
-
     opt_section(TR("Rendering", "Renderização"));
-    // display order -> RES_* (the ini / enum order predates the menu order)
-    // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
-    // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
-    const char *res[] = {"25%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"),
-                         TR("720p (Switch handheld)", "720p (Switch portátil)"), "1x",
-                         TR("1.5x (experimental)", "1.5x (experimental)"), "2x", "3x", "4x"};
-    static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, RES_720, 1, RES_X15, 2, 3, 4};
-    enum { RES_MATCH_AT = 3 };
+    const char *res[] = {TR("Auto (recommended)", "Auto (recomendado)"), TR("Display", "Tela"), "720p", "1080p", "1440p", "4K"};
+    static const int res_mode[] = {RES_DYNAMIC, RES_MATCH, RES_720, 1, RES_X15, 2};
     enum { NRES = sizeof res_mode / sizeof res_mode[0] };
     {
-        int ri = RES_MATCH_AT, rdef = RES_MATCH_AT;  // (rdef: the GPU's default - Dynamic on an integrated GPU)
+        int ri = 0, rdef = 0;
         for (int i = 0; i < NRES; i++) {
             if (res_mode[i] == g_settings.res_mode) ri = i;
             if (res_mode[i] == g_default_res_mode) rdef = i;
         }
         float sx, sy;
         renderer_get_scale(&sx, &sy);
-        char d[1024];
-        int n = snprintf(d, sizeof d, TR("How sharp the 3D image is. Match display: your screen's own resolution. Dynamic: "
-                                         "as sharp as your GPU keeps at full speed. 720p: the Switch's handheld image - light on the GPU, for the Steam "
-                                         "Deck and older PCs. 1x-4x: the Switch's 1080p times that%s. "
-                                         "75%% / 50%% / 25%%: a share of the display, for slower machines. Only 1x-4x are "
-                                         "exact: at the other sizes (1.5x, Match display, Dynamic, the shares) some objects "
-                                         "can vanish for a moment - being fixed.\n\nRendering at %.0f x %.0f.",
-                                         "O quão nítida é a imagem 3D. Igual à tela: a resolução da sua própria tela. "
-                                         "Dinâmica: o mais nítido que a sua GPU aguenta a toda velocidade. 720p: a imagem do Switch "
-                                         "portátil - leve para a GPU, para o Steam Deck e PCs mais antigos. 1x-4x: o 1080p do "
-                                         "Switch vezes isso%s. 75%% / 50%% / 25%%: uma parte da tela, para máquinas mais "
-                                         "fracas. Só 1x-4x são exatas: nos outros tamanhos (1.5x, Igual à tela, Dinâmica, "
-                                         "as partes) alguns objetos podem sumir por um instante - sendo corrigido.\n\n"
-                                         "Renderizando em %.0f x %.0f."),
-                         g_gpu_integrated ? TR(" (1x: 720p on this GPU)", " (1x: 720p nesta GPU)") : "", 1920.0 * sx, 1080.0 * sy);
+        char d[512];
+        int n = snprintf(d, sizeof d, TR("Auto starts at your display's size and lowers only while the frame rate needs it.\n\nRendering at %.0f x %.0f.",
+                                         "Auto começa no tamanho da tela e baixa só quando a taxa de quadros precisa.\n\nRenderizando em %.0f x %.0f."),
+                         1920.0 * sx, 1080.0 * sy);
         if (g_settings.res_mode == RES_DYNAMIC)
-            snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
+            snprintf(d + n, sizeof d - n, TR(" Auto: %.0f%% of the display right now.", " Auto: %.0f%% da tela agora."),
                      output_scale_dynamic_factor() * 100);
-        if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
+        if (opt_choice(TR("Resolution", "Resolução"), &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
     opt_end();

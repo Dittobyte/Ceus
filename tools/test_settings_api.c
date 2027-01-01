@@ -30,6 +30,8 @@ void ceus_draw_distance_apply_live(bool (*stop)(void)) {
 }
 void ceus_cheats_save(void) { g_cheats_saved++; }
 bool discord_presence_available(void) { return g_discord; }
+int g_discord_started;
+void discord_presence_start(void) { g_discord_started++; }
 int vk_hdr_state(void) { return g_hdr_state; }
 bool SDLCALL SDL_PushEvent(SDL_Event *e) { g_quit += e->type == SDL_EVENT_QUIT; return true; }
 int SDLCALL SDL_GetNumLogicalCPUCores(void) { return 8; }
@@ -348,7 +350,7 @@ static void texts_fit(bool greyed_only) {  // every entry, also those hidden now
         for (int n = 0; ceus_settings_entry_info(t.id, n, &i); n++) {
             if (greyed_only && i.enabled) continue;
             const char *note = !i.enabled ? UI_TR("Not available right now.", "Indisponível agora.") :
-                               i.flags & CEUS_SETTING_RESTART ? UI_TR("Applies at the next start.", "Vale no próximo início.") : "";
+                               i.flags & CEUS_SETTING_RESTART ? UI_TR("Restart the game to use this.", "Reinicie o jogo para usar isso.") : "";
             g_greyed += !i.enabled;
             if (box_lines(i.description, note) <= 2) continue;
             fprintf(stderr, "%s (%d characters): %s %s\n", i.id, chars(i.description) + 1 + chars(note), i.description, note);
@@ -363,7 +365,7 @@ static void test_rows(bool list) {
     assert(ADD(.id = "early.a", .tab = "graphics", .type = CEUS_SETTING_TOGGLE) == 0);  // (a mod before Ceus's own)
     ceus_settings_rows_init(), ceus_settings_rows_init();
     ceus_settings_remove_all("early");
-    const char *tabs[] = {"video", "graphics", "audio", "controls", "game", "cheats"};
+    const char *tabs[] = {"video", "graphics", "remaster", "audio", "controls", "game", "cheats", "troubleshooting"};
     assert(ceus_settings_tab_count() == N(tabs));
     settings_resolve_defaults(false);
     int total = 0;
@@ -391,23 +393,43 @@ static void test_rows(bool list) {
             ceus_settings_set(i.id, i.default_value);
         }
     }
-    assert(total == 76);
+    assert(total == 73);
     printf("%d entries\n", total);
     if (list) return;
+    // Verify restart flag is on the exact expected set of Ceus rows (excluding cheats).
+    const char *want_restart[] = {
+        "ceus.frame_rate", "ceus.shadow_resolution", "ceus.remaster_tree_density", "ceus.remaster_debris_amount",
+        "ceus.xbox_attack_layout", "ceus.language", "ceus.gpu_prepare_shaders", "ceus.gpu_dynamic_vertex",
+        "ceus.gpu_overlap", "ceus.gpu_straight_shaders", "ceus.gpu_xfb_mirror", "ceus.gpu_robust_access",
+        "ceus.gpu_texture_prefetch", "ceus.gpu_pages_outside",
+    };
+    int nrestart = 0;
+    for (int t = 0; t < N(tabs); t++) {
+        if (!strcmp(tabs[t], "cheats")) continue;
+        CeusSettingInfo i;
+        for (int k = 0; ceus_settings_entry_info(tabs[t], k, &i); k++) {
+            bool expected = false;
+            for (int w = 0; w < N(want_restart); w++) if (!strcmp(i.id, want_restart[w])) expected = true;
+            assert(((i.flags & CEUS_SETTING_RESTART) != 0) == expected);
+            if (expected) nrestart++;
+        }
+    }
+    assert(nrestart == N(want_restart));
     // every text fits, also with what is added to it when the entry can't be used
     texts_fit(false);
     Settings was = g_settings;
-    g_settings.gtao = g_settings.ssgi = 0, g_settings.shadow_res = 1, g_settings.res_mode = RES_MATCH, g_settings.hdr = false;
+    g_settings.hdr = false;
     g_settings.rumble = false, g_settings.mouse_camera = MOUSE_CAM_OFF;
     g_greyed = 0;
     texts_fit(true);
-    assert(g_greyed == 17 + MOUSEB_COUNT + 2);  // (all that have a condition; and two cheats)
+    assert(g_greyed == 21 + MOUSEB_COUNT + 2);  // (all that have a condition; and two cheats)
     g_settings = was;
     const char *painted_rows[] = {
+        "ceus.remaster_trees", "ceus.remaster_tree_density",
         "ceus.remaster_water", "ceus.remaster_water_vibrance", "ceus.remaster_grass",
         "ceus.remaster_grass_wind", "ceus.remaster_grass_gust", "ceus.remaster_grass_speed",
         "ceus.remaster_grass_distance", "ceus.remaster_grass_height", "ceus.remaster_grass_colour",
-        "ceus.remaster_grass_vibrance", "ceus.remaster_grass_ground",
+        "ceus.remaster_grass_vibrance", "ceus.remaster_grass_ground", "ceus.remaster_particles",
     };
     for (size_t k = 0; k < sizeof painted_rows / sizeof *painted_rows; k++) {
         assert(!info(painted_rows[k]).enabled);
@@ -419,12 +441,48 @@ static void test_rows(bool list) {
     assert(!info("ceus.remaster_water").enabled && !settings_remaster_water());
     assert(ceus_settings_step("ceus.remaster_water", -1, false) == CEUS_SETTINGS_ERR_DISABLED);
     assert(ceus_settings_set("ceus.remaster", 1) == 0 && info("ceus.remaster_water").enabled && settings_remaster_water());
+    assert(info("ceus.remaster_trees").enabled && settings_remaster_trees());  // (on with the main switch)
+    assert(ceus_settings_set("ceus.remaster_trees", 0) == 0 && !settings_remaster_trees());
+    assert(!info("ceus.remaster_tree_density").enabled && remaster_tree_density() == 100);
+    assert(ceus_settings_set("ceus.remaster_trees", 1) == 0 && settings_remaster_trees());
+    assert(info("ceus.remaster_tree_density").enabled && !info("ceus.remaster_tree_density").restart_pending);
+    assert(ceus_settings_step("ceus.remaster_tree_density", 1, false) == 0 && remaster_tree_density() == 101);
+    assert(info("ceus.remaster_tree_density").restart_pending);
+    assert(ceus_settings_set("ceus.remaster_tree_density", 999) == 0 && remaster_tree_density() == 160);
+    assert(ceus_settings_set("ceus.remaster_tree_density", 0) == 0 && remaster_tree_density() == 100);
+    assert(!info("ceus.remaster_tree_density").restart_pending);
+    assert(ceus_settings_set("ceus.remaster_trees", 0) == 0 && !settings_remaster_trees());
     assert(!strcmp(info("ceus.remaster_water_vibrance").value_text, "70%"));
     assert(ceus_settings_step("ceus.remaster_water_vibrance", 1, false) == 0 && settings_water_vibrance() == 75);
     assert(ceus_settings_set("ceus.remaster_water_vibrance", 70) == 0 && settings_water_vibrance() == 70);
     assert(ceus_settings_set("ceus.remaster_water", 0) == 0 && !settings_remaster_water());
     assert(!info("ceus.remaster_water_vibrance").enabled);
     assert(info("ceus.remaster_grass").enabled && settings_remaster_grass());
+    assert(!info("ceus.remaster_undergrowth_amount").enabled);
+    assert(!remaster_undergrowth_amount());
+    assert(!info("ceus.remaster_debris_amount").enabled && !remaster_debris_amount());
+    assert(ceus_settings_set("ceus.remaster_trees",1) == 0);
+    assert(info("ceus.remaster_debris_amount").enabled && remaster_debris_amount() == 100);
+    assert(ceus_settings_set("ceus.remaster_debris_amount",0) == 0 && !remaster_debris_amount());
+    assert(ceus_settings_set("ceus.remaster_debris_amount",100) == 0 && remaster_debris_amount() == 100);
+    assert(info("ceus.remaster_undergrowth_amount").enabled);
+    assert(info("ceus.remaster_undergrowth_distance").enabled);
+    assert(remaster_undergrowth_amount() == 100 && remaster_undergrowth_distance() == 12);
+    assert(ceus_settings_step("ceus.remaster_undergrowth_amount",1,false) == 0);
+    assert(ceus_settings_step("ceus.remaster_undergrowth_distance",-1,false) == 0);
+    assert(remaster_undergrowth_amount() == 105 && remaster_undergrowth_distance() == 11);
+    assert(ceus_settings_set("ceus.remaster_undergrowth_amount",0) == 0 && !remaster_undergrowth_amount());
+    assert(ceus_settings_set("ceus.remaster_undergrowth_amount",100) == 0);
+    assert(ceus_settings_set("ceus.remaster_undergrowth_distance",20) == 0 && remaster_undergrowth_distance() == 20);
+    assert(ceus_settings_set("ceus.remaster_undergrowth_distance",6) == 0 && remaster_undergrowth_distance() == 6);
+    assert(ceus_settings_set("ceus.remaster_undergrowth_distance",12) == 0);
+    assert(ceus_settings_set("ceus.remaster_trees",0) == 0 && !remaster_undergrowth_amount());
+    assert(info("ceus.remaster_particles").enabled && settings_remaster_particles() == 100);
+    assert(ceus_settings_step("ceus.remaster_particles", 1, false) == 0 && settings_remaster_particles() == 105);
+    assert(ceus_settings_set("ceus.remaster_particles", 999) == 0 && settings_remaster_particles() == 200);
+    assert(ceus_settings_set("ceus.remaster_particles", 0) == 0 && !settings_remaster_particles());
+    assert(ceus_settings_set("ceus.remaster_particles", 100) == 0);
+
     assert(!strcmp(info("ceus.remaster_grass_wind").value_text, "0.3x"));
     assert(ceus_settings_step("ceus.remaster_grass_height", -1, false) == 0 && settings_grass().height == 220);
     assert(ceus_settings_step("ceus.remaster_grass_wind", 1, false) == 0 && fabs(settings_grass().wind - .35) < 1e-5);
@@ -447,9 +505,13 @@ static void test_rows(bool list) {
     ceus_settings_set("ceus.remaster_grass", 1);
     assert(info("ceus.remaster_light").enabled && !settings_remaster_light());  // (off until chosen)
     assert(ceus_settings_set("ceus.remaster_light", 1) == 0 && settings_remaster_light());
+    assert(info("ceus.remaster_ground").enabled && settings_remaster_ground());
+    assert(ceus_settings_set("ceus.remaster_ground", 0) == 0 && !settings_remaster_ground());
+    assert(ceus_settings_set("ceus.remaster_ground", 1) == 0 && settings_remaster_ground());
     ceus_settings_set("ceus.remaster", 0);
-    assert(!settings_remaster_water() && !settings_remaster_grass() && !settings_remaster_light());
-    assert(!info("ceus.remaster_light").enabled);
+    assert(!settings_remaster_water() && !settings_remaster_grass() && !settings_remaster_light() && !settings_remaster_ground());
+    assert(!info("ceus.remaster_particles").enabled && !settings_remaster_particles());
+    assert(!info("ceus.remaster_light").enabled && !info("ceus.remaster_ground").enabled);
     ceus_settings_set("ceus.remaster_light", 0);
     assert(info("ceus.game_ao").enabled && !settings_game_ao());  // (its own setting, without the remaster)
     assert(ceus_settings_set("ceus.game_ao", 1) == 0 && settings_game_ao());
@@ -460,23 +522,25 @@ static void test_rows(bool list) {
     assert(g_fullscreen_applied && g_background);
     ceus_settings_set("ceus.vsync", 1);
     assert(g_settings.vsync == 1 && g_settings.present_fifo);
+    ceus_settings_set("ceus.resolution", 1);
+    assert(g_settings.res_mode == RES_MATCH && !g_settings.res_auto);
     ceus_settings_set("ceus.resolution", 0);
-    assert(g_settings.res_mode == RES_Q25 && !g_settings.res_auto && info("ceus.upscaler").enabled);
-    ceus_settings_set("ceus.resolution", 3);
-    assert(g_settings.res_mode == RES_MATCH && !info("ceus.upscaler").enabled && !info("ceus.xess_quality").visible);
-    ceus_settings_set("ceus.upscaler", 3);
-    assert(g_settings.upscaler == UPSCALE_XESS && !g_settings.upscaler_auto && info("ceus.xess_quality").visible);
-    ceus_settings_set("ceus.upscaler", 0);
-    assert(g_settings.upscaler == g_default_upscaler && g_settings.upscaler_auto);
+    assert(g_settings.res_mode == RES_DYNAMIC && !g_settings.res_auto);
     assert(!info("ceus.hdr").enabled && !info("ceus.hdr_peak").visible);
     g_hdr_state = 1;
     assert(info("ceus.hdr").enabled);
-    assert(!info("ceus.shadow_sharpness").enabled && ceus_settings_set("ceus.shadow_resolution", 1) == 0);
-    assert(info("ceus.shadow_sharpness").enabled && info("ceus.shadow_resolution").restart_pending);
+    assert(ceus_settings_set("ceus.shadow_resolution", 1) == 0);
+    assert(g_settings.shadow_res == 2 && g_settings.shadow_sharp == 2 && info("ceus.shadow_resolution").restart_pending);
+    assert(ceus_settings_set("ceus.smoothing", 2) == 0 && g_settings.taa == 1 && g_settings.antialias == AA_OFF);
+    assert(ceus_settings_set("ceus.smoothing", 1) == 0 && g_settings.taa == 0 && g_settings.antialias == AA_SMAA);
+    assert(ceus_settings_set("ceus.smoothing", 0) == 0 && g_settings.taa == 0 && g_settings.antialias == AA_OFF);
     ceus_settings_set("ceus.volume", 250);
     assert(fabsf(g_settings.volume - 2.5f) < 1e-6f);
     text_is("ceus.volume", "250%");
     text_is("ceus.fov", "60°");
+    g_discord_started = 0;
+    ceus_settings_set("ceus.discord", 0), ceus_settings_set("ceus.discord", 1);
+    assert(g_discord_started == 1);
     g_discord = false;
     assert(!info("ceus.discord").visible);
     assert(!info("ceus.mouse_reset").visible && ceus_settings_set("ceus.mouse_left", 0) == 0 && g_bind_mouse[0] == -1);
@@ -592,27 +656,47 @@ static void test_picture(void) {
     later_start();
     int res = g_settings.res_mode;
     settings_picture_still(60);
-    ceus_settings_set("ceus.aspect", ASPECT_ORIGINAL), ceus_settings_set("ceus.resolution", 8);
-    text_is("ceus.resolution", "2x"), text_is("ceus.aspect", "Original 16:9");
-    assert(info("ceus.upscaler").enabled && settings_picture().res_mode == 2);
+    ceus_settings_set("ceus.aspect", ASPECT_ORIGINAL), ceus_settings_set("ceus.resolution", 5);
+    text_is("ceus.resolution", "4K"), text_is("ceus.aspect", "Original 16:9");
+    assert(settings_picture().res_mode == 2);
     UNTIL(file_has("ceus.ini", "resolution = 2x\n") && file_has("ceus.ini", "aspect = original\n"));
     usleep(100000);
     assert(g_settings.res_mode == res && g_settings.res_auto && g_settings.aspect == ASPECT_UNLOCKED);
-    ceus_settings_set("ceus.resolution", 3);
-    assert(!info("ceus.upscaler").enabled);
-    ceus_settings_set("ceus.resolution", 9);
+    ceus_settings_set("ceus.resolution", 4);
     settings_picture_still(0.1);  // the menu is over
-    UNTIL(g_settings.res_mode == 3 && !g_settings.res_auto && g_settings.aspect == ASPECT_ORIGINAL);
-    UNTIL(file_has("ceus.ini", "resolution = 3x\n"));
+    UNTIL(g_settings.res_mode == RES_X15 && !g_settings.res_auto && g_settings.aspect == ASPECT_ORIGINAL);
+    UNTIL(file_has("ceus.ini", "resolution = 1.5x\n"));
     assert(!settings_picture_apply(false));
-    ceus_settings_set("ceus.resolution", 0);  // (no menu: at once)
-    assert(g_settings.res_mode == RES_Q25);
-    settings_picture_still(60), ceus_settings_set("ceus.resolution", 6);
-    assert(g_settings.res_mode == RES_Q25);
+    ceus_settings_set("ceus.resolution", 2);  // (no menu: at once)
+    assert(g_settings.res_mode == RES_720);
+    settings_picture_still(60), ceus_settings_set("ceus.resolution", 3);
+    assert(g_settings.res_mode == RES_720);
     settings_game_runs(false);  // the game starts again without a restart of Ceus
     assert(g_settings.res_mode == 1 && file_has("ceus.ini", "resolution = 1x\n"));
-    settings_picture_still(60), ceus_settings_set("ceus.resolution", 10);
+    settings_picture_still(60), ceus_settings_set("ceus.resolution", 5);
     exit(0);  // (Python looks at the file)
+}
+
+// Old ceus.ini values with no choice in the new menu show as "Custom (...)" and keep working until changed
+static void test_custom(void) {
+    settings_load();
+    ceus_settings_rows_init();
+    assert(g_settings.res_mode == RES_Q75);
+    assert(g_settings.shadow_res == 3);
+    assert(g_settings.taa == 2);
+    assert(g_settings.hdr_peak == 750 && g_settings.hdr_paper == 120);
+    text_is("ceus.resolution", "Custom (75%)");
+    text_is("ceus.shadow_resolution", "Custom (3x)");
+    text_is("ceus.smoothing", "Custom (FSR 3.1)");
+    text_is("ceus.hdr_peak", "Custom (750 nits)");
+    text_is("ceus.hdr_paper", "Custom (120 nits)");
+    assert(info("ceus.resolution").choice_count == 7);
+    assert(info("ceus.shadow_resolution").choice_count == 4);
+    assert(info("ceus.smoothing").choice_count == 4);
+    // Changing to a standard choice drops the temporary Custom entry
+    assert(ceus_settings_set("ceus.resolution", 0) == 0 && g_settings.res_mode == RES_DYNAMIC && info("ceus.resolution").choice_count == 6);
+    assert(ceus_settings_set("ceus.shadow_resolution", 1) == 0 && g_settings.shadow_res == 2 && info("ceus.shadow_resolution").choice_count == 3);
+    assert(ceus_settings_set("ceus.smoothing", 2) == 0 && g_settings.taa == 1 && info("ceus.smoothing").choice_count == 3);
 }
 
 // Leaves with saves pending, or (exit2) with one being written and a change made meanwhile
@@ -636,6 +720,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "later")) test_later();
     else if (!strcmp(argv[1], "defaults")) test_defaults();
     else if (!strcmp(argv[1], "picture")) test_picture();
+    else if (!strcmp(argv[1], "custom")) test_custom();
     else if (!strcmp(argv[1], "exit1") || !strcmp(argv[1], "exit2")) test_exit(argv[1][4] == '2');
     else if (!strcmp(argv[1], "nocheats")) {
         g_ncheats = 0;

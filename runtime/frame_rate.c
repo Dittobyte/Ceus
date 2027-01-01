@@ -1,8 +1,9 @@
-// Frame rate controller for smooth-60 mode (CEUS_SMOOTH60=1) and step-2 diagnostics (CEUS_SMOOTH60_LOG=1).
+// Frame rate controller for the 45 and 60 modes (CEUS_SMOOTH60=45/1) and step-2 diagnostics (CEUS_SMOOTH60_LOG=1).
 //
-// In 60 mode, the game loop runs at 60 Hz and alternates frame T (world tick: all clock slots unchanged) and frame I
-// (in-between: clock slot 1 delta zeroed at main+0x296adc8 so world jobs/components pause while slot 0 still draws).
-// When the PC falls behind, frame I is dropped rather than frame T, and T is never started ahead of its 30 Hz slot.
+// The world always runs 30 ticks a second. The game loop runs once per picture: frame T is a world tick (all clock slots
+// unchanged), frame I an extra picture (clock slot 1 delta zeroed at main+0x296adc8 so world jobs/components pause while
+// slot 0 still draws). 60 mode draws T I, 45 mode T T I. Every picture is blended to its own time between two ticks.
+// When the PC falls behind, frame I is dropped rather than frame T, and T is never started ahead of its slot.
 // Without CEUS_SMOOTH60=1 (and CEUS_SMOOTH60_LOG=1), no hooks are installed and behavior matches 30 mode identically.
 #include <math.h>
 #include <pthread.h>
@@ -23,8 +24,8 @@
 #endif
 
 #define VSYNC_NS         16666667ull
+#define STEP_60TH        (FRAME_UNITS_PER_SECOND / 60)
 #define TICK_NS          CEUS_FRAME_NS  // 33,333,334 ns (30 Hz world tick)
-#define DROP_I_MARGIN_NS 12000000ull    // drop frame I if < 12 ms remain before next tick
 #define BUILD_111        "-AEE8F150DDA1B5A8"
 
 // Guest offsets in Arceus 1.1.1 main (MAIN_BASE = 0x7000000000).
@@ -62,6 +63,7 @@
 #define FN_VFX_VIEW_UPD  0x2b975acull  // VFX ViewParam copy from g_view_manager (must run in slot 0)
 #define FN_VFX_COMP_LATE 0x2b924acull  // EffectComponent::LateUpdate (slot 0, calls 2b91034 + 1667f0)
 #define FN_VFX_COMP_XFM  0x2b91034ull  // EffectComponent world/bone transform builder
+#define FN_VFX_CALC      0x01837d0ull  // nn::vfx group step(system, group, float 60ths in s0), only called by FN_VFX_STEP
 #define FN_VFX_SET_MAT   0x01667f0ull  // nn::vfx::EmitterSet::SetMatrix(emitter_set, mat4x4*)
 #define FN_SKEL_GET_BONE 0x2a6962cull  // Skeleton::GetBoneMatrix(skel, bone_idx) -> ptr into [skel+0x2a8]
 // CSV-only (CEUS_SMOOTH60_CSV) player mesh/skeleton identity observers:
@@ -83,10 +85,73 @@
 #define G_FLASH_DOWN     0x4181024ull  // float flash_dim_step_down
 #define G_FLASH_HOLD     0x4181028ull  // int32 flash_dim_hold_frames
 
-static _Atomic int g_mode = -1;     // 0 = 30 mode, 1 = smooth-60 mode (cached once at start)
+static _Atomic int g_mode = -1;     // index into k_rates: 0 = 30 mode (cached once at start)
 static _Atomic int g_log = -1;      // 0 = off, 1 = 10 s counter log (CEUS_SMOOTH60_LOG=1)
 static _Atomic int g_no_drop = -1;  // 1 = never drop frame I (CEUS_SMOOTH60_NO_DROP=1, for screenshot bursts)
-static _Atomic bool g_low_fps_hold; // true while slow-PC hysteresis holds an even 30 fps cadence
+
+// ---- The schedule: which pictures are drawn, when, and what game time each one shows
+typedef struct {
+    int fps;
+    int step;            // game time from one picture to the next (1/180 s)
+    int vsyncs;          // what the game is told (frame_rate_vsyncs)
+    uint64_t period_ns;
+    uint64_t slack_ns;   // about half a period. Less than this until the next tick: frame I is left out.
+                         // A picture later than this: pace_present starts over from it.
+    uint64_t stall_ns;   // a tick later than this was a stall: the world goes on from here and doesn't catch up
+    bool exact_after_drop;  // the tick after a dropped frame I is drawn as it is, not blended
+} Rate;
+
+// stall_ns must be longer than the lateness that adds up before the next frame I can be dropped, or a slow PC would play
+// in slow motion: up to 25 ms in 60 mode, and 33.4 in 45, where two ticks follow each other without a frame I.
+static const Rate k_rates[] = {
+    {30, 6, CEUS_VSYNCS_PER_FRAME, CEUS_FRAME_NS, 8000000, 30000000, false},
+    {45, 4, 1, 22222223, 11000000, 40000000, false},
+    {60, 3, 1, VSYNC_NS, 8000000, 30000000, true},
+};
+
+typedef struct {
+    int pos;            // game time of the last picture minus that of the newest tick (1/180 s, never above 0)
+    uint64_t tick_due;  // when the next tick should start
+} Schedule;
+
+typedef struct {
+    bool tick, dropped;
+    int step;             // (frame_rate_step_units)
+    float blend;          // (frame_rate_blend)
+    uint64_t wait_until;  // a tick that took the place of a dropped frame I may be early: start it then
+} Picture;
+
+// The next picture. Its time goes on by one step, and where that is past the newest tick, the world has to tick first:
+// 60 mode shows 1/2 (tick), 1 (extra), 45 mode 2/3 (tick), 1/3 (tick), 1 (extra).
+static Picture schedule_next(const Rate *r, Schedule *s, uint64_t now, bool no_drop) {
+    Picture p = {.step = r->step};
+    s->pos += r->step;
+    if (s->pos <= 0 && !no_drop && s->tick_due && now + r->slack_ns >= s->tick_due) {
+        // Behind schedule: leave out this one frame I, so the game's speed stays right. Nothing else slows down:
+        // the next frame I is tried again at once. Waits if early, so the world never exceeds 30 Hz.
+        p.dropped = true;
+        p.step += r->step;
+        s->pos += r->step;
+        if (now < s->tick_due) p.wait_until = s->tick_due;
+    }
+    if (s->pos > 0) {
+        p.tick = true;
+        s->pos -= FRAME_TICK_UNITS;
+    }
+    p.blend = p.dropped && r->exact_after_drop ? 1.0f : (float)(FRAME_TICK_UNITS + s->pos) / FRAME_TICK_UNITS;
+    return p;
+}
+
+// A tick starts now: sets when the next one is due, one or two pictures later.
+static void schedule_tick(const Rate *r, Schedule *s, uint64_t now) {
+    uint64_t gap = r->period_ns;
+    for (int pos = s->pos + r->step; pos <= 0; pos += r->step) gap += r->period_ns;
+    // Re-anchor on first tick, after a stall, or on startup pipeline fill (> 2 ms early).
+    if (!s->tick_due || now > s->tick_due + r->stall_ns || now + 2000000ull < s->tick_due)
+        s->tick_due = now + gap;
+    else
+        s->tick_due += gap;
+}
 
 #ifndef FRAME_RATE_TEST
 static bool frame_rate_hooks_supported(void) {
@@ -106,14 +171,16 @@ int frame_rate_wanted(void) {
     const char *e = getenv("CEUS_SMOOTH60");
     if (e && *e) {
         if (!strcmp(e, "1")) return 60;
+        if (!strcmp(e, "45")) return 45;
         if (!strcmp(e, "0")) return 30;
     }
-    return g_settings.frame_rate == 60 ? 60 : 30;
+    return g_settings.frame_rate == 60 || g_settings.frame_rate == 45 ? g_settings.frame_rate : 30;
 }
 
 static void init_env(void) {
     if (atomic_load_explicit(&g_mode, memory_order_relaxed) < 0) {
-        atomic_store_explicit(&g_mode, frame_rate_wanted() == 60 ? 1 : 0, memory_order_relaxed);
+        const int fps = frame_rate_wanted();
+        atomic_store_explicit(&g_mode, fps == 60 ? 2 : fps == 45 ? 1 : 0, memory_order_relaxed);
     }
     if (atomic_load_explicit(&g_log, memory_order_relaxed) < 0) {
         const char *e = getenv("CEUS_SMOOTH60_LOG");
@@ -125,15 +192,13 @@ static void init_env(void) {
     }
 }
 
-bool frame_rate_is_60(void) {
+static const Rate *rate(void) {
     init_env();
-    return atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
+    return &k_rates[atomic_load_explicit(&g_mode, memory_order_relaxed)];
 }
-int frame_rate_vsyncs(void) { return frame_rate_is_60() ? 1 : CEUS_VSYNCS_PER_FRAME; }
-uint64_t frame_rate_period_ns(void) {
-    if (!frame_rate_is_60()) return CEUS_FRAME_NS;
-    return atomic_load_explicit(&g_low_fps_hold, memory_order_acquire) ? TICK_NS : VSYNC_NS;
-}
+bool frame_rate_is_smooth(void) { return rate() != k_rates; }
+int frame_rate_vsyncs(void) { return rate()->vsyncs; }
+uint64_t frame_rate_period_ns(void) { return rate()->period_ns; }
 
 // CEUS_SHOT_AT is sorted. Leave the renderer's own cursor untouched.
 static bool wind_shot_due(const char **next, uint64_t frame) {
@@ -147,8 +212,8 @@ static bool wind_shot_due(const char **next, uint64_t frame) {
     return false;
 }
 
-static double wind_previous(double now, double previous, bool capture, bool mode60) {
-    return capture ? now - 1. / (mode60 ? 60. : 30.) : previous;
+static double wind_previous(double now, double previous, bool capture, int fps) {
+    return capture ? now - 1. / fps : previous;
 }
 
 #ifdef FRAME_RATE_TEST
@@ -157,9 +222,9 @@ void test_capture_wind(void) {
     for (int i = 1; i <= 91; i++) {
         bool capture = wind_shot_due(&next, i);
         if (capture != ((i >= 3 && i <= 5) || i == 90)) abort();
-        for (int fps = 30; fps <= 60; fps += 30) {
+        for (int fps = 30; fps <= 60; fps += 15) {
             double now = 1000. + .229 * i, last = now - .229;
-            double prev = wind_previous(now, last, capture, fps == 60);
+            double prev = wind_previous(now, last, capture, fps);
             if (capture ? fabs(now - prev - 1. / fps) > 1e-10 : prev != last) abort();
         }
     }
@@ -169,27 +234,23 @@ void test_capture_wind(void) {
 // Phase state (written only on the game main-loop thread inside hook_job_graph; atomics read by worker threads).
 static _Atomic bool g_in_inter;
 static _Atomic bool g_last_dropped_i;
+static _Atomic int g_step = FRAME_TICK_UNITS;
+static _Atomic float g_blend = 1.0f;
 static uint64_t g_pace_slot, g_pace_due;
 #ifndef FRAME_RATE_TEST
-static bool g_want_inter;
-static uint64_t g_tick_due;
-static _Atomic bool g_step_is_60;  // true when this drawn frame represents 1/60 s (false after a dropped frame I)
-// Slow-PC hysteresis state (game main-loop thread only):
-static uint8_t g_drop_ring;        // bitmask of dropped frame-I over the last 8 ticks
-static int g_hold_ticks_left;      // remaining ticks to hold even 30 fps
-static int g_hold_backoff = 60;    // starts at 2.0 s (60 ticks), doubles up to 300 ticks (10 s) on failed probe
-static int g_fast_ticks_streak;    // consecutive fast ticks (< 13 ms busy) while waiting to return to 60
-static int g_clean60_streak;       // consecutive clean 60 ticks without drops (resets backoff after 60 ticks)
-static uint64_t g_prev_loop_ns, g_prev_loop_blocked, g_ema_busy_ns;
+static Schedule g_schedule;
 #endif
+
+float frame_rate_blend(void) { return atomic_load_explicit(&g_blend, memory_order_acquire); }
+int frame_rate_step_units(void) { return atomic_load_explicit(&g_step, memory_order_acquire); }
 
 #ifndef FRAME_RATE_TEST
 // Private guest-memory clocks/contexts for 2b8fe98 (effects) and 2b433bc (2D layouts), plus scratch for water param.
 typedef struct {
-    uint64_t clock60[10];  // vt + 4x{0, 16666667}
-    uint64_t ctx60[2];     // {&clock60, 0}
-    uint64_t clock30[10];  // vt + 4x{0, 33333334}
-    uint64_t ctx30[2];     // {&clock30, 0}
+    struct {
+        uint64_t clock[10];  // vt + 4x{0, ns}
+        uint64_t ctx[2];     // {&clock, 0}
+    } one, two, sixtieth;    // one picture, two (after a dropped frame I), 1/60 s (effects in 45 mode)
     uint64_t water_key[4]; // {HASH_WATER_TIME, STR_WATER_TIME, 0x1f, 0}
     float water_val;
     uint32_t _pad;
@@ -198,19 +259,20 @@ typedef struct {
 static Smooth60GuestMem *g_guest_mem;
 static _Atomic uint64_t g_status_chart_obj, g_status_chart_tick;
 
+static void clock_init(uint64_t clock[10], uint64_t ctx[2], uint64_t ns) {
+    clock[0] = MAIN_BASE + VT_CLOCK;
+    for (int i = 0; i < 4; i++) clock[2 + i * 2] = ns;
+    ctx[0] = (uint64_t)(uintptr_t)clock;
+}
+
 static Smooth60GuestMem *ensure_guest_mem(void) {
     if (g_guest_mem) return g_guest_mem;
     Smooth60GuestMem *m = (Smooth60GuestMem *)hle_alloc(sizeof *m);
     if (!m) return NULL;
     memset(m, 0, sizeof *m);
-    m->clock60[0] = MAIN_BASE + VT_CLOCK;
-    m->clock30[0] = MAIN_BASE + VT_CLOCK;
-    for (int i = 0; i < 4; i++) {
-        m->clock60[2 + i * 2] = VSYNC_NS;       // 16,666,667 ns (>= 16,666,666 so particles never freeze)
-        m->clock30[2 + i * 2] = CEUS_FRAME_NS;  // 33,333,334 ns
-    }
-    m->ctx60[0] = (uint64_t)(uintptr_t)m->clock60;
-    m->ctx30[0] = (uint64_t)(uintptr_t)m->clock30;
+    clock_init(m->one.clock, m->one.ctx, rate()->period_ns);  // (60 mode: >= 16,666,666 so particles never freeze)
+    clock_init(m->two.clock, m->two.ctx, rate()->period_ns * 2);
+    clock_init(m->sixtieth.clock, m->sixtieth.ctx, VSYNC_NS);
     g_guest_mem = m;
     return m;
 }
@@ -232,6 +294,7 @@ static _Atomic uint64_t g_vfx_view_cnt, g_emit_mix_cnt, g_emit_cut_cnt;
 typedef struct {
     bool inter;
     bool drop;
+    float blend;
     float cam_pos[3], cam_fwd[3];
     float player_pos[3], bone_pos[3];
     float vfx_cam_pos[3];
@@ -299,6 +362,7 @@ static void csv_push_frame(void) {
     CsvSample s = g_csv_cur;
     s.inter = atomic_load_explicit(&g_in_inter, memory_order_acquire);
     s.drop = atomic_load_explicit(&g_last_dropped_i, memory_order_acquire);
+    s.blend = frame_rate_blend();
     if (g_csv_count == CSV_FIFO_CAP) {
         g_csv_head = (g_csv_head + 1) % CSV_FIFO_CAP;
         g_csv_count--;
@@ -322,14 +386,15 @@ static void csv_emit_frame(uint64_t frame) {
         s = g_csv_cur;
         s.inter = atomic_load_explicit(&g_in_inter, memory_order_acquire);
         s.drop = atomic_load_explicit(&g_last_dropped_i, memory_order_acquire);
+        s.blend = frame_rate_blend();
     }
-    fprintf(g_csv_fp, "%llu,%c,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+    fprintf(g_csv_fp, "%llu,%c,%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.3f\n",
             (unsigned long long)frame, s.inter ? 'I' : 'T', s.drop ? 1 : 0,
             s.cam_pos[0], s.cam_pos[1], s.cam_pos[2],
             s.cam_fwd[0], s.cam_fwd[1], s.cam_fwd[2],
             s.player_pos[0], s.player_pos[1], s.player_pos[2],
             s.bone_pos[0], s.bone_pos[1], s.bone_pos[2],
-            s.vfx_cam_pos[0], s.vfx_cam_pos[1], s.vfx_cam_pos[2]);
+            s.vfx_cam_pos[0], s.vfx_cam_pos[1], s.vfx_cam_pos[2], s.blend);
     if ((++g_csv_rows & 31) == 0) fflush(g_csv_fp);
     pthread_mutex_unlock(&g_csv_lock);
 }
@@ -407,7 +472,10 @@ static void quat_pos_to_view(const float q[4], const float pos[3], float V[16]) 
     V[15] = 1.0f;
 }
 
-static bool mix_view_halfway(const uint8_t prev[0xd0], const uint8_t cur[0xd0], uint8_t out[0xd0]) {
+// a at weight 0, b at weight 1.
+static inline float mix(float a, float b, float w) { return (1.0f - w) * a + w * b; }
+
+static bool mix_view(const uint8_t prev[0xd0], const uint8_t cur[0xd0], float w, uint8_t out[0xd0]) {
     uint32_t pt0, pt1;
     memcpy(&pt0, prev + 0x10, 4);
     memcpy(&pt1, cur + 0x10, 4);
@@ -443,12 +511,12 @@ static bool mix_view_halfway(const uint8_t prev[0xd0], const uint8_t cur[0xd0], 
         LOG("[smooth60] cam matrix round-trip max_err=%.6g pos=(%.2f,%.2f,%.2f) fovy=%.4f\n",
             max_err, p1[0], p1[1], p1[2], fovy1);
     }
-    float qm[4] = {q0[0] + q1[0], q0[1] + q1[1], q0[2] + q1[2], q0[3] + q1[3]};
+    float qm[4] = {mix(q0[0], q1[0], w), mix(q0[1], q1[1], w), mix(q0[2], q1[2], w), mix(q0[3], q1[3], w)};
     float len = sqrtf(qm[0]*qm[0] + qm[1]*qm[1] + qm[2]*qm[2] + qm[3]*qm[3]);
     if (len < 1e-6f) return false;
     float inv = 1.0f / len;
     for (int i = 0; i < 4; i++) qm[i] *= inv;
-    float pm[4] = {0.5f*(p0[0] + p1[0]), 0.5f*(p0[1] + p1[1]), 0.5f*(p0[2] + p1[2]), p1[3]};
+    float pm[4] = {mix(p0[0], p1[0], w), mix(p0[1], p1[1], w), mix(p0[2], p1[2], w), p1[3]};
     float Vm[16];
     quat_pos_to_view(qm, pm, Vm);
     memcpy(out, cur, 0xd0);
@@ -518,7 +586,8 @@ static void cam_on_gfx_push(uint64_t gfx_cam) {
     }
     uint64_t handle = LD64(view + 0xd0);
     uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
-    bool can_mix = atomic_load_explicit(&g_step_is_60, memory_order_acquire) && !LD8(MAIN_BASE + G_MAP_JUMP_FLAG);
+    const float w = frame_rate_blend();
+    bool can_mix = w < 1.0f && !LD8(MAIN_BASE + G_MAP_JUMP_FLAG);
     pthread_mutex_lock(&g_cam_lock);
     CamViewState *s = NULL;
     for (int i = 0; i < g_cam_view_cnt; i++) {
@@ -550,7 +619,7 @@ static void cam_on_gfx_push(uint64_t gfx_cam) {
     memcpy(s->cur, raw, 0xd0);
     if (can_mix && s->has_prev) {
         uint8_t mid[0xd0];
-        if (mix_view_halfway(s->prev, s->cur, mid)) {
+        if (mix_view(s->prev, s->cur, w, mid)) {
             memcpy((void *)(uintptr_t)view, mid, 0xd0);
             s->mixed_active = true;
             atomic_fetch_add(&g_cam_mix_cnt, 1);
@@ -642,7 +711,8 @@ static void obj_on_set_mat(uint64_t mesh) {
     memcpy(e->cur_p, cur + 8, 16);
 
     float drawn_p[3] = {cur[8], cur[9], cur[10]};
-    if (e->has_prev && atomic_load_explicit(&g_step_is_60, memory_order_acquire)) {
+    const float w = frame_rate_blend();
+    if (e->has_prev && w < 1.0f) {
         float dx = cur[8] - e->prev_p[0], dy = cur[9] - e->prev_p[1], dz = cur[10] - e->prev_p[2];
         float d2 = dx*dx + dy*dy + dz*dz;
         float sd2 = 0.0f;
@@ -662,8 +732,8 @@ static void obj_on_set_mat(uint64_t mesh) {
             atomic_fetch_add(&g_obj_cut_cnt, 1);
         } else if (d2 > 1e-10f || sd2 > 1e-10f || dot < 0.9999998f) {
             float mid[12];
-            for (int i = 0; i < 4; i++) mid[i] = 0.5f * (e->prev_s[i] + cur[i]);
-            float qm[4] = {pq[0] + cq[0], pq[1] + cq[1], pq[2] + cq[2], pq[3] + cq[3]};
+            for (int i = 0; i < 4; i++) mid[i] = mix(e->prev_s[i], cur[i], w);
+            float qm[4] = {mix(pq[0], cq[0], w), mix(pq[1], cq[1], w), mix(pq[2], cq[2], w), mix(pq[3], cq[3], w)};
             float qlen = sqrtf(qm[0]*qm[0] + qm[1]*qm[1] + qm[2]*qm[2] + qm[3]*qm[3]);
             if (qlen > 1e-6f) {
                 float inv = 1.0f / qlen;
@@ -671,7 +741,7 @@ static void obj_on_set_mat(uint64_t mesh) {
             } else {
                 memcpy(mid + 4, cur + 4, 16);
             }
-            for (int i = 0; i < 3; i++) mid[8 + i] = 0.5f * (e->prev_p[i] + cur[8 + i]);
+            for (int i = 0; i < 3; i++) mid[8 + i] = mix(e->prev_p[i], cur[8 + i], w);
             mid[11] = cur[11];
             memcpy((void *)(uintptr_t)(mesh + 0xf0), mid, sizeof mid);
             drawn_p[0] = mid[8]; drawn_p[1] = mid[9]; drawn_p[2] = mid[10];
@@ -767,26 +837,26 @@ static void skel_evict(uint64_t skel) {
     spin_unlock(lk);
 }
 
-// Blend two column-major 4x4 bone matrices halfway, preserving basis column lengths (no limb shrinkage).
-static void mix_bone_mat4(const float a[16], const float b[16], float out[16]) {
+// Blend two column-major 4x4 bone matrices, preserving basis column lengths (no limb shrinkage).
+static void mix_bone_mat4(const float a[16], const float b[16], float w, float out[16]) {
     for (int col = 0; col < 3; col++) {
         const float *ca = a + col * 4, *cb = b + col * 4;
         float la = sqrtf(ca[0]*ca[0] + ca[1]*ca[1] + ca[2]*ca[2]);
         float lb = sqrtf(cb[0]*cb[0] + cb[1]*cb[1] + cb[2]*cb[2]);
-        float mx = 0.5f * (ca[0] + cb[0]);
-        float my = 0.5f * (ca[1] + cb[1]);
-        float mz = 0.5f * (ca[2] + cb[2]);
+        float mx = mix(ca[0], cb[0], w);
+        float my = mix(ca[1], cb[1], w);
+        float mz = mix(ca[2], cb[2], w);
         float lm = sqrtf(mx*mx + my*my + mz*mz);
-        float lt = 0.5f * (la + lb);
+        float lt = mix(la, lb, w);
         float s = (lm > 1e-5f) ? (lt / lm) : 1.0f;
         out[col*4 + 0] = mx * s;
         out[col*4 + 1] = my * s;
         out[col*4 + 2] = mz * s;
         out[col*4 + 3] = 0.0f;
     }
-    out[12] = 0.5f * (a[12] + b[12]);
-    out[13] = 0.5f * (a[13] + b[13]);
-    out[14] = 0.5f * (a[14] + b[14]);
+    out[12] = mix(a[12], b[12], w);
+    out[13] = mix(a[13], b[13], w);
+    out[14] = mix(a[14], b[14], w);
     out[15] = 1.0f;
 }
 
@@ -818,7 +888,7 @@ static bool skel_copy_cur_bone(uint64_t skel, uint64_t bone_ptr, float out[16]) 
 }
 
 // ---- Step 5c: VFX emitter smoothing at 1667f0 (nn::vfx::EmitterSet::SetMatrix, called from slot-0 2b924ac)
-// Keeps emitters attached to moving objects or bones at the drawn position (halfway on T, exact tick N on I).
+// Keeps emitters attached to moving objects or bones at the drawn position (blended on T, exact tick N on I).
 #define EMIT_TAB_BITS 11
 #define EMIT_TAB_SIZE (1u << EMIT_TAB_BITS)  // 2048 slots (8-way linear probe)
 #define EMIT_STRIPES  32
@@ -913,12 +983,13 @@ static bool emit_on_set_mat(uint64_t emitter_set, const float cur[16], float out
         e->last_tick = tk;
     }
     memcpy(e->cur, cur, 64u);
-    if (e->has_prev && atomic_load_explicit(&g_step_is_60, memory_order_acquire)) {
+    const float w = frame_rate_blend();
+    if (e->has_prev && w < 1.0f) {
         bool moved = false;
         if (emit_should_cut(e->prev, cur, &moved)) {
             atomic_fetch_add(&g_emit_cut_cnt, 1);
         } else if (moved) {
-            mix_bone_mat4(e->prev, cur, out);
+            mix_bone_mat4(e->prev, cur, w, out);
             atomic_fetch_add(&g_emit_mix_cnt, 1);
             mixed = true;
         }
@@ -989,7 +1060,8 @@ static void skel_on_update(Cpu *c, uint64_t skel) {
     memcpy(e->cur_mats, src, (size_t)nbones * 64u);
 
     bool do_upload = false;
-    if (e->has_prev && atomic_load_explicit(&g_step_is_60, memory_order_acquire)) {
+    const float w = frame_rate_blend();
+    if (e->has_prev && w < 1.0f) {
         bool moved = false, cut = false;
         for (uint32_t i = 0; i < nbones; i++) {
             const float *a = e->prev_mats + i * 16;
@@ -1007,7 +1079,7 @@ static void skel_on_update(Cpu *c, uint64_t skel) {
         } else if (moved) {
             float *dst = (float *)(uintptr_t)bone_buf;
             for (uint32_t i = 0; i < nbones; i++)
-                mix_bone_mat4(e->prev_mats + i * 16, e->cur_mats + i * 16, dst + i * 16);
+                mix_bone_mat4(e->prev_mats + i * 16, e->cur_mats + i * 16, w, dst + i * 16);
             if (!e->mixed_active) {
                 e->mixed_active = true;
                 pthread_mutex_lock(&g_mixed_skel_lock);
@@ -1140,7 +1212,7 @@ static void log_frame_i_summary(void) {
 }
 
 static void smooth60_atexit(void) {
-    if (atomic_load_explicit(&g_log, memory_order_relaxed) && frame_rate_is_60()) log_frame_i_summary();
+    if (atomic_load_explicit(&g_log, memory_order_relaxed) && frame_rate_is_smooth()) log_frame_i_summary();
     if (g_csv_fp) {
         pthread_mutex_lock(&g_csv_lock);
         fflush(g_csv_fp);
@@ -1154,9 +1226,7 @@ static void smooth60_atexit(void) {
 static GuestFn g_orig_job_graph;
 static void hook_job_graph(Cpu *c) {
     extern __thread uint64_t g_blocked_ns;
-    bool is_inter = false;
-    bool step60 = false;
-    bool dropped = false;
+    Picture p = {.tick = true, .step = FRAME_TICK_UNITS, .blend = 1.0f};
     if (g_csv_fp) g_csv_player_obj = csv_find_player_obj(c);
     if (atomic_load_explicit(&g_mode, memory_order_relaxed)) {
         if (!g_guest_mem) ensure_guest_mem();
@@ -1168,113 +1238,39 @@ static void hook_job_graph(Cpu *c) {
         if (map_jump) {
             obj_clear_history();
             emit_clear_history();
-            g_drop_ring = 0;
-            g_hold_backoff = 60;
         }
 
         uint64_t now = plat_now_ns();
-        uint64_t busy_ns = 0;
-        if (g_prev_loop_ns && now > g_prev_loop_ns) {
-            uint64_t wall = now - g_prev_loop_ns;
-            uint64_t blk = g_blocked_ns >= g_prev_loop_blocked ? (g_blocked_ns - g_prev_loop_blocked) : 0;
-            busy_ns = wall > blk ? (wall - blk) : 0;
-            g_ema_busy_ns = g_ema_busy_ns ? (g_ema_busy_ns * 3 + busy_ns) / 4 : busy_ns;
-        }
-        g_prev_loop_ns = now;
-        g_prev_loop_blocked = g_blocked_ns;
-
-        // Adaptive drop margin: fits 144 Hz FIFO vblank jitter on fast PCs (8 ms) while dropping promptly on slow GPUs.
-        uint64_t drop_margin = g_ema_busy_ns + 2000000ull;
-        if (drop_margin < 8000000ull) drop_margin = 8000000ull;
-        if (drop_margin > 16000000ull) drop_margin = 16000000ull;
-
         bool no_drop = atomic_load_explicit(&g_no_drop, memory_order_relaxed) != 0;
-        bool in_hold = !no_drop && atomic_load_explicit(&g_low_fps_hold, memory_order_relaxed);
-        if (in_hold) {
-            // Even 30 fps hold: never schedule frame I, wait for hold + sustained fast ticks before probing 60.
-            g_want_inter = false;
-            is_inter = false;
-            step60 = false;
-            if (g_hold_ticks_left > 0) {
-                g_hold_ticks_left--;
-                g_fast_ticks_streak = 0;
-            } else if (busy_ns > 0 && busy_ns < 13000000ull) {
-                if (++g_fast_ticks_streak >= 20) {
-                    atomic_store_explicit(&g_low_fps_hold, false, memory_order_release);
-                    g_drop_ring = 0;
-                    g_fast_ticks_streak = 0;
-                    g_clean60_streak = 0;
-                    LOG("[smooth60] frame time recovered; returning to 60 fps\n");
-                }
-            } else {
-                g_fast_ticks_streak = 0;
-            }
-            if (!g_tick_due || now > g_tick_due + 10000000ull || now + 2000000ull < g_tick_due)
-                g_tick_due = now + TICK_NS;
-            else
-                g_tick_due += TICK_NS;
+        p = schedule_next(rate(), &g_schedule, now, no_drop);
+        if (p.dropped) atomic_fetch_add(&g_dropped_i, 1);
+        if (p.wait_until) {
+            const uint64_t start = now;
+            plat_sleep_until_ns(p.wait_until);
+            now = plat_now_ns();
+            g_blocked_ns += now - start;
+        }
+        if (p.tick) {
+            schedule_tick(rate(), &g_schedule, now);
             atomic_fetch_add(&g_ticks, 1);
         } else {
-            if (g_want_inter) {
-                if (!no_drop && g_tick_due && now + drop_margin >= g_tick_due) {
-                    // Behind schedule: drop frame I and run a tick instead, waiting if early so world never exceeds 30 Hz.
-                    atomic_fetch_add(&g_dropped_i, 1);
-                    dropped = true;
-                    if (now < g_tick_due) {
-                        const uint64_t start = now;
-                        plat_sleep_until_ns(g_tick_due);
-                        now = plat_now_ns();
-                        g_blocked_ns += now - start;
-                    }
-                    is_inter = false;
-                } else {
-                    is_inter = true;
-                }
+            uint64_t ctx = c->x[1];
+            uint64_t clock = ctx ? LD64(ctx) : 0;
+            if (clock) {
+                // Zero slot 1 (game jobs/UI, clock+0x20) and slot 3 (field/world GameObjects, clock+0x40).
+                // Main loop (main+27814f8..27815a4) restores both to 1/30 on the next frame; slot 0 stays active to draw.
+                ST64(clock + 0x20, 0);
+                ST64(clock + 0x40, 0);
             }
-            step60 = !dropped;  // normal T or I advances 1/60 s in render passes; dropped-I T advances 1/30 s
-            if (is_inter) {
-                g_want_inter = false;
-                uint64_t ctx = c->x[1];
-                uint64_t clock = ctx ? LD64(ctx) : 0;
-                if (clock) {
-                    // Zero slot 1 (game jobs/UI, clock+0x20) and slot 3 (field/world GameObjects, clock+0x40).
-                    // Main loop (main+27814f8..27815a4) restores both to 1/30 on the next frame; slot 0 stays active to draw.
-                    ST64(clock + 0x20, 0);
-                    ST64(clock + 0x40, 0);
-                }
-                atomic_fetch_add(&g_inter_frames, 1);
-            } else {
-                // Hysteresis: if >= 2 drops happen within 8 ticks, fall back to an even 30 fps hold (no uneven mix).
-                g_drop_ring = (uint8_t)((g_drop_ring << 1) | (dropped ? 1u : 0u));
-                int drops8 = __builtin_popcount((unsigned)g_drop_ring);
-                if (!no_drop && drops8 >= 2) {
-                    atomic_store_explicit(&g_low_fps_hold, true, memory_order_release);
-                    g_hold_ticks_left = g_hold_backoff;
-                    g_hold_backoff = g_hold_backoff < 150 ? g_hold_backoff * 2 : 300;
-                    g_fast_ticks_streak = 0;
-                    g_want_inter = false;
-                    step60 = false;
-                    LOG("[smooth60] falling back to even 30 fps for %.1f s (%d drops in 8 ticks)\n",
-                        (double)g_hold_ticks_left / 30.0, drops8);
-                } else {
-                    g_want_inter = true;
-                    if (!dropped && ++g_clean60_streak >= 60) g_hold_backoff = 60;
-                    if (dropped) g_clean60_streak = 0;
-                }
-                // Re-anchor on first tick, after a stall (> 10 ms late), or on startup pipeline fill (> 2 ms early).
-                if (!g_tick_due || now > g_tick_due + 10000000ull || now + 2000000ull < g_tick_due)
-                    g_tick_due = now + TICK_NS;
-                else
-                    g_tick_due += TICK_NS;
-                atomic_fetch_add(&g_ticks, 1);
-            }
+            atomic_fetch_add(&g_inter_frames, 1);
         }
     } else {
         atomic_fetch_add(&g_ticks, 1);
     }
-    atomic_store_explicit(&g_last_dropped_i, dropped, memory_order_release);
-    atomic_store_explicit(&g_in_inter, is_inter, memory_order_release);
-    atomic_store_explicit(&g_step_is_60, step60, memory_order_release);
+    atomic_store_explicit(&g_last_dropped_i, p.dropped, memory_order_release);
+    atomic_store_explicit(&g_in_inter, !p.tick, memory_order_release);
+    atomic_store_explicit(&g_step, p.step, memory_order_release);
+    atomic_store_explicit(&g_blend, p.blend, memory_order_release);
     __attribute__((musttail)) return g_orig_job_graph(c);
 }
 
@@ -1342,10 +1338,7 @@ static void hook_2b433bc(Cpu *c) {
     if (atomic_load_explicit(&g_log, memory_order_relaxed)) atomic_fetch_add(&g_cnt_2b433bc, 1);
     if (atomic_load_explicit(&g_mode, memory_order_relaxed)) {
         Smooth60GuestMem *m = ensure_guest_mem();
-        if (m) {
-            bool s60 = atomic_load_explicit(&g_step_is_60, memory_order_acquire);
-            c->x[1] = (uint64_t)(uintptr_t)(s60 ? m->ctx60 : m->ctx30);
-        }
+        if (m) c->x[1] = (uint64_t)(uintptr_t)(frame_rate_step_units() == rate()->step ? m->one.ctx : m->two.ctx);
     }
     __attribute__((musttail)) return g_orig_2b433bc(c);
 }
@@ -1355,15 +1348,35 @@ static void hook_2b8fe98(Cpu *c) {
     if (atomic_load_explicit(&g_log, memory_order_relaxed)) atomic_fetch_add(&g_cnt_2b8fe98, 1);
     if (atomic_load_explicit(&g_mode, memory_order_relaxed)) {
         Smooth60GuestMem *m = ensure_guest_mem();
-        if (m) {
-            bool s60 = atomic_load_explicit(&g_step_is_60, memory_order_acquire);
-            c->x[1] = (uint64_t)(uintptr_t)(s60 ? m->ctx60 : m->ctx30);
-        }
+        // The game cuts an effect step to whole 60ths (2b90040). 45 mode's 1 1/3 would play them at 3/4 speed, so
+        // there it is told one 60th and hook_vfx_calc puts the real step in behind the cut.
+        if (m)
+            c->x[1] = (uint64_t)(uintptr_t)(rate()->step % STEP_60TH ? m->sixtieth.ctx :
+                                            frame_rate_step_units() == rate()->step ? m->one.ctx : m->two.ctx);
     }
     __attribute__((musttail)) return g_orig_2b8fe98(c);
 }
 
-// ---- Step 3 render-pass hooks (installed only in 60 mode)
+// 45 mode only. s0: 60ths to go on by, times the effect's own speed; 0 while it is paused.
+static GuestFn g_orig_vfx_calc;
+static void hook_vfx_calc(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed)) {  // (another hook failed: 30 mode after all)
+        __attribute__((musttail)) return g_orig_vfx_calc(c);
+    }
+    uint32_t bits = (uint32_t)c->v[0];
+    float step;
+    memcpy(&step, &bits, sizeof step);
+    step *= (float)frame_rate_step_units() / STEP_60TH;
+    memcpy(&bits, &step, sizeof bits);
+    c->v[0] = bits;
+    __attribute__((musttail)) return g_orig_vfx_calc(c);
+}
+
+// ---- Step 3 render-pass hooks (installed only in 45 and 60 mode)
+// These passes go on by a whole tick (1/30 s) per picture. tick_share() is the part of a tick this picture really took:
+// 1/2 in 60 mode, 2/3 in 45, 1 and 1 1/3 after a dropped frame I.
+static inline bool step_is_tick(void) { return frame_rate_step_units() == FRAME_TICK_UNITS; }
+static inline float tick_share(void) { return (float)frame_rate_step_units() / FRAME_TICK_UNITS; }
 static inline float ld_f32(uint64_t addr) {
     uint32_t u = LD32(addr);
     float f;
@@ -1376,12 +1389,13 @@ static inline void st_f32(uint64_t addr, float f) {
     ST32(addr, u);
 }
 
-// WaterCurrentTime: main_scene_update adds 1/30 per drawn frame; subtract 1/60 beforehand on 1/60 frames.
+// WaterCurrentTime: main_scene_update adds 1/30 per drawn frame; take off what is too much beforehand.
 static GuestFn g_orig_main_scene;
 static void hook_main_scene(Cpu *c) {
-    bool m60 = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
+    bool smooth = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
     bool log_on = atomic_load_explicit(&g_log, memory_order_relaxed) != 0;
-    bool adj = m60 && atomic_load_explicit(&g_step_is_60, memory_order_acquire) && !LD8(MAIN_BASE + G_MAP_JUMP_FLAG);
+    bool adj = smooth && !step_is_tick() && !LD8(MAIN_BASE + G_MAP_JUMP_FLAG);
+    const int step = adj ? frame_rate_step_units() : FRAME_TICK_UNITS;
     if ((adj || log_on) && c->x[1]) {
         Smooth60GuestMem *m = ensure_guest_mem();
         uint64_t param = c->x[1];
@@ -1401,13 +1415,13 @@ static void hook_main_scene(Cpu *c) {
             }
             if (ok & 1) {
                 if (log_on) {
-                    float after = m->water_val + (adj ? (1.0f / 60.0f) : (1.0f / 30.0f));
+                    float after = m->water_val + (float)step / FRAME_UNITS_PER_SECOND;
                     uint32_t bits;
                     memcpy(&bits, &after, sizeof bits);
                     atomic_store_explicit(&g_log_water_bits, bits, memory_order_relaxed);
                 }
                 if (adj) {
-                    m->water_val -= 1.0f / 60.0f;
+                    m->water_val -= (float)(FRAME_TICK_UNITS - step) / FRAME_UNITS_PER_SECOND;
                     m->water_key[0] = HASH_WATER_TIME;
                     m->water_key[1] = MAIN_BASE + STR_WATER_TIME;
                     m->water_key[2] = 0x1f;
@@ -1426,11 +1440,11 @@ static void hook_main_scene(Cpu *c) {
 }
 
 // Sky constants (29bfdac): stars (+0x5dc, +0x614) and clouds (+0x64c, +0x650) wrap in [0, 1) and advance 1/30 per call.
-static float halve_wrapped_unit(float old_v, float new_v) {
+static float share_wrapped_unit(float old_v, float new_v, float share) {
     float d = new_v - old_v;
     if (d > 0.5f) d -= 1.0f;
     else if (d < -0.5f) d += 1.0f;
-    float v = old_v + 0.5f * d;
+    float v = old_v + share * d;
     if (v < 0.0f) v += 1.0f;
     else if (v >= 1.0f) v -= 1.0f;
     return v;
@@ -1438,9 +1452,9 @@ static float halve_wrapped_unit(float old_v, float new_v) {
 
 static GuestFn g_orig_sky_consts;
 static void hook_sky_consts(Cpu *c) {
-    bool m60 = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
+    bool smooth = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
     bool log_on = atomic_load_explicit(&g_log, memory_order_relaxed) != 0;
-    bool adj = m60 && atomic_load_explicit(&g_step_is_60, memory_order_acquire);
+    bool adj = smooth && !step_is_tick();
     if ((!adj && !log_on) || !c->x[0]) {
         __attribute__((musttail)) return g_orig_sky_consts(c);
     }
@@ -1457,7 +1471,7 @@ static void hook_sky_consts(Cpu *c) {
     if (adj) {
         for (int i = 0; i < 4; i++) {
             float cur = ld_f32(buf + offs[i]);
-            if (cur != prev[i]) st_f32(buf + offs[i], halve_wrapped_unit(prev[i], cur));
+            if (cur != prev[i]) st_f32(buf + offs[i], share_wrapped_unit(prev[i], cur, tick_share()));
         }
     }
     if (log_on) {
@@ -1466,12 +1480,12 @@ static void hook_sky_consts(Cpu *c) {
     }
 }
 
-// Global light constants (29bd304): exposure eye adaptation TMChangeSpeed at [buf + 0x7c4]: a -> 1 - sqrt(1 - a).
+// Global light constants (29bd304): exposure eye adaptation TMChangeSpeed at [buf + 0x7c4]: a -> 1 - (1 - a)^share.
 static GuestFn g_orig_light_consts;
 static void hook_light_consts(Cpu *c) {
-    bool m60 = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
+    bool smooth = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
     bool log_on = atomic_load_explicit(&g_log, memory_order_relaxed) != 0;
-    bool adj = m60 && atomic_load_explicit(&g_step_is_60, memory_order_acquire);
+    bool adj = smooth && !step_is_tick();
     if ((!adj && !log_on) || !c->x[0]) {
         __attribute__((musttail)) return g_orig_light_consts(c);
     }
@@ -1480,7 +1494,7 @@ static void hook_light_consts(Cpu *c) {
     if (buf) {
         float a = ld_f32(buf + 0x7c4);
         if (adj && a > 0.0f && a < 1.0f) {
-            a = 1.0f - sqrtf(1.0f - a);
+            a = 1.0f - (tick_share() == 0.5f ? sqrtf(1.0f - a) : powf(1.0f - a, tick_share()));
             st_f32(buf + 0x7c4, a);
         }
         if (log_on) {
@@ -1491,37 +1505,38 @@ static void hook_light_consts(Cpu *c) {
     }
 }
 
-// Post effects (29b2420): scale flash dimming globals (step_up/2, step_down/2, hold*2) around the call.
+// Post effects (29b2420): scale flash dimming globals around the call. The hold is a count of pictures: 3 becomes
+// 6 in 60 mode and 5 (4.5) in 45.
 static GuestFn g_orig_post_update;
 static void hook_post_update(Cpu *c) {
-    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) ||
-        !atomic_load_explicit(&g_step_is_60, memory_order_acquire)) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || step_is_tick()) {
         __attribute__((musttail)) return g_orig_post_update(c);
     }
     float up = ld_f32(MAIN_BASE + G_FLASH_UP);
     float dn = ld_f32(MAIN_BASE + G_FLASH_DOWN);
     uint32_t hold = LD32(MAIN_BASE + G_FLASH_HOLD);
-    st_f32(MAIN_BASE + G_FLASH_UP, up * 0.5f);
-    st_f32(MAIN_BASE + G_FLASH_DOWN, dn * 0.5f);
-    ST32(MAIN_BASE + G_FLASH_HOLD, hold * 2u);
+    const uint32_t step = (uint32_t)frame_rate_step_units();
+    st_f32(MAIN_BASE + G_FLASH_UP, up * tick_share());
+    st_f32(MAIN_BASE + G_FLASH_DOWN, dn * tick_share());
+    ST32(MAIN_BASE + G_FLASH_HOLD, (hold * FRAME_TICK_UNITS + step / 2) / step);
     g_orig_post_update(c);
     st_f32(MAIN_BASE + G_FLASH_UP, up);
     st_f32(MAIN_BASE + G_FLASH_DOWN, dn);
     ST32(MAIN_BASE + G_FLASH_HOLD, hold);
 }
 
-// Screen noise (29d5d68): double delay frames (+0xf0) and halve return speed (+0xf8) on 1/60 frames.
+// Screen noise (29d5d68): more delay frames (+0xf0) and a slower return (+0xf8), by this picture's share of a tick.
 static GuestFn g_orig_noise_update;
 static void hook_noise_update(Cpu *c) {
     if (!atomic_load_explicit(&g_mode, memory_order_relaxed) ||
-        !atomic_load_explicit(&g_step_is_60, memory_order_acquire) || !c->x[0]) {
+        step_is_tick() || !c->x[0]) {
         __attribute__((musttail)) return g_orig_noise_update(c);
     }
     uint64_t obj = c->x[0];
     float delay = ld_f32(obj + 0xf0);
     float ret = ld_f32(obj + 0xf8);
-    st_f32(obj + 0xf0, delay * 2.0f);
-    st_f32(obj + 0xf8, ret * 0.5f);
+    st_f32(obj + 0xf0, delay / tick_share());
+    st_f32(obj + 0xf8, ret * tick_share());
     g_orig_noise_update(c);
     st_f32(obj + 0xf0, delay);
     st_f32(obj + 0xf8, ret);
@@ -1551,7 +1566,7 @@ static void hook_capture_wind(Cpu *c) {
     double last;
     memcpy(&last, &before, sizeof last);
     double now = (double)(int64_t)LD64(clock + 0x148) / 1000000. / 1000.;
-    double prev = wind_previous(now, last, capture, frame_rate_is_60());
+    double prev = wind_previous(now, last, capture, rate()->fps);
     memcpy(&bits, &prev, sizeof bits);
     if (capture) ST64(addr, bits);
     g_orig_wind(c);
@@ -1566,8 +1581,8 @@ static void hook_capture_wind(Cpu *c) {
     }
 }
 
-// Game dynamic resolution (cc35a4): always show 2x GPU time in 60 mode (even after a dropped frame I)
-// so its 33.33 ms budget acts as 16.67 ms and doesn't oscillate when a slow GPU drops frame I.
+// Game dynamic resolution (cc35a4): show more GPU time (2x in 60 mode, 1.5x in 45, also after a dropped frame I)
+// so its 33.33 ms budget acts as one picture's and doesn't oscillate when a slow GPU drops frame I.
 static GuestFn g_orig_dynres_step;
 static void hook_dynres_step(Cpu *c) {
     uint64_t ren = LD64(MAIN_BASE + G_RENDERER);
@@ -1575,7 +1590,7 @@ static void hook_dynres_step(Cpu *c) {
         __attribute__((musttail)) return g_orig_dynres_step(c);
     }
     uint64_t orig_ns = LD64(ren + 0x158);
-    ST64(ren + 0x158, orig_ns * 2ull);
+    ST64(ren + 0x158, orig_ns * FRAME_TICK_UNITS / (uint64_t)rate()->step);
     g_orig_dynres_step(c);
     ST64(ren + 0x158, orig_ns);
 }
@@ -1692,7 +1707,7 @@ static void hook_vfx_comp_late(Cpu *c) {
 static GuestFn g_orig_vfx_comp_xfm;
 static void hook_vfx_comp_xfm(Cpu *c) {
     if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame() ||
-        !atomic_load_explicit(&g_step_is_60, memory_order_acquire)) {
+        frame_rate_blend() >= 1.0f) {
         __attribute__((musttail)) return g_orig_vfx_comp_xfm(c);
     }
     bool prev = g_in_vfx_attach;
@@ -1809,18 +1824,11 @@ static void hook_comp_late(Cpu *c) {
 }
 
 RT_ON_RESET(frame_rate_reset) {
-    g_want_inter = false;
-    g_tick_due = 0;
+    g_schedule = (Schedule){0};
     atomic_store_explicit(&g_in_inter, false, memory_order_relaxed);
-    atomic_store_explicit(&g_step_is_60, false, memory_order_relaxed);
+    atomic_store_explicit(&g_step, FRAME_TICK_UNITS, memory_order_relaxed);
+    atomic_store_explicit(&g_blend, 1.0f, memory_order_relaxed);
     atomic_store_explicit(&g_last_dropped_i, false, memory_order_relaxed);
-    atomic_store_explicit(&g_low_fps_hold, false, memory_order_relaxed);
-    g_drop_ring = 0;
-    g_hold_ticks_left = 0;
-    g_hold_backoff = 60;
-    g_fast_ticks_streak = 0;
-    g_clean60_streak = 0;
-    g_prev_loop_ns = g_prev_loop_blocked = g_ema_busy_ns = 0;
     g_pace_slot = g_pace_due = 0;
     g_guest_mem = NULL;  // HLE heap is wiped on reboot
     atomic_store_explicit(&g_status_chart_obj, 0, memory_order_relaxed);
@@ -1842,7 +1850,7 @@ RT_ON_RESET(frame_rate_reset) {
 
 void frame_rate_boot(void) {
     init_env();
-    bool mode60 = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
+    bool smooth = atomic_load_explicit(&g_mode, memory_order_relaxed) != 0;
     bool log_on = atomic_load_explicit(&g_log, memory_order_relaxed) != 0;
     const char *csv_path = getenv("CEUS_SMOOTH60_CSV");
     bool csv_on = csv_path && *csv_path;
@@ -1850,10 +1858,10 @@ void frame_rate_boot(void) {
     g_capture_wind = capture && !strcmp(capture, "1");
     g_wind_log = wind_log && !strcmp(wind_log, "1");
     g_wind_shots = getenv("CEUS_SHOT_AT");
-    if (!mode60 && !log_on && !csv_on && !g_capture_wind && !g_wind_log) return;  // untouched default 30 mode: no hooks, no extra logs
+    if (!smooth && !log_on && !csv_on && !g_capture_wind && !g_wind_log) return;  // untouched default 30 mode: no hooks, no extra logs
     const GameLibTables *g = gamelib_tables();
     if (!g || !strstr(g->id, BUILD_111)) {
-        if (mode60) {
+        if (smooth) {
             LOG("[smooth60] build id %s is not 1.1.1; staying at 30 fps\n", g ? g->id : "none");
             atomic_store_explicit(&g_mode, 0, memory_order_relaxed);
         }
@@ -1862,8 +1870,8 @@ void frame_rate_boot(void) {
     if ((g_capture_wind || g_wind_log) && frame_rate_hooks_supported() &&
         !game_hook(MAIN_BASE + FN_WIND_UPDATE, hook_capture_wind, &g_orig_wind, "capture_wind"))
         LOG("[wind] capture hook unavailable\n");
-    if (mode60) {
-        // Install all required smooth-60 hooks first; if any fails, stay cleanly at 30 fps (never half-installed).
+    if (smooth) {
+        // Install all required hooks first; if any fails, stay cleanly at 30 fps (never half-installed).
         bool ok = true;
         ok = ok && game_hook(MAIN_BASE + FN_RENDER_JOB, hook_29d9130, &g_orig_29d9130, "smooth60_29d9130");
         ok = ok && game_hook(MAIN_BASE + FN_UI2D_STEP, hook_2b433bc, &g_orig_2b433bc, "smooth60_2b433bc");
@@ -1889,14 +1897,16 @@ void frame_rate_boot(void) {
         ok = ok && game_hook(MAIN_BASE + FN_VFX_COMP_XFM, hook_vfx_comp_xfm, &g_orig_vfx_comp_xfm, "smooth60_vfx_xfm");
         ok = ok && game_hook(MAIN_BASE + FN_SKEL_GET_BONE, hook_skel_get_bone, &g_orig_skel_get_bone, "smooth60_skel_bone");
         ok = ok && game_hook(MAIN_BASE + FN_VFX_SET_MAT, hook_vfx_set_mat, &g_orig_vfx_set_mat, "smooth60_vfx_mat");
+        const bool part_60ths = rate()->step % STEP_60TH != 0;
+        if (part_60ths) ok = ok && game_hook(MAIN_BASE + FN_VFX_CALC, hook_vfx_calc, &g_orig_vfx_calc, "smooth60_vfx_calc");
         ok = ok && game_hook(MAIN_BASE + FN_JOB_GRAPH, hook_job_graph, &g_orig_job_graph, "smooth60_job_graph");
         if (!ok) {
             LOG("[smooth60] required hook failed; staying at 30 fps\n");
             atomic_store_explicit(&g_mode, 0, memory_order_release);
-            mode60 = false;
+            smooth = false;
         } else {
-            LOG("[smooth60] enabled (30 Hz ticks, 60 Hz draw; slot 1+3 gated at main+%llx, 25/25 hooks)\n",
-                (unsigned long long)FN_JOB_GRAPH);
+            LOG("[smooth60] enabled (30 Hz ticks, %d Hz draw; slot 1+3 gated at main+%llx, %s hooks)\n", rate()->fps,
+                (unsigned long long)FN_JOB_GRAPH, part_60ths ? "26/26" : "25/25");
         }
     }
     if (csv_on) {
@@ -1905,10 +1915,10 @@ void frame_rate_boot(void) {
         if (!g_csv_fp) {
             FILE *f = fopen(csv_path, "w");
             if (f) {
-                fprintf(f, "frame,phase,drop_i,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,player_x,player_y,player_z,bone_x,bone_y,bone_z,vfx_cam_x,vfx_cam_y,vfx_cam_z\n");
+                fprintf(f, "frame,phase,drop_i,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,player_x,player_y,player_z,bone_x,bone_y,bone_z,vfx_cam_x,vfx_cam_y,vfx_cam_z,blend\n");
                 fflush(f);
                 g_csv_fp = f;
-                LOG("[smooth60] csv logging to %s (mode=%s)\n", csv_path, mode60 ? "60" : "30");
+                LOG("[smooth60] csv logging to %s (mode=%d)\n", csv_path, rate()->fps);
                 static bool reg_csv;
                 if (!reg_csv) { reg_csv = true; atexit(smooth60_atexit); }
             } else {
@@ -1946,7 +1956,7 @@ void frame_rate_boot(void) {
         game_hook(MAIN_BASE + FN_MAIN_SCENE, hook_main_scene, &g_orig_main_scene, "smooth60_water");
         game_hook(MAIN_BASE + FN_SKY_CONSTS, hook_sky_consts, &g_orig_sky_consts, "smooth60_sky");
         game_hook(MAIN_BASE + FN_LIGHT_CONSTS, hook_light_consts, &g_orig_light_consts, "smooth60_exposure");
-        LOG("[smooth60] counter logging enabled (%d/7 test hooks installed, mode=%s)\n", n, mode60 ? "60" : "30");
+        LOG("[smooth60] counter logging enabled (%d/7 test hooks installed, mode=%d)\n", n, rate()->fps);
         static bool reg;
         if (!reg) { reg = true; atexit(smooth60_atexit); }
     }
@@ -1987,10 +1997,10 @@ static void smooth60_report(void) {
     if (dc < -0.5) dc += 1.0; else if (dc > 0.5) dc -= 1.0;
     double ds = (double)(str - str0);
     if (ds < -0.5) ds += 1.0; else if (ds > 0.5) ds -= 1.0;
-    LOG("[smooth60] %.1f s (%s): drawn %llu (%.2f/s) ticks %llu (%.2f/s) inter %llu (%.2f/s) drop_i %llu | "
+    LOG("[smooth60] %.1f s (%d): drawn %llu (%.2f/s) ticks %llu (%.2f/s) inter %llu (%.2f/s) drop_i %llu | "
         "c8ee14 %llu (%.2f/s) 2af25b4 %llu (%.2f/s s0=%.3fs %.3fs/s) 29d9130 %llu (%.2f/s) "
         "2b433bc %llu (%.2f/s) 2b8fe98 %llu (%.2f/s)\n",
-        wall, frame_rate_is_60() ? "60" : "30",
+        wall, rate()->fps,
         (unsigned long long)(pc - pc0), (pc - pc0) / wall,
         (unsigned long long)(tk - tk0), (tk - tk0) / wall,
         (unsigned long long)(in - in0), (in - in0) / wall,
@@ -2009,7 +2019,7 @@ static void smooth60_report(void) {
         (unsigned long long)atomic_load(&g_vfx_view_cnt),
         (unsigned long long)atomic_load(&g_emit_mix_cnt), (unsigned long long)atomic_load(&g_emit_cut_cnt));
 #ifndef FRAME_RATE_TEST
-    if (frame_rate_is_60()) log_frame_i_summary();
+    if (frame_rate_is_smooth()) log_frame_i_summary();
 #endif
     t0 = now, pc0 = pc, tk0 = tk, in0 = in, dr0 = dr;
     c0 = c, p0 = p, pns0 = pns, r0 = r, u0 = u, v0 = v;
@@ -2034,10 +2044,12 @@ static void pace_report(void) {
     if (!every) return;
     extern uint64_t renderer_present_count(void);
     static uint64_t t0, gt0, gf0, pc0, fg0;
-    const bool m60 = frame_rate_is_60();
+    const bool smooth = frame_rate_is_smooth();
+    char clock[40] = "30 fps (fixed dt)";
+    if (smooth) snprintf(clock, sizeof clock, "30 ticks / %d fps (smooth60)", rate()->fps);
     uint64_t now = plat_now_ns(), pc = renderer_present_count(), fg = g_fg_presents;
-    uint64_t gf = m60 ? atomic_load(&g_ticks) : g_game_frames;
-    uint64_t gt = m60 ? gf * TICK_NS : g_game_time_ns;
+    uint64_t gf = smooth ? atomic_load(&g_ticks) : g_game_frames;
+    uint64_t gt = smooth ? gf * TICK_NS : g_game_time_ns;
     if (!t0 || now < t0) { t0 = now, gt0 = gt, gf0 = gf, pc0 = pc, fg0 = fg; return; }
     if (now - t0 < (uint64_t)every * 1000000000ull) return;
     double wall = (double)(now - t0) / 1e9, game = (double)(gt - gt0) / 1e9, ratio = game / wall;
@@ -2048,12 +2060,12 @@ static void pace_report(void) {
         !frames ? " (clock not running: loading / start screen)" : ratio > 1.15 ? " <- FASTER than real time" :
         ratio < 0.85 ? " <- slow motion" : "",
         (unsigned long long)frames, frames ? (double)(gt - gt0) / 1e6 / (double)frames : 0.0, drawn, shown,
-        m60 ? "30 ticks / 60 fps (smooth60)" : "30 fps (fixed dt)", frame_rate_vsyncs(), vsync);
+        clock, frame_rate_vsyncs(), vsync);
     t0 = now, gt0 = gt, gf0 = gf, pc0 = pc, fg0 = fg;
 }
 
 // Keep Zonith's absolute slots, repaying a small missed deadline over several frames (at most 0.325 ms per slot).
-// Uses 1/30 s in 30 mode and 1/60 s in 60 mode.
+// The period is one picture of the chosen mode.
 void pace_present(void) {
     extern __thread uint64_t g_blocked_ns;
     extern uint64_t renderer_present_count(void);
@@ -2070,7 +2082,7 @@ void pace_present(void) {
     } else {
         g_pace_due = now;
     }
-    if (!g_pace_slot || now < g_pace_slot || now - g_pace_slot > 8000000ull) g_pace_slot = g_pace_due = now;
+    if (!g_pace_slot || now < g_pace_slot || now - g_pace_slot > rate()->slack_ns) g_pace_slot = g_pace_due = now;
     g_pace_slot += period;
     g_pace_due += period - 325000ull;
     if (g_pace_due < g_pace_slot) g_pace_due = g_pace_slot;

@@ -27,31 +27,27 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 ## Features
 
 ### Performance & Engine
-- **Frame rate**. Choose 30 (default) or 60 and restart. 60 FPS is an early version: the game is playable, but you may still see visual glitches or slowdowns. The picture runs at 60 while the game world keeps its original speed. If something looks wrong, switch back to 30. **Frame generation** is not available yet. Ceus ignores older settings that enabled it or the former 60 FPS mode.
-- **VSync**. Use FIFO to synchronize with the display, Mailbox for lower latency or immediate presentation if you accept possible screen tearing. The chosen frame rate applies in every mode.
-- **Internal Resolution Scaling**: From 25% up to 4x native 1080p (4K UHD) with Dynamic Resolution scaling, plus a **720p (Switch handheld)** option, the default of the *Light* profile, for Steam Deck, integrated GPUs and entry-level cards.
-- **CPU / GPU overlap (automatic)**: the CPU builds the next frame while the GPU draws the current one. It is turned off automatically on CPUs with 8 threads or fewer and on AMD GPUs, where it crashed in the past (override with **CPU / GPU overlap** in the **Graphics** settings, or with `CEUS_GPU_OVERLAP=1` / `0`).
+- **Frame rate**. Choose 30 (default), 45 or 60 and restart. 45 and 60 are early versions: the game is playable, but you may still see visual glitches. The picture gets smoother while the game world keeps its original speed. 45 suits handhelds: it needs less power than 60, and looks even on a screen with VRR (variable refresh rate). On other screens it can look uneven. If something looks wrong, switch back to 30. **Frame generation** is not available yet. Ceus ignores older settings that enabled it or the former 60 FPS mode.
+- **VSync**. Off (default) uses low-latency presentation (Mailbox, or Immediate where Mailbox is unavailable). On (FIFO) locks frames to the display refresh.
+- **Resolution**: **Auto (recommended)** (default) starts at your display's own size and lowers only while the frame rate needs it. Fixed choices are **Display**, **720p**, **1080p**, **1440p**, and **4K**. See [Settings](settings.md) for the full list of rows.
+- **CPU / GPU overlap (automatic)**: the CPU builds the next frame while the GPU draws the current one. It is turned off automatically on CPUs with 8 threads or fewer and on AMD GPUs, where it crashed in the past (override in **Settings > Troubleshooting > CPU / GPU overlap**, or with `CEUS_GPU_OVERLAP=1` / `0`).
 - **High Core-Count Scaling (Intel Xeon & Multi-Core CPUs)**: Dynamic worker thread scaling (up to 8 parallel texture deswizzling threads on 16-24+ thread CPUs) to reduce texture streaming stalls.
 - **Dedicated GPU Memory Unlocking (Intel Arc & High-VRAM GPUs)**: Full 3.1 GB physical pool unlocked for GPUs with dedicated VRAM (such as the 12 GB Intel Arc B580 Battlemage), preventing memory thrashing.
 
 ### Graphics & Upscaling
-- **Settings in the game's own screen**: open the game's settings to find Ceus's tabs next to the game's own: **Video**, **Graphics**, **Audio**, **Controls**, **Game** and **Cheats**. What you choose before playing, such as the game files, is in Dittobyte Launcher. **F1** opens a small menu to rebind buttons and keys, see the shortcuts and check live information. Modders can add their own entries: see [Settings for mods](settings-api.md).
+- **Settings in the game's own screen**: open the game's settings to find Ceus's tabs next to the game's own: **Video**, **Graphics**, **Remaster**, **Audio**, **Controls**, **Game**, **Cheats** and **Troubleshooting** (see [Settings](settings.md)). What you choose before playing, such as the game files, is in Dittobyte Launcher. **F1** opens a small menu to rebind buttons and keys, see the shortcuts and check live information. Modders can add their own entries: see [Settings for mods](settings-api.md).
 - **Mods**: put them in the `mods` folder and play. Mods that change the same file work together, and each mod has a switch in the **Mods** tab of the settings. See [Mods](mods/index.md).
 - **Native In-Engine Draw Distance**: Adjustable entity and vegetation rendering radius in C code without external mods (*Standard 1x*, *High 2.5x*, *Ultra 4x*). Wild Pokémon and NPC spawn distance up to 150m, trees visible up to 800m.
 - **Hisui Color Enhancement & Tonemapper**: High-fidelity Vulkan presentation post-processing filters (*Hisui Vibrant* and *Hisui Cinematic*) removing the washed-out gray haze with zero CPU overhead.
-- **Intel XeSS (Xe Super Sampling)**: AI neural upscaling accelerated by hardware XMX engines on Intel Arc GPUs (Ultra Performance to Native AA).
-- **AMD FidelityFX FSR 1, FSR 2 (temporal)**, and **SMAA** anti-aliasing.
-- **AMD FSR 3.1 (temporal) — 🧪 Experimental**: **Settings > Graphics > Temporal anti-aliasing > AMD FSR 3.1**. More detail in motion and fewer trails than FSR 2. Fast-moving objects can still leave a slight trail (motion is estimated from the camera only).
-- **Contrast-Adaptive Sharpening (RCAS)**: Real-time image clarity adjustment.
-- **Ambient occlusion (off by default)**: **Settings > Graphics > Ambient occlusion** turns on the game's own soft shadows in corners and under objects. See [Ambient occlusion](remaster/ambient-occlusion.md).
-- **Custom Shading & Lighting**: Water reflections (SSR), screen-space indirect lighting (SSGI), and high-resolution shadow mapping (up to 4x).
-- **HDR Display Output**: scRGB / HDR10 support with peak brightness tuning.
+- **Smoothing & Sharpening**: **Settings > Graphics > Smoothing** offers **Off (game's)**, **SMAA**, and **FSR** (AMD FSR 2); **Sharpening** adjusts AMD FSR 1 RCAS clarity. Upscaling is automatic.
+- **Shadows & Ambient Occlusion**: **Shadows** (**Standard**, **High**, **Ultra**) scales shadow resolution and sharpness together; **Ambient occlusion** turns on the game's own soft shadows in corners and under objects (off by default). See [Ambient occlusion](remaster/ambient-occlusion.md).
+- **HDR Display Output**: scRGB / HDR10 support with peak and menu brightness tuning.
 - **HD Texture Pack Loader**: Direct loading from `textures/hd/`.
 - **Ultrawide 21:9 / 32:9 (Hor+) — 🧪 Experimental**: with **Settings > Video > Aspect ratio > Unlocked (ultrawide)** the image fills any window shape: wider screens show more of the world at the sides, with no stretching. The window's shape is detected automatically. *Tested on a real 32:9 monitor in the open world, but battles, cutscenes, interiors and menus are not fully tested yet — bugs may occur* (objects popping in at the screen edges, effects or UI out of place). Please report them in [issue #1](https://github.com/Dittobyte/Ceus/issues/1). *Original 16:9* keeps the game's framing with side bars.
 
 - **HUD that follows the world in ultrawide** ([#15](https://github.com/Dittobyte/Ceus/issues/15)): the capture reticle, the "!" over a Pokémon that saw you, speech bubbles and map markers now sit on the Pokémon or place they mark at 21:9 / 32:9; the rest of the HUD stays in its 16:9 layout.
 
-- **Graphics remaster (off by default)**: **Settings > Graphics > Graphics remaster** draws painted water and grass in place of the original. Choose **Water**, **Grass** and **Light** separately (**Light** starts as the original), and set the water's vibrance and the grass's height, distance and wind while you play. Hiding grass keeps its original height. See [Graphics remaster](remaster/README.md).
+- **Graphics remaster (off by default)**: **Settings > Remaster** draws painted light, water, trees, grass, undergrowth, ambient particles, and stone and path textures in place of the original. See [Graphics remaster](remaster/README.md).
 
 - **Field of view slider**: **Settings > Graphics > Field of view** (45–90) widens the game's own camera. Scenery, particles, torch fire, Pokémon eyes and alert marks and the damage vignette all follow it, and the title screen keeps its framing.
 
@@ -62,7 +58,7 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 - A cheat can break a save or crash the game: keep a backup (`save/backups/`) and turn cheats off before reporting a bug.
 
 ### Stability
-- **Shader loading**. Choose a mode in Dittobyte under **Ceus → Settings → Video** or in the game under **Settings → Graphics → Shader loading**. Changes take effect the next time you start Ceus.
+- **Shader loading**. Choose a mode in **Settings → Troubleshooting → Shader loading** (both in game and in Dittobyte Launcher). Changes take effect the next time you start Ceus.
   - **Auto** (default) uses Quick Play on AMD GPUs and Preload all on other GPUs.
   - **Quick Play** starts sooner and loads shaders as you play. You may notice brief pauses when effects first appear.
   - **Preload all** spends more time at startup preparing known shaders from the installed set and your local cache. Effects missing from both can still cause a hitch.

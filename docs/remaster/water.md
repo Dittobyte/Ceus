@@ -4,7 +4,7 @@ title: Painted water
 
 # Painted water
 
-In Graphics, enable **Graphics remaster** and set **Water** to **Painted**. The effect is experimental and can show visual faults. Start the game with it enabled to get movement rings and tracked contacts. Switching it on during play can leave those two effects unavailable until the next start. Switching back restores the original water.
+In **Settings > Remaster**, enable **Graphics remaster** and set **Water** to **Painted**. The effect is experimental and can show visual faults. Start the game with it enabled to get movement rings and tracked contacts. Switching it on during play can leave those two effects unavailable until the next start. Switching back restores the original water.
 
 The shader changes how the surface looks. It keeps the mesh, waves, depth test and gameplay. Waterfalls keep their original shading. Splash particles and distant scenery can also use separate effects.
 
@@ -37,7 +37,7 @@ layers = 254
 
 ## Choose effects
 
-Add the values for the effects you want. All seven give 254 or `0xFE`. Zero shows a flat, opaque intermediate colour with the scene lighting and fog. To disable the replacement, change Water in Graphics.
+Add the values for the effects you want. All seven give 254 or `0xFE`. Zero shows a flat, opaque intermediate colour with the scene lighting and fog. To disable the replacement, change Water in Remaster.
 
 | Layer | Value | What to look for |
 | --- | ---: | --- |
