@@ -1147,6 +1147,10 @@ static VkPresentModeKHR present_mode(void) {
     if (n > 16) n = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, m);
     for (uint32_t i = 0; i < n; i++) if (m[i] == want) return want;
+    if (want == VK_PRESENT_MODE_MAILBOX_KHR) {
+        // Off is Mailbox, or Immediate where Mailbox does not exist.
+        for (uint32_t i = 0; i < n; i++) if (m[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) return VK_PRESENT_MODE_IMMEDIATE_KHR;
+    }
     for (uint32_t i = 0; i < n; i++) if (m[i] == VK_PRESENT_MODE_MAILBOX_KHR) return VK_PRESENT_MODE_MAILBOX_KHR;
     return VK_PRESENT_MODE_FIFO_KHR;
 }
@@ -1299,9 +1303,9 @@ bool vk_frame_begin(const float clear[4]) {
     cur_frame.ok = false;
     if (rq_stopping()) return false;  // quitting: no window image after the window closed (#40)
     // Hidden window on a 30 Hz virtual display: Windows DWM throttles vkAcquireNextImageKHR to 30 Hz even in
-    // immediate mode. Skip the invisible swapchain blit so 60-mode tests run at 60 Hz (full GPU render & screenshots
+    // immediate mode. Skip the invisible swapchain blit so 45 and 60 mode tests keep their rate (full GPU render & screenshots
     // still run). CEUS_FORCE_PRESENT=1 overrides.
-    if (ENV("CEUS_HIDDEN") && !ENV("CEUS_WINDOW_SHOT") && !ENV("CEUS_FORCE_PRESENT") && frame_rate_is_60()) return false;
+    if (ENV("CEUS_HIDDEN") && !ENV("CEUS_WINDOW_SHOT") && !ENV("CEUS_FORCE_PRESENT") && frame_rate_is_smooth()) return false;
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (!w || !h) return false;  // minimised

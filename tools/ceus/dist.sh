@@ -116,6 +116,8 @@ fi
 # 5. the folder
 rm -rf "$D" && mkdir -p "$D/gamelib-src" "$D/ceusimport"
 cp $B/Ceus.exe $B/Ceus.dll.a "$D/"
+cp -R runtime/remaster/painted "$D/"
+[ -d runtime/remaster/ground ] && cp -R runtime/remaster/ground "$D/"  # (Ground and cliffs)
 mkdir "$D/modloader" && cp $B/modloader/{ceus-modloader.dll,VERSION,LICENSE-modtopia.txt} "$D/modloader/"  # (modloader/)
 [ "${EXTRACTOR:-0}" = 1 ] && [ -f build/CeusExtractor/CeusExtractor.exe ] && cp build/CeusExtractor/CeusExtractor.exe "$D/"
 cp -R build/helper/ceusgen "$D/"

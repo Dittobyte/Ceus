@@ -63,34 +63,35 @@ with tempfile.TemporaryDirectory() as directory:
         ini.unlink(missing_ok=True)
         print(lang, run('rows', lang)[0].strip())
         text = ini.read_text()
-        for line in ('volume = 2.50', 'present_mode = fifo', 'shadow_resolution = 2', 'upscaler = auto', 'fps60 = 0', 'fov = 60'):
+        for line in ('volume = 2.50', 'present_mode = fifo', 'shadow_resolution = 2', 'shadow_sharpness = 2', 'fov = 60'):
             assert line + '\n' in text, (line, text)
         assert not mods.exists()
         run('nocheats', lang)
 
+    # Old values with no choice in the new menu show as "Custom (...)" and keep working until changed
+    ini.write_text('launcher_language = en\nresolution = 75%\nshadow_resolution = 3\ntemporal_aa = fsr3\nhdr = 1\nhdr_peak_nits = 750\nhdr_paper_white_nits = 120\n')
+    run('custom')
+
     # Restore Defaults: the release's settings file where it says something, else the built-in values
     def defaults(path):
-        ini.write_text('launcher_language = en\naspect = original\naniso16 = 0\ntex_hd = 1\nfov = 80\nresolution = 4x\nbackground_input = 0\n')
+        ini.write_text('launcher_language = en\naspect = original\naniso16 = 0\ntex_hd = 0\nfov = 80\nresolution = 4x\nbackground_input = 0\n')
         out = run('defaults', defaults=path)[0].split()
         values = dict(line.split('=') for line in out[:-7])
         return values, out[-5:]
     builtin, used = defaults(None)
-    assert builtin['ceus.aniso16'] == '0' and builtin['ceus.fov'] == '60' and used == ['0', '0', '0', '1', '0'], (builtin, used)
-    # (Match display greys the upscaler out, so it stays as it was)
+    assert builtin['ceus.aniso16'] == '1' and builtin['ceus.fov'] == '60' and builtin['ceus.resolution'] == '0', (builtin, used)
     assert defaults(directory / 'nothing.ini') == (builtin, used)
     partial = directory / 'partial.ini'
     partial.write_text('')
     assert defaults(partial)[0] == builtin
     partial.write_text('antialias = smaa\nnonsense\nresolution = 2x\nvolume = 2.00\nbind_mouse_left = none\n')
-    assert defaults(partial)[0] == {**builtin, 'ceus.antialias': '1', 'ceus.resolution': '8', 'ceus.volume': '200'}
+    assert defaults(partial)[0] == {**builtin, 'ceus.smoothing': '1', 'ceus.resolution': '5', 'ceus.volume': '200'}
     shipped, used = defaults(ROOT / 'tools/ceus/ceus-default.ini')
-    assert shipped == {**builtin, 'ceus.aniso16': '1', 'ceus.tex_hd': '0', 'ceus.upscaler': '2', 'ceus.antialias': '1',
-                       'ceus.resolution': '7'}, set(shipped.items()) ^ set(builtin.items())
-    assert used == ['13', '2', '1', '0', '1'], used
+    assert shipped == builtin, set(shipped.items()) ^ set(builtin.items())
 
     # the internal resolution and the aspect ratio wait for the end of the game's menu
     ini.unlink(), run('picture')
-    assert 'resolution = 4x\n' in ini.read_text()
+    assert 'resolution = 2x\n' in ini.read_text()
 
     # the background saves: one per burst, flush, changes during a save, the game's memory going away, a normal exit
     ini.unlink()
@@ -101,4 +102,48 @@ with tempfile.TemporaryDirectory() as directory:
         text = ini.read_text()
         assert 'fov = 80\n' in text and 'volume = 1.20\n' in text and 'l.size = 99\n' in mods.read_text(), (mode, text)
     assert not list(directory.glob('*.tmp'))
+
+    # Cross-check against sibling Dittobyte Launcher checkout if present: same rows, names, choices, defaults and restart flags
+    launcher_model = ROOT.parent / 'dittobyte-launcher/launcher/src/ceus-settings-model.js'
+    if launcher_model.is_file():
+        import json
+        probe = (
+            "import { sections } from " + json.dumps(launcher_model.as_uri()) + ";\n"
+            "const out = {};\n"
+            "for (const [tab, list] of Object.entries(sections)) {\n"
+            "  out[tab.toLowerCase()] = list.map((f) => ({\n"
+            "    key: f.key, label: f.label, restart: !!f.restart, initial: f.initial,\n"
+            "    choices: f.choices ? f.choices.map((c) => Array.isArray(c) ? c[1] : c) : null,\n"
+            "  }));\n"
+            "}\n"
+            "console.log(JSON.stringify(out));\n"
+        )
+        lres = subprocess.run(['node', '--input-type=module', '-e', probe], capture_output=True, encoding='utf-8', check=True)
+        lsec = json.loads(lres.stdout)
+        # Parse Ceus's own rows from --list output
+        ini.unlink(missing_ok=True)
+        listed = run('list', 'en')[0].splitlines()
+        gsec, cur = {}, None
+        for line in listed:
+            if not line.startswith('  '):
+                if '(' in line and line.endswith(')'):
+                    cur = line[line.rfind('(') + 1:-1]
+                    gsec[cur] = []
+                continue
+            parts = line.strip().split('|', 1)[0].strip()
+            rid, rest = parts.split(None, 1)
+            label_part, val_part = rest.rsplit('=', 1)
+            label = label_part.strip()
+            restart = '[restart]' in val_part
+            gsec[cur].append({'id': rid, 'label': label, 'restart': restart})
+        game_only = {'ceus.mouse_reset', 'ceus.discord', 'ceus.quit'}
+        launcher_only = {'launcher_language'}
+        mouse_labels = {'Left click': 'Mouse: left button', 'Right click': 'Mouse: right button',
+                        'Middle click': 'Mouse: middle button', 'Back button': 'Mouse: back button',
+                        'Forward button': 'Mouse: forward button'}
+        for tab in ('video', 'graphics', 'remaster', 'audio', 'controls', 'game', 'troubleshooting'):
+            g_rows = [(r['label'], r['restart']) for r in gsec[tab] if r['id'] not in game_only]
+            l_rows = [(mouse_labels.get(r['label'], r['label']), r['restart']) for r in lsec[tab] if r['key'] not in launcher_only]
+            assert g_rows == l_rows, (tab, g_rows, l_rows)
+        print('PASS: game and launcher settings parity')
 print('PASS: settings API')

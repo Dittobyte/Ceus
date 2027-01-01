@@ -3,6 +3,7 @@
 ## For players
 
 - [Ceus Legends guide](guide.md) — setup, requirements, features, controls, and FAQ
+- [Settings](settings.md) — every setting per page, what it does, defaults and which rows need a restart
 - [Mods](mods/index.md) — installing, ordering, and enabling mods in the Mods tab
 
 ## For modders
@@ -16,7 +17,8 @@
 
 - [Building on Windows](BUILD-windows.md) — building, packaging, and running shader tests on Windows x86-64
 - [Building on Linux](linux.md) — dependencies, building, and packaging the Linux x86-64 AppImage
-- [60 FPS mode](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
+- [45 and 60 FPS modes](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
+- [Auto resolution](auto-resolution.md) — how `resolution = dynamic` follows the chosen frame rate, switches, log lines and tests
 - [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
 
 ## Testing
@@ -29,10 +31,15 @@
 - [Playtest tools reference](testing/tools.md) — `offline.py`, `compare.py`, `coverage.py`, `bridge.py`, and `game.py`
 
 ## Graphics remaster
+- [Painted trees and flowers](remaster/trees.md) — artist files, switches and distance levels
+- [Trees grown from a seed](remaster/tree-generator.md) — the ordinary trees: kinds, choice per place, loading and tests
 
 - [Remaster overview](remaster/README.md) — graphics remaster index
 - [Painted light](remaster/light.md) — cool shade, golden low sun, layered distance: setting, test switches, limits
 - [Ambient occlusion](remaster/ambient-occlusion.md) — the game's own corner shadows, switched on by a setting
+- [Undergrowth](remaster/undergrowth.md) — woodland plants, settings and model generation
+- [Ambient particles](remaster/particles.md) — seeds, fireflies, falling leaves, splashes and their slider
+- [Ground and rocks](remaster/ground.md) — painted soil, cliffs, boulders and the texture packs
 - [Painted grass](remaster/grass.md) — mesh replacement, area palettes, leaf packing and offline tests
 - [Water](remaster/water.md) — water remaster notes
 - [Areas](remaster/areas.md) — area remaster notes

@@ -6,13 +6,16 @@ title: Graphics remaster
 
 Ceus can replace a fragment shader or a vertex and fragment pair in the Vulkan
 renderer on Windows and Linux. The feature is experimental and off by default.
-In Graphics, enable **Graphics remaster** and choose which surfaces to paint.
-These settings in `ceus.ini` enable all of them. Painted light is off unless you choose it.
+Open **Settings > Remaster**, enable **Graphics remaster** and choose which parts to paint.
+Once it is on, water, grass, trees, and stone and path textures are painted by default. Painted light is off unless you choose it.
+These settings in `ceus.ini` enable all of them.
 
 ```ini
 remaster = 1
 remaster_water = 1
 remaster_grass = 1
+remaster_trees = 1
+remaster_ground = 1
 remaster_light = 1
 ```
 
@@ -23,6 +26,11 @@ mid-game, restart once for the character contacts and rings that need startup ho
 
 - [Painted water](water.md) covers the seven layers, the faster shader and the debug views.
 - [Painted grass](grass.md) covers plant selection, tufts, ground, settings and tests.
+- [Painted trees and flowers](trees.md) covers the vegetation controls and model files.
+- [Trees grown from a seed](tree-generator.md) covers the ordinary trees, and [Tree placement](tree-placement.md) the added ones.
+- [Undergrowth](undergrowth.md) covers the plants and small scenery around trees.
+- [Ambient particles](particles.md) covers seeds, fireflies, falling leaves and splashes.
+- [Stylized ground and rocks](ground.md) covers stone, path, sand and mud textures.
 - [Painted light](light.md) covers the sky, shade, dusk and distance, its test switches and limits.
 - [Ambient occlusion](ambient-occlusion.md) covers the game's own corner shadows, a setting of its own outside the remaster switch.
 - [Area colours](areas.md) describes `areas.ini`, live overrides and the layer mask.

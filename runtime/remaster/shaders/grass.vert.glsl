@@ -2,12 +2,15 @@
 #include "grass_common.glsl"
 
 layout(std140, set = 0, binding = 3) uniform Scene { vec4 scene[128]; };
+#ifndef UNDERGROWTH
 layout(std140, set = 0, binding = 4) uniform View { mat4 viewProjection; };
 layout(std140, set = 0, binding = 8) uniform Terrain { vec4 terrain[48]; };
 layout(std140, set = 0, binding = 9) uniform Plants { vec4 plant[4096]; };
 layout(set = 0, binding = 32) uniform sampler2D heightMap;
+#endif
 layout(set = 0, binding = 34) uniform sampler2D pressedMap;
 
+#ifndef UNDERGROWTH
 layout(location = 0) out vec3 colour;
 layout(location = 1) flat out vec4 normalCode;
 invariant gl_Position;
@@ -121,6 +124,7 @@ float surface(vec2 p) {
     return terrain[38].y + terrain[39].y * h;
 }
 
+#endif
 void contacts(vec3 p, inout vec2 push, inout float weight) {
     // Prefer the game's signed displacement for all actors. A missing or
     // coarse map (under eight samples per metre) falls back to tracked feet.
@@ -142,6 +146,7 @@ void contacts(vec3 p, inout vec2 push, inout float weight) {
     }
 }
 
+#ifndef UNDERGROWTH
 void main() {
     gl_Position = vec4(0., 0., 2., 1.);
     if (!LAYER(2)) return;
@@ -283,3 +288,4 @@ void main() {
     if (debug == 6) colour = vec3(.09 * (1. + glint) * (1. + glint));
 #endif
 }
+#endif

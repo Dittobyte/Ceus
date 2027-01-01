@@ -26,7 +26,7 @@ bool g_za_frame_hook = false;
 bool am_handheld(void) { return false; }
 void pace_hitch(const char *why) { (void)why; }
 void pace_settings_changed(const char *what) { (void)what; }
-int frame_rate_vsyncs(void) { return 2; }
+uint64_t frame_rate_period_ns(void) { return 33333334ull; }
 
 static int g_fail, g_checks;
 #define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \

@@ -11,6 +11,10 @@ bool remaster_on(const char *part) {
     if (!part) return false;
     if (!strcmp(part, "water")) return settings_remaster_water();
     if (!strcmp(part, "grass")) return settings_remaster_grass();
+    if (!strcmp(part, "trees")) return settings_remaster_trees();
+    if (!strcmp(part, "flowers")) return settings_remaster_flowers();
+    if (!strcmp(part, "ground")) return settings_remaster_ground();
+    if (!strcmp(part, "particles")) return settings_remaster_particles() > 0;
     if (!strcmp(part, "light")) return settings_remaster_light();
     return false;
 }

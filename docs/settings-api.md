@@ -9,15 +9,12 @@ Ceus has one list of settings. It feeds the game's own settings screen, and Ceus
 
 The calls are in [`runtime/settings_api.h`](../runtime/settings_api.h). They work from C and C++, and the Ceus program exports them.
 
-The Graphics slider `ceus.remaster_water_vibrance` adjusts [painted water](remaster/water.md)
-from 0% to 200% in steps of 5%. It defaults to 70% and updates live when
-both `ceus.remaster` and `ceus.remaster_water` are on.
-
-The Graphics tab includes [painted grass controls](remaster/grass.md#player-controls).
-Their IDs are `ceus.remaster_grass_wind`, `ceus.remaster_grass_gust`,
-`ceus.remaster_grass_speed`, `ceus.remaster_grass_distance`,
-`ceus.remaster_grass_height` and `ceus.remaster_grass_ground`.
-They are enabled when both `ceus.remaster` and `ceus.remaster_grass` are on.
+The Remaster tab includes [painted water](remaster/water.md),
+[painted grass](remaster/grass.md#player-controls),
+[painted trees](remaster/trees.md),
+[ambient particles](remaster/particles.md) and
+[stone and path textures](remaster/ground.md) (`ceus.remaster_ground`).
+Sub-rows are greyed out while `ceus.remaster` (or their parent switch) is off.
 
 ## Example
 
@@ -87,9 +84,9 @@ A slider's handle stands exactly where its value is between `min` and `max`, so 
 
 ## More options
 
-- **Tabs.** Ceus has `video`, `graphics`, `audio`, `controls`, `game` and `cheats`. Any other name makes a new tab. Without `tab`, the entry goes to a tab named after its id up to the first dot.
+- **Tabs.** Ceus has `video`, `graphics`, `remaster`, `audio`, `controls`, `game`, `cheats` and `troubleshooting`. Any other name makes a new tab. Without `tab`, the entry goes to a tab named after its id up to the first dot.
 - **Order.** Tabs and entries appear in the order you add them. A lower `order` comes first.
-- **`flags`.** `CEUS_SETTING_RESTART` says the change takes effect at the next start. `CEUS_SETTING_CONFIRM` makes an action ask for a second press.
+- **`flags`.** `CEUS_SETTING_RESTART` shows `(restart)` after the row's name in the list automatically, and appends `"Restart the game to use this."` to its info box once its value differs from the value at startup. `CEUS_SETTING_CONFIRM` makes an action ask for a second press.
 - **`enabled` and `visible`.** Functions that grey an entry out or hide it.
 - **`user`.** A pointer of yours that every callback gets.
 - **`get` and `set`.** For a value you keep yourself. Give both. Ceus then does not store or save it.
@@ -104,7 +101,7 @@ The names of the pages are in a row at the top, with the current one highlighted
 
 - About 13 Latin letters fit in a name, or 7 Chinese, Japanese or Korean characters. Longer names are cut and end in "…", so give your tab a short title.
 - The row shows six names. With more pages it moves along with the player, and `<` and `>` in the outer names show that there are more. Those two names have room for two letters less.
-- Ceus itself has six tabs, so a tab of yours usually is the eighth page. If you have only a few entries, one of Ceus's tabs may be a better place.
+- Ceus itself has eight tabs, so a tab of yours usually is the tenth page. If you have only a few entries, one of Ceus's tabs may be a better place.
 
 "Restore Defaults" (Y) puts every entry of the page back to its `default_value`.
 
@@ -120,7 +117,7 @@ For testing:
 
 - Start every id with your mod's name and a dot. Use letters, digits, `_`, `-` and `.`, up to 95 characters.
 - Never change an id after a release. It is the name of the player's saved value.
-- Keep descriptions under about 96 characters: the game's info box has two lines of 48. Ceus adds a sentence of up to 27 characters for `CEUS_SETTING_RESTART`, and one of 25 while an entry is greyed out, so keep those descriptions under about 65. What does not fit is cut and ends in "…".
+- Keep descriptions under about 96 characters: the game's info box has two lines of 48. Ceus adds `"Restart the game to use this."` (29 characters) once a `CEUS_SETTING_RESTART` entry changes, and `"Not available right now."` (24) while an entry is greyed out, so keep those descriptions under about 65. What does not fit is cut and ends in "…".
 - Labels keep 41 characters, but only about 22 are visible. Put the important word first.
 - Check the result if you want to know what went wrong. Less than 0 is an error, and the log says which entry and why.
 - You can add entries from any thread. Callbacks run on the thread that made the change, normally the game's. Keep them short.

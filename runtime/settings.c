@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "remaster/remaster_mesh.h"
 #include <SDL3/SDL.h>
 
 #include <stdio.h>
@@ -22,7 +23,6 @@ static const char *settings_file(void) {
 }
 
 const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES] = {"Off", "Random per seed", "Random every load"};
-static const char *const k_enemy_colour_keys[N_ENEMY_COLOUR_MODES] = {"off", "seed", "load"};  // (ceus.ini)
 const char *const g_draw_distances[N_DRAW_DISTANCES] = {"Standard (1x)", "High (2.5x)", "Ultra (4x)"};
 static const char *const k_draw_distance_keys[N_DRAW_DISTANCES] = {"standard", "high", "ultra"};
 const char *const g_screen_filters[N_SCREEN_FILTERS] = {"Off", "Game Boy", "Game Boy Color", "Grayscale", "Hisui Vibrant", "Hisui Cinematic"};
@@ -64,22 +64,32 @@ Settings g_settings = {
     .menu_confirm = MENU_CONFIRM_CONTROLLER,
     .show_fps = false,
     .discord = true,
-    .vsync = 0,          // 0: Mailbox, 1: FIFO, 2: Immediate
+    .vsync = 0,          // 0: Off (Mailbox, or Immediate if unavailable), 1: On (FIFO)
     .framegen = false,
     .frame_rate = 30,
     .remaster = false,
     .remaster_water = true,
     .remaster_water_vibrance = 70,
     .remaster_grass = true,
+    .remaster_trees = true,
+    .remaster_ground = true,
+    .remaster_tree_density = 100,
+    .remaster_debris_amount = 100,
+    .remaster_undergrowth_amount = 100,
+    .remaster_undergrowth_distance = 12,
+    .remaster_falling_leaves = true,
+    .remaster_leaf_amount = 100,
+    .remaster_particles = 100,
     .painted_grass = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 225, .vibrance = 100, .colour = 1, .ground = true},
-    .hud_decoupling = true,
+    .aniso16 = true,
+    .hud_decoupling = false,
     .tex_hd = true,
     .screen_filter = 4,       // Hisui Vibrant (Recommended)
     .draw_distance = DRAW_DISTANCE_HIGH, // High (2.5x - Recommended)
     .fov = 60,                // 60° (Default)
     .shadow_res = 1,
     .shadow_sharp = 1,
-    .gtao = 1,
+    .gtao = 0,
     .gtao_strength = 100,
     .ssgi_strength = 100,
     .xess_quality = 3,
@@ -94,6 +104,7 @@ Settings g_settings = {
     .walk_speed_dungeons = false,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
     .upscaler_auto = true,
+    .res_mode = RES_DYNAMIC,
     .res_auto = true,
     .hdr_peak = 600,
     .hdr_paper = 200,
@@ -162,7 +173,7 @@ const char *settings_language_name(void) {
 
 int g_default_upscaler = UPSCALE_SHARP;
 static const char *const sharpen_names[SHARPEN_N] = {"auto", "off", "low", "medium", "high"};  // (the ini)
-int g_default_res_mode = RES_MATCH;
+int g_default_res_mode = RES_DYNAMIC;
 bool g_gpu_integrated;
 
 static const char *res_name(int m) {
@@ -178,12 +189,13 @@ void settings_resolve_defaults(bool integrated) {
     if (e && *e) integrated = atoi(e) != 0;
     g_gpu_integrated = integrated;
     g_default_upscaler = integrated ? UPSCALE_BILINEAR : UPSCALE_SHARP;
-    g_default_res_mode = RES_MATCH;  // (Dynamic is not a default until it is reliable: user 2026-10-18)
-    if (g_settings.upscaler_auto) g_settings.upscaler = g_default_upscaler;
+    g_default_res_mode = RES_DYNAMIC;  // Auto: starts at display size and scales down only when frame rate needs it
+    g_settings.upscaler = g_default_upscaler;
+    g_settings.upscaler_auto = true;
     if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
-    LOG("[settings] %s GPU: upscaler %s (%s), resolution %s (%s), anti-aliasing %s\n", integrated ? "integrated" : "discrete / other",
-        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_XESS ? "xess" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "metalfx",
-        g_settings.upscaler_auto ? "default" : "chosen", res_name(g_settings.res_mode), g_settings.res_auto ? "default" : "chosen",
+    LOG("[settings] %s GPU: upscaler %s (auto), resolution %s (%s), anti-aliasing %s\n", integrated ? "integrated" : "discrete / other",
+        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "metalfx",
+        res_name(g_settings.res_mode), g_settings.res_auto ? "default" : "chosen",
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
 
@@ -246,21 +258,13 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
             if (!strcasecmp(e, video_profile_name(i, false))) p = i;
     VideoRec *r = &g_video_rec;
     r->profile = p;
-    // (Light: 720p, the Switch's handheld image - a fixed size, where 75% of the display was 810 lines on a 1080p screen
-    // and 1080 on a 1440p one)
-    r->res_mode = p == VPROF_LIGHT ? RES_720 : p == VPROF_ULTRA ? RES_X15 : 1;
-    r->aniso16 = p != VPROF_LIGHT;
+    r->res_mode = RES_DYNAMIC;
+    r->aniso16 = true;
     snprintf(r->gpu, sizeof r->gpu, "%s", gpu_name ? gpu_name : "");
     r->known = true;
-    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, 30 fps%s\n",
+    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, 30 fps\n",
         video_profile_name(p, false), r->gpu, (unsigned long long)((vram + (512ull << 20)) >> 30), threads, ram_gb,
-        res_name(r->res_mode), g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
-        g_settings.video_rec == VREC_ASK ? " - available in Dittobyte Launcher" : "");
-    if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
-        settings_video_apply_recommended();
-        g_settings.video_rec = VREC_DONE;
-        settings_save();
-    }
+        res_name(r->res_mode));
 }
 
 void settings_video_apply_recommended(void) {
@@ -291,17 +295,13 @@ static bool read_settings(const char *path, Settings *s) {
     FILE *f = fopen(path, "r");
     if (!f) return false;
     char line[1200];
-    bool tip_key = false, aspect_key = false, video_key = false, vol_v2_key = false;
+    bool vol_v2_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
         char val[1024] = {0};  // (1024: mods_order / mods_off list several folder names)
         int fields = sscanf(line, " %63[^= ] = %1023[^\n]", key, val);
         if (fields < 1) continue;
-        if (!strcmp(key, "rando_seed")) {
-            strlcpy(s->rando_seed, val, sizeof s->rando_seed);
-            continue;
-        }
         // Legacy keys from older ceus.ini files: read once for one-time import into mods/mods.toml, no longer written back.
         if (!strcmp(key, "mods_order")) { strlcpy(s->mods_order, val, sizeof s->mods_order); continue; }
         if (!strcmp(key, "mods_off")) { strlcpy(s->mods_off, val, sizeof s->mods_off); continue; }
@@ -318,19 +318,17 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "movie_audio")) s->movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) s->show_fps = atoi(val) != 0;
         else if (!strcmp(key, "discord_presence")) s->discord = atoi(val) != 0;
-        else if (!strcmp(key, "frame_rate")) s->frame_rate = !strcmp(val, "60") ? 60 : 30;
-        else if (!strcmp(key, "hud_decoupling")) s->hud_decoupling = atoi(val) != 0;
+        else if (!strcmp(key, "frame_rate")) s->frame_rate = !strcmp(val, "60") ? 60 : !strcmp(val, "45") ? 45 : 30;
         else if (!strcmp(key, "hdr")) s->hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); s->hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); s->hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
         else if (!strcmp(key, "vsync")) {
-            s->vsync = atoi(val);
+            s->vsync = atoi(val) == 1 ? 1 : 0;  // Old Immediate (2) becomes Off (0)
             s->present_fifo = (s->vsync == 1);
         }
         else if (!strcmp(key, "present_mode")) {
             if (!strcmp(val, "fifo")) { s->present_fifo = true; s->vsync = 1; }
-            else if (!strcmp(val, "immediate")) { s->present_fifo = false; s->vsync = 2; }
-            else { s->present_fifo = false; s->vsync = 0; }
+            else { s->present_fifo = false; s->vsync = 0; }  // mailbox or old immediate -> Off
         }
         else if (!strncmp(key, "gpu_", 4)) {  // Compatibility: gpu_dynamic_vertex / gpu_overlap / ... = auto|on|off
             static const char *const names[GPU_COMPAT_N] = {"gpu_dynamic_vertex", "gpu_overlap", "gpu_straight_shaders", "gpu_xfb_mirror",
@@ -346,6 +344,15 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_water")) s->remaster_water = atoi(val) != 0;
         else if (!strcmp(key, "remaster_water_vibrance")) s->remaster_water_vibrance = slider_value(val, s->remaster_water_vibrance, 0, 200, 5);
         else if (!strcmp(key, "remaster_grass")) s->remaster_grass = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_trees")) s->remaster_trees = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_flowers")) s->remaster_flowers = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_ground")) s->remaster_ground = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_debris_amount")) s->remaster_debris_amount = slider_value(val, 100, 0, 200, 5);
+        else if (!strcmp(key, "remaster_undergrowth_amount")) s->remaster_undergrowth_amount = slider_value(val, 100, 0, 200, 5);
+        else if (!strcmp(key, "remaster_undergrowth_distance")) s->remaster_undergrowth_distance = slider_value(val, 12, 2, 20, 1);
+        else if (!strcmp(key, "remaster_tree_density")) s->remaster_tree_density = slider_value(val, 100, 100, REMASTER_TREE_DENSITY_MAX, 1);
+        else if (!strcmp(key, "remaster_falling_leaves")) s->remaster_falling_leaves = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_particles")) s->remaster_particles = slider_value(val, 100, 0, 200, 5);
         else if (!strcmp(key, "remaster_light")) s->remaster_light = atoi(val) != 0;
         else if (!strcmp(key, "remaster_grass_wind")) s->painted_grass.wind = slider_value(val, s->painted_grass.wind, 0, 2, .05);
         else if (!strcmp(key, "remaster_grass_gust")) s->painted_grass.gust = slider_value(val, s->painted_grass.gust, 300, 2000, 50);
@@ -359,19 +366,12 @@ static bool read_settings(const char *path, Settings *s) {
         }
         else if (!strcmp(key, "remaster_grass_ground")) s->painted_grass.ground = slider_value(val, s->painted_grass.ground, 0, 1, 1) != 0;
         else if (!strcmp(key, "aniso16")) s->aniso16 = atoi(val) != 0;
-        else if (!strcmp(key, "operation_mode")) s->opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
-        else if (!strcmp(key, "dynamic_res")) s->game_drs = !strcmp(val, "game");
         else if (!strcmp(key, "tex_hd")) s->tex_hd = atoi(val) != 0;
         else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); s->shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); s->shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "game_ao")) s->game_ao = atoi(val) != 0;
-        else if (!strcmp(key, "ambient_occlusion")) { int v = atoi(val); s->gtao = v < 0 ? 0 : v > 3 ? 3 : v; }
-        else if (!strcmp(key, "ambient_occlusion_strength")) { int v = atoi(val); s->gtao_strength = v < 25 ? 25 : v > 100 ? 100 : v; }
-        else if (!strcmp(key, "indirect_light")) { int v = atoi(val); s->ssgi = v < 0 ? 0 : v > 3 ? 3 : v; }
-        else if (!strcmp(key, "indirect_light_strength")) { int v = atoi(val); s->ssgi_strength = v < 50 ? 50 : v > 300 ? 300 : v; }
-        else if (!strcmp(key, "water_reflections")) s->water_ssr = atoi(val) != 0;
         else if (!strcmp(key, "tex_dump")) s->tex_dump = atoi(val) != 0;
-        else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
+        else if (!strcmp(key, "resolution")) {  // (auto: never chosen, resolves to RES_DYNAMIC)
             int n = atoi(val);
             s->res_auto = !strcmp(val, "auto");
             if (s->res_auto) { s->res_mode = g_default_res_mode; continue; }
@@ -380,33 +380,19 @@ static bool read_settings(const char *path, Settings *s) {
                                   !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
                                   (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
         }
-        else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1 / xess: this OS's; auto: never chosen, the GPU's default)
-            s->upscaler_auto = !strcmp(val, "auto");
-            if (!s->upscaler_auto)
-                s->upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR : !strcmp(val, "xess") ? UPSCALE_XESS : UPSCALE_SHARP;
-            else s->upscaler = g_default_upscaler;
-        }
-        else if (!strcmp(key, "xess_quality")) { int v = atoi(val); s->xess_quality = v < 0 ? 0 : v > 5 ? 5 : v; }
         else if (!strcmp(key, "antialias")) s->antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
         else if (!strcmp(key, "sharpening")) {
             for (int i = 0; i < SHARPEN_N; i++) if (!strcmp(val, sharpen_names[i])) s->sharpen = i;
         }
         else if (!strcmp(key, "temporal_aa")) s->taa = !strcmp(val, "fsr3") ? 2 : !strcmp(val, "fsr2") ? 1 : 0;
-        else if (!strcmp(key, "inv_keys")) s->inv_keys = atoi(val) != 0;
-        else if (!strcmp(key, "dpad_move")) s->dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "rumble")) s->rumble = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) s->rumble_strength = atoi(val);
-        else if (!strcmp(key, "controller_light")) s->controller_light = atoi(val) != 0;
         else if (!strcmp(key, "background_input")) s->bg_input = atoi(val) != 0;
-        else if (!strcmp(key, "move_360")) s->move_360 = atoi(val) != 0;
         else if (!strcmp(key, "battle_abxy_position")) s->battle_abxy_position = atoi(val) != 0;
         else if (!strcmp(key, "xbox_attack_layout")) s->xbox_attack_layout = atoi(val) != 0;
         else if (!strcmp(key, "mouse_camera")) s->mouse_camera = !strcmp(val, "off") ? MOUSE_CAM_OFF : !strcmp(val, "hold") ? MOUSE_CAM_HOLD : MOUSE_CAM_CAPTURED;
         else if (!strcmp(key, "mouse_sens")) s->mouse_sens = (float)atof(val);
         else if (!strcmp(key, "rstick_snap")) { int d = atoi(val); s->rstick_snap = d < 0 ? 0 : d > 30 ? 30 : d; }
-        else if (!strcmp(key, "blur_removal")) s->blur_removal = atoi(val) != 0;
-        else if (!strcmp(key, "hide_hero_icon")) s->hide_hero_icon = atoi(val) != 0;
-        else if (!strcmp(key, "mirror_mode")) s->mirror_mode = atoi(val) != 0;
         else if (!strcmp(key, "prompts")) s->prompts = !strcmp(val, "nintendo") ? PROMPTS_NINTENDO : !strcmp(val, "xbox") ?
                                                               PROMPTS_XBOX : !strcmp(val, "playstation") ? PROMPTS_PLAYSTATION : !strcmp(val, "keyboard") ? PROMPTS_KEYBOARD : !strcmp(val, "steamdeck") ? PROMPTS_STEAMDECK : PROMPTS_AUTO;
         else if (!strcmp(key, "menu_confirm")) s->menu_confirm = !strcmp(val, "game") ? MENU_CONFIRM_GAME
@@ -418,39 +404,6 @@ static bool read_settings(const char *path, Settings *s) {
             for (int i = 1; i < N_LANGUAGES; i++)
                 if (!strcmp(v, g_language_codes[i])) s->language = i;
         }
-        else if (!strcmp(key, "tracker")) s->tracker = atoi(val) != 0;
-        else if (!strcmp(key, "tracker_filters")) s->tracker_filters = atoi(val);
-        else if (!strcmp(key, "screen_mode_set")) s->screen_mode_set = atoi(val) != 0;
-        else if (!strcmp(key, "menu_tip_seen")) s->menu_tip_seen = atoi(val) != 0, tip_key = true;
-        else if (!strcmp(key, "aspect_asked")) s->aspect_asked = atoi(val) != 0, aspect_key = true;
-        else if (!strcmp(key, "video_recommended"))
-            s->video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
-        else if (!strcmp(key, "onedrive_kept")) s->onedrive_kept = atoi(val) != 0;
-        else if (!strcmp(key, "chaos_letters"))
-            s->chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
-        else if (!strcmp(key, "cheat_hearts")) s->cheat_hearts = atoi(val) != 0;
-        else if (!strcmp(key, "cheat_ammo")) s->cheat_ammo = atoi(val) != 0;
-        else if (!strcmp(key, "cheat_rupees")) s->cheat_rupees = atoi(val) != 0;
-        else if (!strcmp(key, "cheat_hookshot")) s->cheat_hookshot = atoi(val) != 0;
-        else if (!strcmp(key, "no_buff_drops")) s->no_buff_drops = atoi(val) != 0;
-        else if (!strcmp(key, "diff_damage")) s->diff_damage = (float)atof(val);
-        else if (!strcmp(key, "walk_speed")) s->walk_speed = (float)atof(val);
-        else if (!strcmp(key, "walk_speed_dungeons")) s->walk_speed_dungeons = atoi(val) != 0;
-        else if (!strcmp(key, "diff_ohko")) s->diff_ohko = atoi(val) != 0;
-        else if (!strcmp(key, "diff_hero")) s->diff_hero = atoi(val) != 0;
-        else if (!strcmp(key, "timer")) s->timer = atoi(val) != 0;
-        else if (!strcmp(key, "timer_position")) s->timer_pos = !strcmp(val, "right") ? TIMER_POS_RIGHT : TIMER_POS_LEFT;
-        else if (!strcmp(key, "livesplit")) s->livesplit = atoi(val) != 0;
-        else if (!strcmp(key, "rando_options")) strlcpy(s->rando_options, val, sizeof s->rando_options);
-        else if (!strcmp(key, "livesplit_host")) strlcpy(s->livesplit_host, val, sizeof s->livesplit_host);
-        else if (!strcmp(key, "tunic")) col_parse(&s->tunic, val);  // (colour rows: runtime/cosmetic_colour.c)
-        else if (!strcmp(key, "hearts")) col_parse(&s->hearts, val);
-        else if (!strcmp(key, "hair")) col_parse(&s->hair, val);
-        else if (!strcmp(key, "shield")) col_parse(&s->shield, val);
-        else if (!strcmp(key, "skin")) col_parse(&s->skin, val);
-        else if (!strcmp(key, "leaves")) col_parse(&s->leaves, val);
-        else if (!strcmp(key, "grass")) col_parse(&s->grass, val);
-        else if (!strcmp(key, "sand")) col_parse(&s->sand, val);
         else if (!strcmp(key, "screen_filter")) {
             for (int i = 0; i < N_SCREEN_FILTERS; i++) if (!strcmp(val, k_screen_filter_keys[i])) s->screen_filter = i;
         }
@@ -461,15 +414,12 @@ static bool read_settings(const char *path, Settings *s) {
             int v = atoi(val);
             if (v >= FOV_MIN && v <= FOV_MAX) s->fov = v;
         }
-        else if (!strcmp(key, "enemy_colours")) {
-            for (int i = 0; i < N_ENEMY_COLOUR_MODES; i++) if (!strcmp(val, k_enemy_colour_keys[i])) s->enemy_colours = i;
-        }
         else if (s == &g_settings) bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
-    if (!tip_key) s->menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
-    if (!aspect_key) s->aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
-    if (!video_key) s->video_rec = VREC_ASK;  // (a file from before the recommendation: offered once, not imposed)
+    s->menu_tip_seen = true;
+    s->aspect_asked = true;
+    s->video_rec = VREC_DONE;
     // A settings file from before the 300% default (no volume_v2 key) still at 100%: the old default, never touched -
     // it gets the new one. Any other value was the player's choice and stays.
     if (!vol_v2_key && s->volume > 0.995f && s->volume < 1.005f) s->volume = 3.0f;
@@ -487,6 +437,11 @@ static _Atomic bool game_ao_enabled, light_enabled;  // (read by the game and re
 static _Atomic bool water_enabled;
 static _Atomic int water_vibrance = 70;
 static _Atomic bool grass_enabled;
+static _Atomic bool trees_enabled, flowers_enabled, ground_enabled;
+static _Atomic int tree_density = 100;
+static _Atomic int debris_amount;
+static _Atomic int undergrowth_amount, undergrowth_distance = 12;
+static _Atomic int leaf_amount, particles_amount;
 static pthread_mutex_t grass_lock = PTHREAD_MUTEX_INITIALIZER;
 static GrassSettings grass_snapshot;
 
@@ -505,6 +460,15 @@ void settings_remaster_publish(void) {
     grass_snapshot = g_settings.painted_grass;
     pthread_mutex_unlock(&grass_lock);
     grass_enabled = g_settings.remaster && g_settings.remaster_grass;
+    trees_enabled = g_settings.remaster && g_settings.remaster_trees;
+    flowers_enabled = g_settings.remaster && g_settings.remaster_flowers;
+    ground_enabled = g_settings.remaster && g_settings.remaster_ground;
+    tree_density = trees_enabled ? g_settings.remaster_tree_density : 100;
+    undergrowth_distance = g_settings.remaster_undergrowth_distance;
+    debris_amount = trees_enabled ? g_settings.remaster_debris_amount : 0;
+    undergrowth_amount = trees_enabled && grass_enabled ? g_settings.remaster_undergrowth_amount : 0;
+    particles_amount = g_settings.remaster ? g_settings.remaster_particles : 0;
+    leaf_amount = trees_enabled && g_settings.remaster_falling_leaves ? particles_amount : 0;
     light_enabled = g_settings.remaster && g_settings.remaster_light;
 }
 
@@ -512,6 +476,16 @@ bool settings_game_ao(void) { return game_ao_enabled; }
 int settings_water_vibrance(void) { return water_vibrance; }
 bool settings_remaster_water(void) { return water_enabled; }
 bool settings_remaster_grass(void) { return grass_enabled; }
+bool settings_remaster_trees(void) { return trees_enabled; }
+bool settings_remaster_flowers(void) { return flowers_enabled; }
+bool settings_remaster_ground(void) { return ground_enabled; }
+int remaster_tree_density(void) { return tree_density; }
+int remaster_debris_amount(void) { return debris_amount; }
+int remaster_undergrowth_amount(void) { return undergrowth_amount; }
+int remaster_undergrowth_distance(void) { return undergrowth_distance; }
+int remaster_falling_leaves(void) { return leaf_amount; }
+int settings_remaster_particles(void) { return particles_amount; }
+int remaster_particles_amount(void) { return particles_amount; }
 bool settings_remaster_light(void) { return light_enabled; }
 
 void settings_load(void) {
@@ -594,14 +568,20 @@ static void write_settings(FILE *f) {
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
     fprintf(f, "show_fps = %d\n", g_settings.show_fps);
     fprintf(f, "discord_presence = %d\n", g_settings.discord);
-    // Ignore legacy overrides on load and clear them for older launchers on save.
-    fprintf(f, "fps60 = 0\nfps60_lock = 0\nframegen = 0\n");
-    fprintf(f, "frame_rate = %d\n", g_settings.frame_rate == 60 ? 60 : 30);
-    fprintf(f, "hud_decoupling = %d\n", g_settings.hud_decoupling);
+    fprintf(f, "frame_rate = %d\n", g_settings.frame_rate == 60 ? 60 : g_settings.frame_rate == 45 ? 45 : 30);
     fprintf(f, "remaster = %d\n", g_settings.remaster);
     fprintf(f, "remaster_water = %d\n", g_settings.remaster_water);
     fprintf(f, "remaster_water_vibrance = %d\n", g_settings.remaster_water_vibrance);
     fprintf(f, "remaster_grass = %d\n", g_settings.remaster_grass);
+    fprintf(f, "remaster_trees = %d\n", g_settings.remaster_trees);
+    fprintf(f, "remaster_flowers = %d\n", g_settings.remaster_flowers);
+    fprintf(f, "remaster_ground = %d\n", g_settings.remaster_ground);
+    fprintf(f, "remaster_tree_density = %d\n", g_settings.remaster_tree_density);
+    fprintf(f, "remaster_debris_amount = %d\n", g_settings.remaster_debris_amount);
+    fprintf(f, "remaster_undergrowth_amount = %d\n", g_settings.remaster_undergrowth_amount);
+    fprintf(f, "remaster_undergrowth_distance = %d\n", g_settings.remaster_undergrowth_distance);
+    fprintf(f, "remaster_falling_leaves = %d\n", g_settings.remaster_falling_leaves);
+    fprintf(f, "remaster_particles = %d\n", g_settings.remaster_particles);
     fprintf(f, "remaster_light = %d\n", g_settings.remaster_light);
     fprintf(f, "remaster_grass_wind = %g\n", g_settings.painted_grass.wind);
     fprintf(f, "remaster_grass_gust = %d\n", g_settings.painted_grass.gust);
@@ -615,35 +595,23 @@ static void write_settings(FILE *f) {
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);
-    fprintf(f, "vsync = %d\n", g_settings.vsync);
-    fprintf(f, "present_mode = %s\n", g_settings.vsync == 1 ? "fifo" : g_settings.vsync == 2 ? "immediate" : "mailbox");
+    fprintf(f, "vsync = %d\n", g_settings.vsync == 1 ? 1 : 0);
+    fprintf(f, "present_mode = %s\n", g_settings.vsync == 1 ? "fifo" : "mailbox");
     {
         static const char *const names[GPU_COMPAT_N] = {"gpu_dynamic_vertex", "gpu_overlap", "gpu_straight_shaders", "gpu_xfb_mirror",
             "gpu_robust_access", "gpu_texture_prefetch", "gpu_prepare_shaders", "gpu_pages_outside"};
         for (int i = 0; i < GPU_COMPAT_N; i++)
             fprintf(f, "%s = %s\n", names[i], g_settings.gpu_compat[i] == GPU_ON ? "on" : g_settings.gpu_compat[i] == GPU_OFF ? "off" : "auto");
     }
-    fprintf(f, "operation_mode = %s\n", g_settings.opmode == 2 ? "handheld" : g_settings.opmode == 1 ? "docked" : "auto");
-    fprintf(f, "dynamic_res = %s\n", g_settings.game_drs ? "game" : "off");
     fprintf(f, "tex_hd = %d\n", g_settings.tex_hd);
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
     fprintf(f, "shadow_sharpness = %d\n", g_settings.shadow_sharp);
     fprintf(f, "game_ao = %d\n", g_settings.game_ao);
-    fprintf(f, "ambient_occlusion = %d\n", g_settings.gtao);
-    fprintf(f, "ambient_occlusion_strength = %d\n", g_settings.gtao_strength);
-    fprintf(f, "indirect_light = %d\n", g_settings.ssgi);
-    fprintf(f, "indirect_light_strength = %d\n", g_settings.ssgi_strength);
-    fprintf(f, "water_reflections = %d\n", g_settings.water_ssr);
     fprintf(f, "tex_dump = %d\n", g_settings.tex_dump);
-    fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
-                                   g_settings.upscaler == UPSCALE_XESS ? "xess" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
-    fprintf(f, "xess_quality = %d\n", g_settings.xess_quality);
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpening = %s\n", sharpen_names[g_settings.sharpen >= 0 && g_settings.sharpen < SHARPEN_N ? g_settings.sharpen : 0]);
     fprintf(f, "temporal_aa = %s\n", g_settings.taa == 2 ? "fsr3" : g_settings.taa == 1 ? "fsr2" : "game");
-    fprintf(f, "resolution = %s\n", picture.res_auto ? "auto" : res_name(picture.res_mode));
-    fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
-    fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
+    fprintf(f, "resolution = %s\n", res_name(picture.res_mode));
     fprintf(f, "battle_abxy_position = %d\n", g_settings.battle_abxy_position);
     fprintf(f, "xbox_attack_layout = %d\n", g_settings.xbox_attack_layout);
     static const char *const mouse_cam[] = {"off", "hold", "captured"};
@@ -651,54 +619,17 @@ static void write_settings(FILE *f) {
             g_settings.mouse_sens);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
-    fprintf(f, "controller_light = %d\n", g_settings.controller_light);
     fprintf(f, "background_input = %d\n", g_settings.bg_input);
     fprintf(f, "rstick_snap = %d\n", g_settings.rstick_snap);
-    fprintf(f, "move_360 = %d\nblur_removal = %d\nhide_hero_icon = %d\n", g_settings.move_360, g_settings.blur_removal,
-            g_settings.hide_hero_icon);
     static const char *const prompts[] = {"auto", "nintendo", "xbox", "playstation", "keyboard", "steamdeck"};
     fprintf(f, "prompts = %s\n", prompts[g_settings.prompts <= 5 ? g_settings.prompts : 0]);
     fprintf(f, "menu_confirm = %s\n", g_settings.menu_confirm == MENU_CONFIRM_CONTROLLER ? "controller" : "game");
-    fprintf(f, "mirror_mode = %d\n", g_settings.mirror_mode);
     fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
                                                      ? g_settings.language : LANG_AUTO]);
-    fprintf(f, "tracker = %d\n", g_settings.tracker);
-    if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
-    fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
-    fprintf(f, "video_recommended = %s\n",
-            g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");
-    fprintf(f, "screen_mode_set = %d\n", g_settings.screen_mode_set);
-    fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
-    fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
-    static const char *const letters[] = {"off", "explored", "map"};
-    fprintf(f, "chaos_letters = %s\n", letters[g_settings.chaos_letters]);
-    fprintf(f, "cheat_hearts = %d\ncheat_ammo = %d\ncheat_rupees = %d\n", g_settings.cheat_hearts, g_settings.cheat_ammo,
-            g_settings.cheat_rupees);
-    fprintf(f, "cheat_hookshot = %d\n", g_settings.cheat_hookshot);
-    fprintf(f, "no_buff_drops = %d\n", g_settings.no_buff_drops);
-    fprintf(f, "diff_damage = %.2f\ndiff_ohko = %d\ndiff_hero = %d\n", g_settings.diff_damage, g_settings.diff_ohko,
-            g_settings.diff_hero);
-    fprintf(f, "walk_speed = %.2f\n", g_settings.walk_speed);
-    fprintf(f, "walk_speed_dungeons = %d\n", g_settings.walk_speed_dungeons);
-    fprintf(f, "timer_position = %s\n", g_settings.timer_pos == TIMER_POS_RIGHT ? "right" : "left");
-    fprintf(f, "timer = %d\nlivesplit = %d\nlivesplit_host = %s\n", g_settings.timer, g_settings.livesplit,
-            g_settings.livesplit_host);
-    static const struct { const char *key; const CosColour *c; } cols[] = {
-        {"tunic", &g_settings.tunic}, {"hearts", &g_settings.hearts}, {"hair", &g_settings.hair},
-        {"shield", &g_settings.shield}, {"skin", &g_settings.skin},
-        {"leaves", &g_settings.leaves}, {"grass", &g_settings.grass}, {"sand", &g_settings.sand}};
-    for (size_t i = 0; i < sizeof cols / sizeof *cols; i++) {
-        char v[16];
-        col_format(cols[i].c, v, sizeof v);
-        fprintf(f, "%s = %s\n", cols[i].key, v);
-    }
-    fprintf(f, "enemy_colours = %s\n", k_enemy_colour_keys[g_settings.enemy_colours]);
     fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[g_settings.screen_filter]);
     fprintf(f, "draw_distance = %s\n", k_draw_distance_keys[g_settings.draw_distance]);
     fprintf(f, "fov = %d\n", g_settings.fov >= FOV_MIN && g_settings.fov <= FOV_MAX ? g_settings.fov : FOV_DEFAULT);
     bind_settings_save(f);
-    fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);
-    if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
     static const char *const ui_lang[] = {"auto", "en", "pt"};
     fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_PT ? g_settings.ui_lang : 0]);
 }

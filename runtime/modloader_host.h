@@ -7,6 +7,9 @@
 
 #include "../modloader/src/cm_api.h"
 
+// Decode a pack member with the running game's own decompressor.
+bool modloader_unpack(int type, const void *packed, uint64_t packed_size, void *out, uint64_t size);
+
 // main.c, at every boot between dispatch_init and game_hooks_boot. Mods are found and started once per process: after an
 // in-place reboot the same ones go on.
 void modloader_boot(void);

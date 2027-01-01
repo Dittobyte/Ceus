@@ -812,12 +812,17 @@ static void test_rows(void) {
     INFO("Needs the toggle.");
     tap(DOWN);
     CHECK(cursor() == 9 && LD32(g_window + 0x10) == 1);
-    SHOWS(9, "Later", "game b7716ff893a1adf9|[game b7716cf893a1a8e0]");
-    INFO("Something big. Applies at the next start.");
+    SHOWS(9, "Later (restart)", "game b7716ff893a1adf9|[game b7716cf893a1a8e0]");
+    INFO("Something big.");
+    tap(A);
+    SHOWS(9, "Later (restart)", "[game b7716ff893a1adf9]|game b7716cf893a1a8e0");
+    INFO("Something big. Restart the game to use this.");
     g_pt = true;
     GO(&g_cpu, 0x112cd5c, g_state, LD32(g_view + 0x5b8));
-    INFO("Something big. Vale no pr\xc3\xb3ximo in\xc3\xad""cio.");
+    INFO("Something big. Reinicie o jogo para usar isso.");
     g_pt = false;
+    tap(A);
+    INFO("Something big.");
 
     tap(ZR);
     BAR("One 3/3");
@@ -916,6 +921,7 @@ static void test_pages(void) {
 static void info_of(const char *text, unsigned flags, const char *want, int line) {
     ceus_settings_remove("info.x");
     ADD(.id = "info.x", .type = CEUS_SETTING_TOGGLE, .description = text, .flags = flags);
+    if (flags & CEUS_SETTING_RESTART) ceus_settings_set("info.x", !ceus_settings_get("info.x"));  // trigger restart_pending
     idle(1);
     pass(X), idle(3);
     if (strcmp(g_info, want)) { fprintf(stderr, "line %d: [%s]\nnot   [%s]\n", line, g_info, want); exit(1); }
@@ -934,7 +940,7 @@ static void test_info(void) {
     open_it();
     EXPECT("Short.", 0, "Short.");
     EXPECT("", 0, "");
-    EXPECT("", CEUS_SETTING_RESTART, "Applies at the next start.");
+    EXPECT("", CEUS_SETTING_RESTART, "Restart the game to use this.");
     EXPECT("123456789 123456789 123456789 123456789 12345678", 0, "123456789 123456789 123456789 123456789 12345678");
     EXPECT("123456789 123456789 123456789 123456789 123456789", 0, "123456789 123456789 123456789 123456789\n123456789");
     EXPECT("Mailbox shows the newest frame. FIFO shows every frame in order. Immediate may tear.", 0,
@@ -942,7 +948,7 @@ static void test_info(void) {
     EXPECT("Its own\nline break", 0, "Its own\nline break");
     EXPECT("One\ntwo\nthree", 0, "One two\xe2\x80\xa6");
     EXPECT("The mode the game thinks it runs in. Handheld is lighter. Auto: handheld on a Steam Deck.", CEUS_SETTING_RESTART,
-         "The mode the game thinks it runs in. Handheld is\nlighter. Auto\xe2\x80\xa6 Applies at the next start.");
+         "The mode the game thinks it runs in. Handheld is\nlighter. Auto\xe2\x80\xa6 Restart the game to use this.");
     EXPECT("Experimental, back up your save. The next start rebuilds the game, which may take a while. And there is more to say.", 0,
          "Experimental, back up your save. The next start\nrebuilds the game, which may take a while. And\xe2\x80\xa6");
     // no spaces to break at
@@ -1378,7 +1384,9 @@ static void compare(void) {
         if (!e.visible) continue;
         int s = slot_of(row);
         if (s >= 0) {
-            CHECK(!strcmp(g_w[s].title, e.label) && g_w[s].row == row);
+            char expected_title[160];
+            snprintf(expected_title, sizeof expected_title, "%s%s", e.label, (e.flags & CEUS_SETTING_RESTART) ? " (restart)" : "");
+            CHECK(!strcmp(g_w[s].title, expected_title) && g_w[s].row == row);
             if (e.type == CEUS_SETTING_SLIDER && e.enabled) CHECK(g_w[s].shape == 2 && !strcmp(g_w[s].number, e.value_text));
             if (e.type == CEUS_SETTING_TOGGLE && e.enabled) CHECK(g_w[s].shape == 0 && g_w[s].lit == !e.value);
             if (e.type == CEUS_SETTING_CHOICE && e.enabled && e.choice_count <= 3 && strlen(g_w[s].col[1]) < 5) CHECK(g_w[s].lit == e.value);

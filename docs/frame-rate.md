@@ -1,23 +1,37 @@
-# 60 FPS mode (developer notes)
+# 45 and 60 FPS modes (developer notes)
 
-Ceus can draw the game at 60 frames per second while keeping the game world at its original 30 updates per second. All runtime logic lives in [`runtime/frame_rate.c`](../runtime/frame_rate.c) and [`runtime/frame_rate.h`](../runtime/frame_rate.h).
+Ceus can draw the game at 45 or 60 frames per second while keeping the game world at its original 30 updates per second. All runtime logic lives in [`runtime/frame_rate.c`](../runtime/frame_rate.c) and [`runtime/frame_rate.h`](../runtime/frame_rate.h).
 
-Without 60 FPS enabled (and without diagnostic switches), Ceus installs no frame-rate hooks and runs identically to 30 FPS mode.
+Without 45 or 60 FPS enabled (and without diagnostic switches), Ceus installs no frame-rate hooks and runs identically to 30 FPS mode.
 
 ## How it works
 
-### Alternating T and I frames
+### T and I frames
 
-In 60 FPS mode, the main loop runs at 60 Hz and alternates two frame phases:
+The main loop runs once per picture, and a picture has one of two phases:
 
 - **Frame T (tick):** every game clock slot runs normally (30 times per second). World logic, physics, AI, input, and menus advance by one full 1/30 s tick.
 - **Frame I (in-between):** the world and field-object clock slots are set to zero before the job graph runs, so game logic and physics pause while the engine and drawing slot still renders a frame.
 
-### Midpoint smoothing and restoration
+60 mode draws T I, two pictures for every tick. 45 mode draws T T I, three pictures for every two ticks.
 
-Drawing the finished tick twice would still look like 30 FPS. Instead, Ceus renders halfway between ticks:
+### The schedule
 
-- On **frame T**, Ceus blends the previous tick and the newly finished tick halfway (0.5) for:
+One small piece of code serves every mode (`schedule_next()`). Game time is counted in 1/180 s: a tick is 6, and a picture goes on by 3 (60 mode), 4 (45) or 6 (30). Each picture moves the shown time on by one step. If that is past the newest tick, the world ticks first (frame T), else it is an extra picture (frame I). Two values of the current picture come out of it, and everything else uses them:
+
+| | 60: T, I | 45: T, T, I |
+|---|---|---|
+| `frame_rate_blend()`: where the picture lies between the previous tick (0) and the newest (1) | 1/2, 1 | 2/3, 1/3, 1 |
+| `frame_rate_step_units()`: game time since the last picture, in 1/180 s | 3, 3 | 4, 4, 4 |
+| shown time in ticks | 1/2, 1 | 2/3, 1 1/3, 2 |
+
+In 45 mode the ticks themselves are not even: they start 22 ms and then 44 ms apart, 30 a second on average. The picture doesn't show it, but buttons are read in the same rhythm.
+
+### Smoothing and restoration
+
+Drawing the finished tick twice would still look like 30 FPS. Instead, Ceus renders each picture at its own time between two ticks:
+
+- On **frame T**, Ceus blends the previous tick and the newly finished tick (by `frame_rate_blend()`) for:
   - 3D perspective camera views (position and orientation quaternion, rebuilding the view matrix for all rendering, culling, shadow, and effect passes).
   - Moving mesh transforms (position, rotation quaternion, and scale).
   - Skeleton bone matrices (rebuilding and re-uploading the skinning matrices so limbs, hair, cloth, and held items move smoothly).
@@ -36,30 +50,43 @@ Blending is skipped automatically whenever consecutive ticks are not continuous,
 - **Object and emitter cuts:** moves over `4.0` units in one tick, rotations over `90` degrees in one tick, or scale changes over `50%` in one tick.
 - **Skeleton cuts:** any bone moving over `1.5` units in model space in a single tick.
 
-### Private 60 Hz clocks and render-pass scaling
+### Private clocks and render-pass scaling
 
-Parts of the game that advance per drawn frame or need 60 Hz animation are adjusted so they run at the same real-world speed as 30 FPS:
+Parts of the game that advance per drawn frame or need smooth animation are adjusted so they run at the same real-world speed as 30 FPS:
 
-- **Effects and 2D UI layouts:** each receives a private guest-memory clock set to 1/60 s on normal 60 Hz frames (or 1/30 s after a dropped frame I), so particles and UI animations run smoothly at 60 Hz without doubling speed.
-- **Water, sky, exposure, flash, and screen noise:** per-frame increments for water time, cloud/star scroll, eye-adaptation exposure, flash dimming, and screen noise are scaled to half-tick steps on 1/60 s frames.
-- **Dynamic resolution budget:** the game's dynamic resolution controller compares GPU time against a 33.3 ms budget. In 60 FPS mode, Ceus doubles the GPU time passed to that step on every frame (including during drops) so the controller targets 16.7 ms cleanly without oscillating.
+- **Effects and 2D UI layouts:** each receives a private guest-memory clock set to one picture (two after a dropped frame I), so particles and UI animations run smoothly without running fast.
+- **Effects in 45 mode:** the game cuts an effect step down to whole 60ths of a second (`main+0x2b90040`). One picture is 1 1/3 of them, which would play every effect at 3/4 speed. So in 45 mode its clock says one 60th, and a hook behind the cut (`main+0x1837d0`, the step of the effect library, a float) multiplies it by the real 1 1/3.
+- **Water, sky, exposure, flash, and screen noise:** per-frame increments for water time, cloud/star scroll, eye-adaptation exposure, flash dimming, and screen noise are scaled to the picture's share of a tick (1/2 in 60 mode, 2/3 in 45). The flash hold is a whole number of pictures: 3 at 30, 6 at 60, 5 at 45 (4.5 rounded up, 11 ms longer).
+- **Remaster (water, grass, trees, particles):** `runtime/remaster/remaster_scene.c` counts its clock in the same 1/180 s and blends the bodies in water and grass by the same weight.
+- **Dynamic resolution budget:** the game's dynamic resolution controller compares GPU time against a 33.3 ms budget. Ceus passes it twice the GPU time in 60 mode and 1.5 times in 45, on every frame (including during drops), so the controller targets 16.7 or 22.2 ms cleanly without oscillating.
 - **Status screen chart:** the status chart normally commits only on world ticks; on frame I, Ceus replays the commit if the status view is still alive (guarded by destructor eviction and vtable/state checks) so the chart does not flicker.
 
-### Pacing and fallback to an even 30 FPS
+### Pacing
 
-`pace_present()` paces loops to 1/60 s (or 1/30 s while in 30 FPS fallback), with `frame_rate_vsyncs()` returning `1` in 60 mode and `2` in 30 mode.
+`pace_present()` paces pictures to `frame_rate_period_ns()`: 33.3, 22.2 or 16.7 ms. `frame_rate_vsyncs()` is a whole number for the game's own present interval: `2` in 30 mode, `1` in 45 and 60. Use the period, not this number, for a time budget.
 
-When the PC falls behind:
+When a frame is late, Ceus leaves out a single frame I, never a tick T: if less than 8 ms (11 ms in 45 mode) remain before the next tick is due, that tick runs instead, and the next frame I is tried again at once. The game's speed stays right. If early for that tick, Ceus sleeps until it is due, so the world never runs faster than real time.
 
-1. **Drop frame I, never frame T:** if less than the adaptive margin (8–16 ms, based on an EMA of busy frame time) remains before the next 30 Hz tick deadline, Ceus drops frame I and runs the next tick T instead. If early for that deadline, it sleeps until the tick is due so the world never runs faster than real time.
-2. **Hysteresis to an even 30 FPS:** if 2 or more frame-I drops happen within an 8-tick window, Ceus switches to an even 30 FPS hold instead of an uneven 40–50 FPS mix. The hold starts at 2.0 s (60 ticks) and backs off up to 10.0 s (300 ticks) on repeated fallbacks.
-3. **Recovery:** once the hold expires and frame busy time stays under 13 ms for 20 consecutive ticks, Ceus returns to 60 FPS. After 60 consecutive drop-free ticks, the backoff resets to 2.0 s.
+After a dropped frame I, 45 mode shows the next tick at its usual place, two steps on. 60 mode draws that tick unblended, and the frame I after it shows the same again.
+
+A tick that is later than 40 ms in 45 mode (30 ms in 60) counts as a stall: the world goes on from there and doesn't catch up. Anything shorter is caught up by leaving out frames I, so the speed stays right as long as a picture takes less than a tick (33 ms).
+
+**45 on different displays:**
+
+- With VRR, the display follows and every picture stays 22.2 ms. A display whose VRR range starts above 45 Hz shows each picture twice, which is just as even.
+- At 120 Hz without VRR, 22.2 ms is 2 2/3 refreshes: pictures stay for 3, 3 and 2 refreshes (25, 25, 16.7 ms).
+- At 60 Hz without VRR, it is 1 1/3 refreshes: 1, 1 and 2 (16.7, 16.7, 33.3 ms). This is visibly uneven. 30 or 60 is the better choice there.
+- At 90 Hz it is exactly 2 refreshes.
+
+Ceus hands the pictures over evenly in every case and leaves the rest to the display.
+
+There is no fallback that locks the game to 30 FPS. Versions up to 0.30.0 had one, and a single hitch such as closing a menu set it off.
 
 ## Setting
 
 Players choose the frame rate in three places:
 
-- **`ceus.ini`**: `frame_rate = 30` (default) or `frame_rate = 60`. Any other value is treated as `30`.
+- **`ceus.ini`**: `frame_rate = 30` (default), `45` or `60`. Any other value is treated as `30`.
 - **In-game**: **Settings > Video > Frame rate** (hidden on platforms where 60 FPS hooks are unsupported).
 - **Dittobyte Launcher**: **Settings > Video > Frame rate** (available for Ceus 0.30.0 and newer).
 
@@ -73,13 +100,13 @@ All frame-rate switches are optional developer overrides. None are required for 
 
 | Variable | Values | What it does |
 |---|---|---|
-| `CEUS_SMOOTH60` | `1` or `0` | Overrides `frame_rate` from `ceus.ini`. Read once at startup; ignored on unsupported platforms. |
-| `CEUS_SMOOTH60_LOG` | `1` | Prints `[smooth60]` summary lines every 10 s and lists frame-I component classes on exit. Works in both 30 and 60 mode for A/B comparison. Installs counter hooks only when set. |
-| `CEUS_SMOOTH60_NO_DROP` | `1` | Disables dropping frame I and the even-30 fallback. Use for deterministic frame-by-frame screenshot bursts. |
-| `CEUS_SMOOTH60_CSV` | `<path>` | Writes one CSV line per drawn frame (zero cost when unset). Works in both 30 and 60 mode. |
+| `CEUS_SMOOTH60` | `1`, `45` or `0` | 60, 45 or 30 FPS. Overrides `frame_rate` from `ceus.ini`. Read once at startup; ignored on unsupported platforms. |
+| `CEUS_SMOOTH60_LOG` | `1` | Prints `[smooth60]` summary lines every 10 s and lists frame-I component classes on exit. Works in every mode for A/B comparison. Installs counter hooks only when set. |
+| `CEUS_SMOOTH60_NO_DROP` | `1` | Never leaves out frame I. Use for deterministic frame-by-frame screenshot bursts. |
+| `CEUS_SMOOTH60_CSV` | `<path>` | Writes one CSV line per drawn frame (zero cost when unset). Works in every mode. |
 | `CEUS_SMOOTH60_BONE` | `<index>` | Selects which player skeleton bone index is written to the CSV (default `10`, or the last bone if the skeleton has fewer). |
 | `CEUS_SPEED_LOG` | `<seconds>` | Interval in seconds between `[speed]` log lines (default `10`; `0` disables). |
-| `CEUS_FORCE_PRESENT` | `1` | Forces real Vulkan swapchain presentation in hidden 60 FPS test windows (`CEUS_HIDDEN=1`). Normally skipped in hidden 60 mode (unless `CEUS_WINDOW_SHOT` is set) because 30 Hz virtual displays throttle `vkAcquireNextImageKHR` to 30 Hz even in immediate mode; full GPU rendering and screenshots still run without it. |
+| `CEUS_FORCE_PRESENT` | `1` | Forces real Vulkan swapchain presentation in hidden 45 and 60 FPS test windows (`CEUS_HIDDEN=1`). Normally skipped there (unless `CEUS_WINDOW_SHOT` is set) because 30 Hz virtual displays throttle `vkAcquireNextImageKHR` to 30 Hz even in immediate mode; full GPU rendering and screenshots still run without it. |
 
 ### Example: capture 60 FPS metrics and consecutive frames
 
@@ -105,7 +132,7 @@ For a 30 FPS baseline with the same CSV columns, set `CEUS_SMOOTH60=0` instead o
 
 `CEUS_CAPTURE_WIND=1` enables a developer hook for scheduled screenshots
 and live shot requests on supported x86-64 Windows and Linux builds.
-A requested frame uses 1/30 or 1/60 second according to the active mode.
+A requested frame uses 1/30, 1/45 or 1/60 second according to the active mode.
 The hook adjusts wind's previous timestamp and leaves the shared renderer
 clock alone. The update stores the real timestamp for the next frame.
 This avoids accumulating a time debt during slow PNG writes. Frames
@@ -132,6 +159,7 @@ The file begins with a header line and emits one row per presented frame from `p
 | `player_x`, `player_y`, `player_z` | Drawn player mesh world position (zero outside the field). |
 | `bone_x`, `bone_y`, `bone_z` | Drawn translation of the tracked player bone in model space (`CEUS_SMOOTH60_BONE`, default `10`). |
 | `vfx_cam_x`, `vfx_cam_y`, `vfx_cam_z` | Camera position copied into the primary particle/effect view. |
+| `blend` | The picture's weight (`frame_rate_blend()`). Tells the two kinds of T in 45 mode apart. |
 
 Pass this CSV directly to `tools/playtest/smoothness.py --csv` (see [Smoothness analysis](testing/smoothness.md)).
 
@@ -144,14 +172,14 @@ Pass this CSV directly to `tools/playtest/smoothness.py --csv` (see [Smoothness 
 ```
 
 - **game time vs real time:** should stay near `1.00x` in both 30 and 60 mode (`300` game frames per 10 s).
-- **fps drawn:** should read `~60.0` in steady 60 mode, or `~30.0` while in even-30 fallback.
+- **fps drawn:** should read `~60.0` in steady 60 mode and `~45.0` in 45 mode.
 
 ### `[smooth60]` (when `CEUS_SMOOTH60_LOG=1`)
 
 Every 10 seconds, two summary lines are printed:
 
 1. **Rates line:**
-   - `drawn`, `ticks`, `inter`, `drop_i`: presented frames, world ticks, in-between frames, and dropped frame-I count. In healthy 60 mode expect `drawn ~60/s`, `ticks ~30/s`, `inter ~30/s`, `drop_i 0`.
+   - `drawn`, `ticks`, `inter`, `drop_i`: presented frames, world ticks, in-between frames, and dropped frame-I count. In healthy 60 mode expect `drawn ~60/s`, `ticks ~30/s`, `inter ~30/s`, `drop_i 0`; in 45 mode `drawn ~45/s`, `ticks ~30/s`, `inter ~15/s`.
    - Five job-counter pairs:
      - sequencer/logic job (`~30/s` in both 30 and 60 mode)
      - physics step (`~30/s` and `s0` sum `~1.000s/s` in both modes)
@@ -164,29 +192,23 @@ Every 10 seconds, two summary lines are printed:
 
 In 60 mode, `[smooth60]` also prints a summary of every component class that executed `Update` or `LateUpdate` on frame I (both periodically and at exit) so any component unexpectedly running outside the paused slots can be spotted.
 
-Fallback transitions log explicitly:
-
-```text
-[smooth60] falling back to even 30 fps for 2.0 s (2 drops in 8 ticks)
-[smooth60] frame time recovered; returning to 60 fps
-```
-
 ## Testing a change
 
 1. **Unit tests (no game build needed beyond each test's small C harness):**
-   - `python tools/test_pace.py` — pacing slots and frame-period logic.
+   - `python tools/test_pace.py` — pacing slots and frame-period logic, and `tools/test_frame_rate.c`: the real hooks of each mode on a stand-in for the game with a simulated clock. It checks the pattern, that every picture moves by exactly the time its clocks got, game time per second, late frames, stalls, area changes and a PC that is always too slow. `test_frame_rate 60 trace` prints every value of an uneven run, to compare two versions of the code with `diff`.
    - `python tools/test_dynres.py` — dynamic resolution budget behavior with doubled GPU time and dropped frames.
    - `python tools/test_settings.py` — `frame_rate = 30|60` ini parsing, defaults, and legacy `fps60 = 0` enforcement.
    - `python tools/test_settings_api.py` — in-game settings row labels, descriptions, choices, and restart flag.
    - `python tools/test_hook.py` — runtime hook installation and chaining.
 2. **Smoothness verification on captured frames:**
    - Record consecutive PNGs and a `CEUS_SMOOTH60_CSV` file during a steady walk and camera turn, then run `tools/playtest/smoothness.py` (see [Smoothness analysis](testing/smoothness.md)).
-   - Check that camera, player, bone, and VFX camera steps are approximately equal on T and I frames (`I/T` ratio near `1.0`) and that world speed (`[speed]` `1.00x`) and end positions match 30 FPS.
+   - Check that camera, player, bone, and VFX camera steps are approximately equal on T and I frames (`I/T` ratio near `1.0`; in 45 mode also compare the two kinds of T by the CSV column `blend`) and that world speed (`[speed]` `1.00x`) and end positions match 30 FPS.
 
 ## Known limits
 
-- **World-placed UI icons:** the Investigate prompt, lock-on reticles, alert marks, speech bubbles, and overhead icons still update at 30 Hz and can lag slightly behind the smoothed camera during fast turns.
-- **Restart required:** switching between 30 and 60 applies on the next start. An in-place game reboot preserves the active mode and resets all smoothing caches cleanly.
+- **45 FPS has not run in the game yet.** The schedule, blending and clocks are tested on a stand-in only. What the game must show: effects at the right speed and amount with a step of 1 1/3, and no flicker with two ticks in a row.
+- **World-placed UI icons:** lock-on reticles, alert marks, speech bubbles, and overhead icons still update at 30 Hz and can lag slightly behind the smoothed camera during fast turns.
+- **Restart required:** switching between 30, 45 and 60 applies on the next start. An in-place game reboot preserves the active mode and resets all smoothing caches cleanly.
 - **Platform and game version:** only supported on Windows and Linux x86-64 with game update 1.1.1. On macOS, non-x86-64 builds, or other build IDs, Ceus stays at 30 FPS and hides the setting.
 - **Deterministic lab mode:** `--lab` full mode forces `CEUS_SMOOTH60=0` so runs stay reproducible.
 
@@ -194,8 +216,8 @@ Fallback transitions log explicitly:
 
 `runtime/frame_rate.c` follows an **all-or-nothing** contract:
 
-1. **Install before the job-graph hook:** `frame_rate_boot()` installs every required 60-mode hook before hooking the job-graph entry point that alternates T and I frames. Chain every new required hook into the same `ok = ok && game_hook(...)` sequence. If any single hook fails, `frame_rate_boot()` logs the failure and clears `g_mode` to `0` so the game runs cleanly at 30 FPS rather than half-installed.
-2. **Zero impact in 30 mode:** never install gameplay-altering hooks when `mode60` is false (diagnostic hooks install only when `CEUS_SMOOTH60_LOG=1` or `CEUS_SMOOTH60_CSV` is set, or when the recording tools above request them).
+1. **Install before the job-graph hook:** `frame_rate_boot()` installs every required hook (one more in 45 mode) before hooking the job-graph entry point that alternates T and I frames. Chain every new required hook into the same `ok = ok && game_hook(...)` sequence. If any single hook fails, `frame_rate_boot()` logs the failure and clears `g_mode` to `0` so the game runs cleanly at 30 FPS rather than half-installed.
+2. **Zero impact in 30 mode:** never install gameplay-altering hooks when `smooth` is false (diagnostic hooks install only when `CEUS_SMOOTH60_LOG=1` or `CEUS_SMOOTH60_CSV` is set, or when the recording tools above request them).
 3. **Reset cleanly on in-place reboot:** clear any cached guest pointers, handles, or host-side history tables inside `RT_ON_RESET(frame_rate_reset)`. Never dereference guest pointers during reset because the guest heap is already being torn down.
 4. **Restore mutated guest state:** if a hook modifies guest memory for frame T, restore the exact unmixed tick value before the next frame runs (or guard against stale pointers with destructor hooks / live checks).
 5. **Keep `GAMELIB_ID` untouched:** implement 60 FPS changes strictly via runtime hooks—never edit the code generator, `cpu.h`, `simd*.h`, `gamelib.h`, or `hle_symbols.txt`, which would force players to recompile the game.

@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
 def main():
     defaults = (ROOT / 'tools/ceus/ceus-default.ini').read_text().splitlines()
     for key in ('fps60', 'fps60_lock', 'framegen'):
-        assert [line for line in defaults if line.startswith(key + ' ')] == [key + ' = 0']
+        assert not [line for line in defaults if line.startswith(key + ' ')]
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         exe = tmp / ('test.exe' if os.name == 'nt' else 'test')
@@ -81,7 +81,7 @@ def main():
             subprocess.run([exe, str(expected)], cwd=tmp, env=env, check=True)
             saved = ini.read_text().splitlines()
             for key in ('fps60', 'fps60_lock', 'framegen'):
-                assert [line for line in saved if line.startswith(key + ' ')] == [key + ' = 0']
+                assert not [line for line in saved if line.startswith(key + ' ')]
             assert 'gpu_prepare_shaders = ' + ('auto', 'on', 'off')[expected] in saved
         print('PASS: legacy settings, video recommendations, shader modes, and incompatible cheats')
 

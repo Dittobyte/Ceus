@@ -14,6 +14,7 @@ typedef struct {
 typedef struct {
     uint64_t id;
     float time[4], eye[4];
+    float chest[4], riding;
     float body[REMASTER_GRASS_BODIES][4], trail[REMASTER_GRASS_BODIES][4];
 } Snapshot;
 
@@ -55,7 +56,7 @@ static void select_feet(const float *eye, uint64_t player, uint64_t ride) {
 }
 
 void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t player_id,
-                            uint64_t ride_id, bool inter, bool mixed) {
+                            uint64_t ride_id, bool inter, float blend) {
     Snapshot next = {.id = frame_id};
     memcpy(next.time, f->time, sizeof next.time);
     memcpy(next.eye, f->eye, sizeof next.eye);
@@ -77,12 +78,18 @@ void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t 
             }
         }
         for (int k = 0; k < 3; k++) {
-            float x = mixed && q ? 0.5f * (p->xyz[k] + q->xyz[k]) : p->xyz[k];
+            float x = q ? (1 - blend) * q->xyz[k] + blend * p->xyz[k] : p->xyz[k];
             p->trail[k] = q ? q->trail[k] + follow * (x - q->trail[k]) : x;
             next.body[i][k] = x;
             next.trail[i][k] = p->trail[k];
         }
         next.body[i][3] = p->radius;
+        if (p->id == player_id || (p->id == ride_id && !next.chest[3])) {
+            memcpy(next.chest, next.body[i], 12);
+            next.chest[1] += p->id == player_id ? 1.05f : 1.8f;
+            next.chest[3] = 1;
+            next.riding = ride_id ? .35f : 0;
+        }
         next.trail[i][3] = 1;
     }
     pthread_mutex_lock(&snapshot_lock);
@@ -99,5 +106,14 @@ void remaster_grass_scene_fill(RemasterGrass *g) {
     memcpy(g->eye, s->eye, sizeof g->eye);
     memcpy(g->body, s->body, sizeof g->body);
     memcpy(g->trail, s->trail, sizeof g->trail);
+    pthread_mutex_unlock(&snapshot_lock);
+}
+
+void remaster_grass_chest(float body[4], float *riding) {
+    uint64_t id = renderer_exec_frame();
+    pthread_mutex_lock(&snapshot_lock);
+    const Snapshot *s = id != current.id && id == previous.id ? &previous : &current;
+    memcpy(body, s->chest, sizeof s->chest);
+    *riding = s->riding;
     pthread_mutex_unlock(&snapshot_lock);
 }

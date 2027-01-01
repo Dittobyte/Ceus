@@ -6,6 +6,7 @@ import moderngl
 
 SHADERS = Path(__file__).resolve().parents[1] / 'runtime/remaster/shaders'
 COMMON = (SHADERS / 'grass_common.glsl').read_text().replace('set = 1, ', '')
+GROUND_COMMON = (SHADERS / 'ground_common.glsl').read_text()
 GROUND = (SHADERS / 'ground.frag.glsl').read_text()
 VERT = """#version 430
 out vec4 v0, v1;
@@ -66,6 +67,7 @@ def run():
             src = src.replace('#version 460', f'#version 430\n#define REMASTER_LEAF {use_leaf}\n#define REMASTER_VARIANT {variant}')
             src = src.replace('#include "original.glsl"', ORIGINAL)
             src = src.replace('#include "grass_common.glsl"', COMMON)
+            src = src.replace('#include "ground_common.glsl"', GROUND_COMMON)
             src = src.replace('void main()', 'uniform float expectedMask;\nvoid paint()') + CHECK
             program = ctx.program(vertex_shader=VERT, fragment_shader=src)
             vao = ctx.vertex_array(program, [])

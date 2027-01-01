@@ -162,6 +162,9 @@ static bool file_read(void *u, int i, uint64_t off, void *buf, uint64_t n) { ret
 #define UNPACK (MAIN_BASE + FN_UNPACK)
 #define UNPACK_WORD 0xF81C0FFCu  // its first instruction in version 1.1.1
 static bool unpack(void *u, int type, const void *packed, uint64_t packed_size, void *out, uint64_t size) {
+    return modloader_unpack(type,packed,packed_size,out,size);
+}
+bool modloader_unpack(int type, const void *packed, uint64_t packed_size, void *out, uint64_t size) {
     Cpu *c = kernel_current_cpu();
     if (!c || type > 7 || size > UINT32_MAX || packed_size > UINT32_MAX || !dispatch_lookup(UNPACK) || LD32(UNPACK) != UNPACK_WORD) return false;
     struct { uint16_t level, type; uint32_t size, packed, pad; uint64_t data; } entry =

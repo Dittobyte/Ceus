@@ -1,5 +1,6 @@
 #include "remaster.h"
 #include "remaster_grass.h"
+#include "remaster_ground.h"
 #include "../rt.h"
 #include "../paths.h"
 #include <stdatomic.h>
@@ -254,7 +255,8 @@ bool remaster_reload_due(uint64_t now_ms) {
         bool changed = false, grass_changed = false;
         for (int i = 0; files[i].name; i++) {
             if (strcmp(live[i] ? live[i] : files[i].text, pending[i] ? pending[i] : files[i].text)) {
-                if (!strncmp(files[i].name, "grass", 5) || !strcmp(files[i].name, "ground.frag.glsl")) grass_changed = true;
+                if (!strncmp(files[i].name, "grass", 5) || !strncmp(files[i].name, "ground", 6) ||
+                    !strncmp(files[i].name, "rock.", 5)) grass_changed = true;
                 else changed = true;
             }
             free(live[i]);
@@ -286,6 +288,28 @@ static const char *lookup(const char *name) {
 
 uint64_t remaster_grass_revision(void) { return grass_revision; }
 
+// Use the actual grass include for motion and pressure. Keep its helper
+// names private when the two sets of shader functions share a stage.
+char *remaster_undergrowth_vertex(char *tree) {
+    const char *common = lookup("grass_common.glsl");
+    const char *source = lookup("grass.vert.glsl");
+    const char *include = "#include \"grass_common.glsl\"";
+    const char *vertex = source ? strstr(source,include) : NULL;
+    const char *body = tree ? strchr(tree, '\n') : NULL;
+    char *out = NULL;
+    if (common && body && vertex) {
+        vertex += strlen(include);
+        size_t size = strlen(tree) + strlen(common) + strlen(vertex) + 256;
+        out = malloc(size);
+        if (out) snprintf(out,size,
+            "#version 460\n#define REMASTER_VERTEX 1\n#define UNDERGROWTH\n"
+            "#define hash meadowHash\n#define cloud meadowCloud\n%s\n%s\n"
+            "#undef hash\n#undef cloud\n#undef LAYER\n#undef REMASTER_VERTEX\n%s",common,vertex,body+1);
+    }
+    free(tree);
+    return out;
+}
+
 // The painted light's passes (nvn/vulkan/light.inc). Built once per start, so the text is kept.
 const char *remaster_light_source(const char *name) {
     const char *include = "#include \"light_common.glsl\"", *common = lookup("light_common.glsl");
@@ -310,7 +334,7 @@ const char *remaster_light_source(const char *name) {
 // Ground wraps the live translation so all material blends and hole tests
 // still run. Never embed an extracted shader or write one to the source tree.
 char *remaster_grass_source(const RemasterPlant *plant, bool vertex, const char *original,
-                            bool flip_x, bool flip_y, bool depth_minus_one, bool leaf) {
+                            bool flip_x, bool flip_y, bool depth_minus_one, bool leaf, bool ground_tex) {
     bool ground = plant->kind == 4;
     const char *file = ground ? "ground.frag.glsl" : vertex ? "grass.vert.glsl" : "grass.frag.glsl";
     const char *text = lookup(file);
@@ -330,16 +354,74 @@ char *remaster_grass_source(const RemasterPlant *plant, bool vertex, const char 
     const char *at = strstr(body, inc);
     const char *common = at ? lookup("grass_common.glsl") : "";
     if (!common || (at && !*common)) return NULL;
-    size_t size = strlen(text) + strlen(game) + strlen(common) + 512;
+    const char *after_common = at ? at + strlen(inc) : body;
+    const char *ginc = "#include \"ground_common.glsl\"";
+    const char *gat = strstr(after_common, ginc);
+    bool use_ground = ground && ground_tex;
+    const char *gcommon = (use_ground && gat) ? lookup("ground_common.glsl") : "";
+    if (!gcommon || (use_ground && gat && !*gcommon)) return NULL;
+    size_t size = strlen(text) + strlen(game) + strlen(common) + strlen(gcommon) + 576;
+    char *out = malloc(size);
+    if (!out) return NULL;
+    if (use_ground) {
+        snprintf(out, size,
+            "#version 460\n#define REMASTER_VARIANT %d\n#define REMASTER_VERTEX %d\n#define REMASTER_DEPTH 0\n"
+            "#define REMASTER_KIND %d\n#define REMASTER_TUFTS %d\n#define REMASTER_FLIP_X %d\n"
+            "#define REMASTER_FLIP_Y %d\n#define REMASTER_DEPTH_MINUS_ONE %d\n#define REMASTER_LEAF %d\n"
+            "#define REMASTER_GROUND 1\n"
+            "%s%s%s%.*s%s\n%.*s%s\n%s",
+            plant->variant, vertex, plant->kind, plant->tufts, flip_x, flip_y, depth_minus_one, leaf,
+            "#define main originalGround\n", game, "\n#undef main\n",
+            at ? (int)(at - body) : 0, body, common,
+            gat ? (int)(gat - after_common) : 0, after_common, gcommon,
+            gat ? gat + strlen(ginc) : after_common);
+    } else {
+        snprintf(out, size,
+            "#version 460\n#define REMASTER_VARIANT %d\n#define REMASTER_VERTEX %d\n#define REMASTER_DEPTH 0\n"
+            "#define REMASTER_KIND %d\n#define REMASTER_TUFTS %d\n#define REMASTER_FLIP_X %d\n"
+            "#define REMASTER_FLIP_Y %d\n#define REMASTER_DEPTH_MINUS_ONE %d\n#define REMASTER_LEAF %d\n"
+            "%s%s%s%.*s%s\n%.*s%s",
+            plant->variant, vertex, plant->kind, plant->tufts, flip_x, flip_y, depth_minus_one, leaf,
+            ground ? "#define main originalGround\n" : "", game, ground ? "\n#undef main\n" : "",
+            at ? (int)(at - body) : 0, body, common,
+            gat ? (int)(gat - after_common) : 0, after_common,
+            gat ? gat + strlen(ginc) : after_common);
+    }
+    return out;
+}
+
+char *remaster_rock_source(bool vertex, const char *original) {
+    const char *text = lookup(vertex ? "rock.vert.glsl" : "rock.frag.glsl");
+    if (!text || strncmp(text, "#version ", 9) || !original) return NULL;
+    const char *body = strchr(text, '\n');
+    if (!body) return NULL;
+    body++;
+    const char *inc_orig = "#include \"original.glsl\"";
+    const char *at_orig = strstr(body, inc_orig);
+    const char *version = strstr(original, "#version ");
+    const char *game = version ? strchr(version, '\n') : NULL;
+    if (!at_orig || !game) return NULL;
+    body = at_orig + strlen(inc_orig);
+    const char *inc_grass = "#include \"grass_common.glsl\"";
+    const char *at_grass = strstr(body, inc_grass);
+    const char *grass_common = at_grass ? lookup("grass_common.glsl") : "";
+    if (!grass_common || (at_grass && !*grass_common)) return NULL;
+    const char *after_grass = at_grass ? at_grass + strlen(inc_grass) : body;
+    const char *inc_ground = "#include \"ground_common.glsl\"";
+    const char *at_ground = strstr(after_grass, inc_ground);
+    const char *ground_common = at_ground ? lookup("ground_common.glsl") : "";
+    if (!ground_common || (at_ground && !*ground_common)) return NULL;
+    const char *orig_fn = vertex ? "originalRockVert" : "originalRockFrag";
+    size_t size = strlen(text) + strlen(game) + strlen(grass_common) + strlen(ground_common) + 256;
     char *out = malloc(size);
     if (!out) return NULL;
     snprintf(out, size,
-        "#version 460\n#define REMASTER_VARIANT %d\n#define REMASTER_VERTEX %d\n#define REMASTER_DEPTH 0\n"
-        "#define REMASTER_KIND %d\n#define REMASTER_TUFTS %d\n#define REMASTER_FLIP_X %d\n"
-        "#define REMASTER_FLIP_Y %d\n#define REMASTER_DEPTH_MINUS_ONE %d\n#define REMASTER_LEAF %d\n"
-        "%s%s%s%.*s%s\n%s", plant->variant, vertex, plant->kind, plant->tufts, flip_x, flip_y, depth_minus_one, leaf,
-        ground ? "#define main originalGround\n" : "", game, ground ? "\n#undef main\n" : "",
-        at ? (int)(at - body) : 0, body, common, at ? at + strlen(inc) : body);
+        "#version 460\n#define REMASTER_VERTEX %d\n#define REMASTER_GROUND 1\n"
+        "#define main %s\n%s\n#undef main\n%.*s%s\n%.*s%s\n%s",
+        vertex ? 1 : 0, orig_fn, game,
+        at_grass ? (int)(at_grass - body) : 0, body, grass_common,
+        at_ground ? (int)(at_ground - after_grass) : 0, after_grass, ground_common,
+        at_ground ? at_ground + strlen(inc_ground) : after_grass);
     return out;
 }
 
@@ -387,4 +469,30 @@ const char *remaster_fragment(uint64_t hash, const char *original) {
         return source[i];
     }
     return NULL;
+}
+
+static const char *find_embedded_shader(const char *name) {
+    for (size_t i = 0; files[i].name; ++i)
+        if (!strcmp(files[i].name, name)) return files[i].text;
+    return NULL;
+}
+
+char *remaster_particles_source(bool vertex) {
+    const char *src = find_embedded_shader(vertex ? "particles.vert.glsl" : "particles.frag.glsl");
+    if (!src) return NULL;
+    if (vertex) return strdup(src);
+    const char *inc = find_embedded_shader("falling_ink.glsl");
+    const char *tag = "#include \"falling_ink.glsl\"";
+    const char *at = strstr(src, tag);
+    if (!at || !inc) return strdup(src);
+    // Strip GL_GOOGLE_include_directive since we inline falling_ink.glsl directly.
+    size_t pre = (size_t)(at - src), ilen = strlen(inc), post = strlen(at + strlen(tag));
+    char *out = malloc(pre + ilen + post + 1);
+    if (!out) return NULL;
+    memcpy(out, src, pre);
+    memcpy(out + pre, inc, ilen);
+    memcpy(out + pre + ilen, at + strlen(tag), post + 1);
+    char *ext = strstr(out, "#extension GL_GOOGLE_include_directive : enable");
+    if (ext) memset(ext, ' ', strlen("#extension GL_GOOGLE_include_directive : enable"));
+    return out;
 }

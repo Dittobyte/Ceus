@@ -1,4 +1,4 @@
-"""Exercise Ceus's fixed 30 FPS clock and NVN presents, then the legacy adaptive controller."""
+"""Exercise Ceus's fixed 30 FPS clock and NVN presents, the 30, 45 and 60 modes, then the legacy adaptive controller."""
 import os
 from pathlib import Path
 import shlex
@@ -19,6 +19,15 @@ with tempfile.TemporaryDirectory() as directory:
         env.update(CEUS_FPS='60', CEUS_FPS60_MIN='0', CEUS_PACE='0', CEUS_DYNAMIC_DT='1',
                    CEUS_PRESENT_INTERVAL=interval, CEUS_FORCE_STEPS='1', CEUS_SPEED_LOG='0')
         subprocess.run([str(ceus), interval], env=env, check=True)
+
+    modes = Path(directory) / ('frame-rate-test.exe' if os.name == 'nt' else 'frame-rate-test')
+    subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
+                   ['-std=gnu11', '-O1', '-D_FILE_OFFSET_BITS=64', '-Iruntime', 'tools/test_frame_rate.c',
+                    'runtime/remaster/remaster_scene.c', 'runtime/remaster/remaster_grass_scene.c', '-lm', '-lpthread',
+                    '-o', str(modes)], cwd=ROOT, check=True)
+    for fps in ('30', '45', '60'):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CEUS_')}
+        subprocess.run([str(modes), fps], env=env, check=True)
 
     exe = Path(directory) / ('pace-test.exe' if os.name == 'nt' else 'pace-test')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +

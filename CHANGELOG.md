@@ -2,13 +2,32 @@
 
 ## [v0.31.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.0)
 
-- **Graphics remaster:** painted water and painted grass in place of the original. It is off by default. Turn it on with **Settings → Graphics → Graphics remaster**, in the game or in Dittobyte Launcher.
-- **Water:** new colors, light patterns on the bed, and waves of foam that roll in along the coast. **Water vibrance** sets how strong the colors are.
-- **Grass:** new blades, matching ground and gusts of wind. Choose Fresh, Meadow, Late summer or Dry. Change grass vibrance, height, distance and wind.
-- **Light:** a clear blue sky and soft blue shade by day, a violet and gold dusk, and layers of air over the distance. It is off by default. Set **Settings > Graphics > Light** to **Painted**.
-- **Ambient occlusion:** soft shadows in corners and under objects, using an effect the game contains but never turns on. It is off by default and works without the graphics remaster.
-- Open **Settings > Graphics** in the game to adjust water, grass and light separately. The launcher has the main switch. New values show as soon as you close the menu, without a restart.
-- **Settings menu:** slider handles now follow every step, and no longer show in the wrong place in some rows. The values themselves were always right.
+- **Graphics remaster:** painted water, grass, trees, undergrowth, stone and paths, with leaves, seeds and fireflies in the air. It is off by default. Turn it on with **Settings → Remaster → Graphics remaster**, in the game or in Dittobyte Launcher.
+- **Trees:** new oaks, birches, pines and more, with full crowns, real shade and many different shapes. You can also set how many trees, logs and rocks there are.
+- **45 and 60 FPS, early versions:** 45 is new and made for handhelds. 60 no longer drops to 30 for several seconds after a short hitch. You may still see glitches. Choose under **Settings → Video → Frame rate** and restart. 30 remains the default.
+- **New settings menu:** clearer pages in the game and in Dittobyte Launcher, a **Remaster** page, and **(restart)** next to settings that need one.
+- **Auto resolution:** starts at your display's own size and goes lower only while the game cannot hold the chosen frame rate.
+- **Light:** a clear blue sky and soft blue shade by day, a violet and gold dusk, and layers of air over the distance. It is its own choice: set **Settings → Remaster → Light** to **Painted**.
+- **Ambient occlusion:** soft shadows in corners and under objects, using an effect the game contains but never turns on. It is off by default and works without the graphics remaster, under **Settings → Graphics**.
+- Slider handles in the settings now follow every step, and no longer show in the wrong place in some rows.
+
+### Graphics remaster
+
+Open **Settings → Remaster** and turn on **Graphics remaster**. Water, trees, grass, and stone and path textures then start as painted. **Light** and the **Frame rate** stay as you set them. You can switch each part back to **Original** and adjust it while you play. Only **Tree density** and the larger logs and rocks need a restart.
+
+The remaster needs a stronger graphics card, and the trees need the most. If the game gets slow, set **Trees** to **Original** first, then choose a lower **Resolution**.
+
+Known: the new stone and path textures do not cover every area yet. Jubilife Village, for example, keeps its original ground. If something looks wrong, switch that part back to **Original** and [report it](https://github.com/Dittobyte/Ceus/issues).
+
+### Trees
+
+![Painted trees on a slope in the Obsidian Fieldlands](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-trees-fieldlands.jpg)
+
+![Birches and undergrowth in the Obsidian Fieldlands](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-trees-birch.jpg)
+
+![Painted trees in the Crimson Mirelands](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-trees-mirelands.jpg)
+
+Trees that matter in the game keep their original look: trees that shake, trees with berries or items, and the king trees.
 
 ### Water
 
@@ -22,19 +41,19 @@
 
 **[Watch the video: grass before and after](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-grass.mp4)**
 
-### Light and ambient occlusion
+Hiding grass keeps its height, so you can still see where you can hide.
 
-The painted light covers all open areas and the village, from morning to dusk. Night, caves and rooms keep the game's own light. Characters, Pokémon and the HUD keep their colors. **Ambient occlusion** is now a single **Off / On** setting and replaces the two earlier ambient occlusion settings, which had no effect in this game.
+### 45 and 60 FPS
+
+Both are early versions and may have visual glitches. The picture gets smoother while the game world keeps its original speed. 45 needs less power than 60 and looks best on a screen with VRR or 90 Hz. On other screens it can look uneven. If something looks wrong, switch back to 30.
 
 ### Settings
 
-![Grass settings in the game's Graphics tab](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-settings.jpg)
-
-The options are grayed out while **Graphics remaster** is off. Hiding grass keeps its height, so you can still see where you can hide. Foam and rings around characters may need a restart after you turn the water on. If something looks wrong, switch the effect back to **Original** and [report it](https://github.com/Dittobyte/Ceus/issues).
+Old settings files keep working. A value the new menu no longer offers stays active and shows as **Custom** until you choose a new one. Settings for graphics driver problems are now under **Troubleshooting**.
 
 ### For modders
 
-`docs/remaster/` explains how the painted water, grass and light work, which values set their look in each area, and how to take comparison pictures.
+`docs/remaster/` explains how each part of the remaster works and how to change it. `docs/settings.md` lists every setting.
 
 ## [v0.30.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.30.0)
 
