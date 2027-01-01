@@ -77,7 +77,7 @@ static void resets_run(void) {
 
 typedef void (*Fake)(Cpu *c);
 typedef struct { uint32_t at; Fake fn; GameHookFn hook; int calls; } Fn;
-#define NFNS 34
+#define NFNS 35
 static Fn g_fns[NFNS];
 static int fn_find(uint64_t addr);
 static uint32_t g_seed = 1;
@@ -141,7 +141,7 @@ static uint64_t go(Cpu *c, uint32_t at, const uint64_t *args, int n, uint64_t x8
 // ------------------------------------------------------------------ the screen
 static uint64_t g_view, g_state, g_panel, g_window, g_guide, g_text, g_tpl, g_res;
 static uint32_t g_bar_calls;
-static struct { char title[128], col[3][128], number[64]; int lit, cols, shape, step, row; bool focused; } g_w[14];
+static struct { char title[128], col[3][128], number[64]; int lit, cols, shape, step, moving, row; bool focused; } g_w[14];
 static char g_info[1024], g_bar[5][128];
 static int g_bar_icon[5], g_game_reset, g_game_change, g_anim, g_anim_last, g_sounds;
 static uint64_t g_sound;
@@ -323,10 +323,34 @@ static void f_light(Cpu *c) {
     if (slot >= TABS) note("light%d=%d ", slot, g_w[slot].lit);
     junk(c, 0);
 }
+// A slider's handle and coloured bar. The game's animation writes them in every frame, at one of 11 places, until it is stopped
+enum { MOVES = 1, MOVES_STEP5 = 2, MOVES_STEP4 = 4 };
+static uint64_t pane_named(const char *fmt, ...);
+static uint32_t bits32(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+static void slider_moves(int slot) {
+    if (!(g_w[slot].moving & MOVES)) return;
+    uint64_t knob = pane_named("pane_L_settings_list_%02d_L_option_slider_00_N_slider_knob_00", slot);
+    uint64_t bar = pane_named("pane_L_settings_list_%02d_L_option_slider_00_W_slider_gauge_00", slot);
+    int step = g_w[slot].step;
+    ST32(knob + 0x30, bits32(61.6f * (float)step - 308)), ST8(knob + 0x58, LD8(knob + 0x58) | 0x10);
+    ST32(bar + 0x50, bits32(step ? 62.0f * (float)step : 20)), ST8(bar + 0x59, step ? 255 : 0), ST8(bar + 0x58, LD8(bar + 0x58) | 0x10);
+}
+static void f_stop_anim(Cpu *c) {
+    static const char *const names[] = {"", "_step5", "_step4"};
+    const char *s = (const char *)(uintptr_t)LD64(c->x[1] + 8);
+    int slot = -1, used = 0, k = 0;
+    CHECK(c->x[0] == g_view + 0x180 && LD64(c->x[1] + 16) == strlen(s) && !LD64(c->x[1] + 24));
+    CHECK(sscanf(s, "anime_L_settings_list_%2d_L_option_slider_00_control_slider%n", &slot, &used) == 1 && used && slot >= 0 && slot < TABS);
+    while (k < 3 && strcmp(s + used, names[k])) k++;
+    CHECK(k < 3);
+    g_w[slot].moving &= ~(1 << k);
+    junk(c, 0);
+}
 static void f_draw_slider(Cpu *c) {
     int slot = (int)c->x[4];
+    CHECK(!(g_w[slot].moving & (MOVES_STEP5 | MOVES_STEP4)));  // (they would go on writing the handle)
     CHECK(c->x[2] == 0 && c->x[3] == 10 && c->x[1] <= 10);
-    g_w[slot].step = (int)c->x[1], g_w[slot].focused = c->x[5] & 1;
+    g_w[slot].step = (int)c->x[1], g_w[slot].focused = c->x[5] & 1, g_w[slot].moving |= MOVES;
     GO(c, 0x1130458, c->x[0], 0x20c13d1754d1aa0e, pane(slot, 1));
     junk(c, 0);
 }
@@ -416,7 +440,7 @@ static uint64_t pane_entry(uint64_t hash) {
     return 0;
 }
 static uint64_t pane_named(const char *fmt, ...) {
-    char b[80];
+    char b[96];
     va_list ap;
     va_start(ap, fmt), vsnprintf(b, sizeof b, fmt, ap), va_end(ap);
     uint64_t e = pane_entry(fnv(b));
@@ -430,9 +454,10 @@ static void pane_new(const char *name, uint64_t parent) {
     ST64(pane + 0x18, parent), ST8(pane + 0x58, 1);
 }
 static void panes_new(void) {
-    static const char *const parts[] = {"_W_base_00", "_W_heading_00", "_W_heading_ds_00", "_T_heading_00"};
-    char b[80];
-    g_panes = take(0x60), g_table = take(0x30 * 80);
+    static const char *const parts[] = {"_W_base_00", "_W_heading_00", "_W_heading_ds_00", "_T_heading_00",
+                                        "_L_option_slider_00_N_slider_knob_00", "_L_option_slider_00_W_slider_gauge_00"};
+    char b[96];
+    g_panes = take(0x60), g_table = take(0x30 * 112);
     ST64(g_panes + 0x58, g_text), ST64(g_text + 0x148, g_table), ST64(g_panel + 0xe8, g_panes);
     pane_new("pane_S_scissor_00", take(0xd8)), pane_new("pane_N_wacl_00", take(0xd8));
     for (int i = 0; i < 14; i++) {
@@ -440,7 +465,7 @@ static void panes_new(void) {
         pane_new(b, pane_named("pane_S_scissor_00"));
         uint64_t row = pane_named("%s", b);
         ST8(row + 0x58, 0);  // (a widget without a row isn't seen)
-        for (int k = 0; k < 4; k++) snprintf(b, sizeof b, "pane_L_settings_list_%02d%s", i, parts[k]), pane_new(b, row);
+        for (int k = 0; k < 6; k++) snprintf(b, sizeof b, "pane_L_settings_list_%02d%s", i, parts[k]), pane_new(b, row);
     }
 }
 static uint64_t pane_arg(uint64_t name, char *out) {
@@ -481,7 +506,7 @@ static void f_pane_visible(Cpu *c) {
     X(1131270, f_draw_slider) X(112cd5c, f_show_info) X(273d080, f_show_text) X(112f074, f_no_anim) X(c7331c, f_animate) \
     X(c2ee24, f_find_panel) X(271e390, f_scroll) X(271e380, f_cursor) X(271857c, f_panel_build) X(271a2d0, f_refresh) \
     X(c6adf4, f_find_guide) X(2714858, f_guide_entry) X(2714a44, f_guide_show) X(27354b0, f_sound) \
-    X(2745e8c, f_pane_parent) X(2744e80, f_pane_place) X(2745270, f_pane_visible)
+    X(2745e8c, f_pane_parent) X(2744e80, f_pane_place) X(2745270, f_pane_visible) X(c2e2d0, f_stop_anim)
 #define ROW(at_, fn_) {.at = 0x##at_, .fn = fn_},
 static Fn g_fns[NFNS] = {FNS(ROW)};
 static int fn_find(uint64_t addr) {
@@ -565,6 +590,7 @@ static void pass(int b) {  // one input pass: the screen's own buttons, then the
     if (b & B) ST8(g_view + 0x640, 1);
     ST64(pad + 0xa8, (uint64_t)(b & 0xf05) | (b & A ? 0x200000000ull : 0) | (b & B ? 0x400000000ull : 0) | (b & Y ? 0x100000000ull : 0));
     CHECK(GO(c, 0x112effc, g_view, pad) == 0);
+    for (int i = 0; i < TABS; i++) slider_moves(i);
     if (LD8(g_arrow + 0x211)) ST8(g_arrow + 0x211, 0), g_arrow_off = g_anim_last == 2 ? g_anim : -g_anim;
     CHECK(g_anim || !g_arrow_off || g_arrow_lost || LD8(g_view + 0x640));  // (right once the page stands still)
 }
@@ -581,11 +607,20 @@ static void screen_dump(void) {
     fprintf(stderr, "[%s]\ntab row: %s\n", g_info, g_log);
 }
 static int cursor(void) { return (int)(LD32(g_window + 0x10) + LD32(g_window + 0x14)); }
+// Where a slider's handle is, in percent of its way; the coloured bar must end there too
+static float handle(int slot) {
+    uint64_t knob = pane_named("pane_L_settings_list_%02d_L_option_slider_00_N_slider_knob_00", slot);
+    uint64_t bar = pane_named("pane_L_settings_list_%02d_L_option_slider_00_W_slider_gauge_00", slot);
+    float at = 100 * (f32(knob + 0x30) / 616 + 0.5f), width = f32(bar + 0x50);
+    CHECK(fabsf(width - fmaxf(6.2f * at, 20)) < 0.01f && LD8(bar + 0x59) == (at > 0.001f ? 255 : 0));
+    CHECK(LD8(knob + 0x58) & 0x10 && LD8(bar + 0x58) & 0x10);
+    return roundf(at * 100) / 100;
+}
 static void shows(int line, int row, const char *title, const char *want) {
     int s = slot_of(row);
     char b[600] = "?";
     if (s >= 0) {
-        if (g_w[s].shape == 2) snprintf(b, sizeof b, "%s", g_w[s].number), snprintf(b + strlen(b), 20, " @%d", g_w[s].step);
+        if (g_w[s].shape == 2) snprintf(b, sizeof b, "%s", g_w[s].number), slider_moves(s), snprintf(b + strlen(b), 20, " @%g", handle(s));
         else {
             b[0] = 0;
             for (int i = 0; i < (g_w[s].shape ? 3 : 2); i++)
@@ -712,7 +747,7 @@ static void test_rows(void) {
     SHOWS(2, "Three", "Low|Mid|[High]");
     SHOWS(3, "Long", "[The first of them]|1 / 3");
     SHOWS(4, "Many", "[Two]|3 / 8");
-    SHOWS(5, "Speed", "100% @5");
+    SHOWS(5, "Speed", "100% @50");
     SHOWS(6, "Run", "[Press A]|");
     SHOWS(7, "Sure?", "[Press A]|");
     SHOWS(8, "Grey", "[Zero]|1 / 8");
@@ -745,7 +780,7 @@ static void test_rows(void) {
     tap(A);  // (the confirm button goes round)
     SHOWS(4, "Many", "[Zero]|1 / 8");
     tap(DOWN), pass(RIGHT);
-    SHOWS(5, "Speed", "125% @6");
+    SHOWS(5, "Speed", "125% @62.5");
     for (int i = 0; i < 9; i++) pass(LEFT);
     SHOWS(5, "Speed", "0% @0");
     n = g_sounds;
@@ -944,7 +979,7 @@ static void test_defaults(void) {
     for (int i = 0; i < N(k_ids); i++) CHECK(ceus_settings_get(k_ids[i]) == def[i]);
     CHECK(ceus_settings_get("mod.hdr") == 0 && ceus_settings_get("mod.peak") == 5);
     CHECK(rows_count() == 11 && cursor() == 10);  // (hidden again: the cursor on the one before)
-    SHOWS(5, "Speed", "100% @5");
+    SHOWS(5, "Speed", "100% @50");
     SHOWS(8, "Grey", "[Zero]|1 / 8");
     // the list out of step with us: still never the game's own reset
     ST32(g_view + 0x5b8, 0x123456);
