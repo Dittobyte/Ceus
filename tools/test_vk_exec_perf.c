@@ -31,6 +31,11 @@ static double now_sec(void) {
 }
 
 static void test_mode_parse(void) {
+    assert(VK_PERF_GCOPY_RANGE_DEFAULT == VK_PERF_OFF);
+    assert(VK_PERF_FRAG_SKIP_DEFAULT == VK_PERF_ON);
+    assert(VK_PERF_BIND_FILTER_DEFAULT == VK_PERF_ON);
+    assert(VK_PERF_DRAWCUT_DEFAULT == VK_PERF_ON);
+    assert(vk_perf_parse_mode(NULL, VK_PERF_GCOPY_RANGE_DEFAULT) == VK_PERF_OFF);
     assert(vk_perf_parse_mode(NULL, VK_PERF_ON) == VK_PERF_ON);
     assert(vk_perf_parse_mode("", VK_PERF_OFF) == VK_PERF_OFF);
     assert(vk_perf_parse_mode("0", VK_PERF_ON) == VK_PERF_OFF);
@@ -110,6 +115,7 @@ static void test_gcopy_range(void) {
         memcpy(cached[slot], &guest[i * UBO_SZ], UBO_SZ);
         cursor += UBO_SZ;
     }
+    assert(gc.gcopy_writes == NUBO);
 
     uint64_t total_non_overlap = 0, total_preserved = 0, stale_hits = 0;
     for (int u = 0; u < NUPD; u++) {
@@ -153,6 +159,7 @@ static void test_gcopy_range(void) {
         }
     }
     assert(stale_hits == 0);
+    assert(gc.gcopy_writes > NUBO);
     double pres_pct = 100.0 * (double)total_preserved / (double)total_non_overlap;
     assert(pres_pct >= 95.0);
 
@@ -261,6 +268,8 @@ static void test_bind_filter_and_frag_skip(void) {
     base.tex.frame = 42;
     base.tex.water_depth = 0;
     base.tex.rt_depth = 0xBB;
+    base.tex.tpool = 0x1000;
+    base.tex.spool = 0x2000;
     base.tex.bind_gen = 5;
     base.tex.exec_gen = 7;
     base.tex.view_gen = 3;
@@ -268,7 +277,11 @@ static void test_bind_filter_and_frag_skip(void) {
     base.tex.nfeedback = 0;
     base.tex.naliases = 0;
     base.tex.shadow_sharp = 2;
+    base.set_seq = 1;
+    base.code_addr = 0x80001000ull;
     base.gcopy_gen = 4;
+    base.gcopy_inv = 2;
+    base.gcopy_writes = 17;
     base.gmem_heap = 0x40000000ull;
     base.snap_copies = 12;
     base.gmem_buf = 0xCC;
@@ -296,6 +309,8 @@ static void test_bind_filter_and_frag_skip(void) {
     CHECK_TEX_FIELD(k.tex.frame++);
     CHECK_TEX_FIELD(k.tex.water_depth = 0x99);
     CHECK_TEX_FIELD(k.tex.rt_depth++);
+    CHECK_TEX_FIELD(k.tex.tpool += 64);
+    CHECK_TEX_FIELD(k.tex.spool += 64);
     CHECK_TEX_FIELD(k.tex.bind_gen++);
     CHECK_TEX_FIELD(k.tex.exec_gen++);
     CHECK_TEX_FIELD(k.tex.view_gen++);
@@ -311,7 +326,11 @@ static void test_bind_filter_and_frag_skip(void) {
         assert(vk_perf_frag_tex_match(&fs, &k.tex)); \
         assert(!vk_perf_frag_set_match(&fs, &k)); \
     } while (0)
+    CHECK_SET_FIELD(k.set_seq++);
+    CHECK_SET_FIELD(k.code_addr += 256);
     CHECK_SET_FIELD(k.gcopy_gen++);
+    CHECK_SET_FIELD(k.gcopy_inv++);
+    CHECK_SET_FIELD(k.gcopy_writes++);
     CHECK_SET_FIELD(k.gmem_heap += 4096);
     CHECK_SET_FIELD(k.snap_copies++);
     CHECK_SET_FIELD(k.gmem_buf++);
@@ -327,6 +346,24 @@ static void test_bind_filter_and_frag_skip(void) {
     CHECK_SET_FIELD(k.tint[0] = 0.5f);
     CHECK_SET_FIELD(k.tint[15] = 1.0f);
     #undef CHECK_SET_FIELD
+
+    // Regression: storing a different tex key after a tex miss MUST invalidate the cached set
+    // (otherwise the subsequent vk_perf_frag_set_match sees fs->key.tex == new_k.tex and falsely hits!)
+    {
+        VkPerfFragSetKey k2 = base;
+        k2.tex.prog = 0xBB;
+        vk_perf_frag_store_set(&fs, &base, 0xF5E7, 2, fdyn, true);
+        assert(!vk_perf_frag_tex_match(&fs, &k2.tex));
+        vk_perf_frag_store_tex(&fs, &k2.tex, true);
+        assert(vk_perf_frag_tex_match(&fs, &k2.tex));
+        assert(!vk_perf_frag_set_match(&fs, &k2));
+
+        // Re-storing the exact same tex key (e.g. VK_PERF_CHECK verification) keeps the cached set valid
+        vk_perf_frag_store_set(&fs, &base, 0xF5E7, 2, fdyn, true);
+        vk_perf_frag_store_tex(&fs, &base.tex, true);
+        assert(vk_perf_frag_tex_match(&fs, &base.tex));
+        assert(vk_perf_frag_set_match(&fs, &base));
+    }
 
     // Non-cacheable store invalidates
     vk_perf_frag_store_set(&fs, &base, 0xF5E7, 2, fdyn, false);

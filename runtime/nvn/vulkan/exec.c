@@ -72,22 +72,22 @@ static int prof = -1;
 // Replay CPU optimizations (exec_perf.h; each accepts 0, 1, or "check", default 1)
 static int gcopy_range_mode(void) {
     static int m = -1;
-    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_GCOPY_RANGE"), VK_PERF_ON);
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_GCOPY_RANGE"), VK_PERF_GCOPY_RANGE_DEFAULT);
     return m;
 }
 static int frag_skip_mode(void) {
     static int m = -1;
-    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_FRAG_SKIP"), VK_PERF_ON);
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_FRAG_SKIP"), VK_PERF_FRAG_SKIP_DEFAULT);
     return m;
 }
 static int bind_filter_mode(void) {
     static int m = -1;
-    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_BIND_FILTER"), VK_PERF_ON);
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_BIND_FILTER"), VK_PERF_BIND_FILTER_DEFAULT);
     return m;
 }
 static int drawcut_mode(void) {
     static int m = -1;
-    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_DRAWCUT"), VK_PERF_ON);
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_DRAWCUT"), VK_PERF_DRAWCUT_DEFAULT);
     return m;
 }
 static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre, prof_key, prof_dyn, prof_tex, prof_up, prof_gpu;
@@ -124,6 +124,7 @@ typedef struct {
 static Sub subs[SUBS];
 static int cur_sub;
 static void ss_forget(void);
+static void frag_skip_forget(void);
 static uint64_t submit_seq;  // last handed to the recorder (= submitted, with the recorder off)
 static pthread_mutex_t seq_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool in_pass;
@@ -701,6 +702,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     submit_seq++;
     cur_sub = (cur_sub + 1) % SUBS;
     pthread_mutex_unlock(&seq_lock);
+    frag_skip_forget();
     passes_in_sub = 0;
     stat_flushes++;
     cum_submits++;
@@ -1210,6 +1212,7 @@ static struct {
 static VkPerfDrawCut drawcut;
 static VkPerfFragSkip frag_skip;
 static VkDescriptorImageInfo frag_skip_fii[64];
+static void frag_skip_forget(void) { vk_perf_frag_forget(&frag_skip); }
 
 uint32_t nvn_window_origin(void);
 uint32_t nvn_depth_mode(void);
@@ -1631,7 +1634,7 @@ static struct {
 } ss;
 static VkPerfBindFilter ss_ds;
 static int ss_on = -1;
-static void ss_forget(void) { ss.known = 0; ss.vb_known = 0; vk_perf_bind_filter_forget(&ss_ds); }
+static void ss_forget(void) { ss.known = 0; ss.vb_known = 0; vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
 static bool ss_enabled(void) {
     if (ss_on < 0) { const char *e = ENV("CEUS_VK_STATE_FILTER"); ss_on = !e || atoi(e) != 0; }
     return ss_on;
@@ -8669,6 +8672,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (grass_data.debug[3] != height) {
                 grass_data.debug[3] = height;
                 grass_span = (VkSpan){0};
+                vk_perf_frag_forget(&frag_skip);
             }
         }
         if (pr->vertex_source && !pr->rock) {
@@ -8820,6 +8824,8 @@ static void draw_(CmdRec *r, bool indexed) {
     ftk.frame = frame_id;
     ftk.water_depth = (uint64_t)(uintptr_t)water_depth;
     ftk.rt_depth = (uint64_t)(uintptr_t)st.rt.depth;
+    ftk.tpool = (uint64_t)(uintptr_t)st.tpool;
+    ftk.spool = (uint64_t)(uintptr_t)st.spool;
     ftk.bind_gen = st.bind_gen[1];
     ftk.exec_gen = exec_gen;
     ftk.view_gen = vk_view_gen;
@@ -8954,9 +8960,31 @@ static void draw_(CmdRec *r, bool indexed) {
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
     _Static_assert(RECOLOUR_TINT_FLOATS == VK_PERF_TINT_FLOATS, "RECOLOUR_TINT_FLOATS mismatch");
+    bool frag_set_cacheable = pr->reuse && !frag_hint_override &&
+                              !pr->grass && !pr->vegetation && !pr->original && !pr->ground && !pr->leaf;
+    if (frag_set_cacheable) {
+        for (int i = 0; i < pr->nbinds; i++) {
+            VkBindingInfo *b = &pr->binds[i];
+            if (b->set != 1) continue;
+            if (is_ubo(b->type) && b->binding >= 2 && b->binding < 17) {
+                int idx = (int)b->binding - 3;
+                if (idx < 0 || idx >= 18 || !st.ubuf[1][idx].addr) {
+                    frag_set_cacheable = false;
+                    break;
+                }
+            } else if (is_ubo(b->type) && b->binding == GMAP_BUFFER_INDEX) {
+                frag_set_cacheable = false;
+                break;
+            }
+        }
+    }
     VkPerfFragSetKey fsk = {0};
     fsk.tex = ftk;
+    fsk.set_seq = vk_pending_seq();
+    fsk.code_addr = st.program ? st.program->stages[1].code_addr : 0;
     fsk.gcopy_gen = gcopy_gen;
+    fsk.gcopy_inv = gcopy_perf.stat_range_invalidated;
+    fsk.gcopy_writes = gcopy_perf.gcopy_writes;
     fsk.gmem_heap = gmem_heap_size();
     fsk.snap_copies = stat_snap_copies;
     fsk.gmem_buf = (uint64_t)(uintptr_t)gmem_buf;
@@ -8968,7 +8996,7 @@ static void draw_(CmdRec *r, bool indexed) {
     fsk.lean = cbuf_lean() ? 1 : 0;
     memcpy(fsk.tint, tint, sizeof tint);
     uint32_t v_ndyn = ndyn;
-    bool frag_set_hit = (fs_mode != VK_PERF_OFF) && pr->reuse && vk_perf_frag_set_match(&frag_skip, &fsk);
+    bool frag_set_hit = (fs_mode != VK_PERF_OFF) && frag_set_cacheable && vk_perf_frag_set_match(&frag_skip, &fsk);
     VkDescriptorSet fset_ds;
     if (frag_set_hit && fs_mode == VK_PERF_ON) {
         frag_skip.stat_set_hits++;

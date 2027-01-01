@@ -20,6 +20,11 @@ enum {
     VK_PERF_CHECK = 2,
 };
 
+#define VK_PERF_GCOPY_RANGE_DEFAULT VK_PERF_OFF
+#define VK_PERF_FRAG_SKIP_DEFAULT   VK_PERF_ON
+#define VK_PERF_BIND_FILTER_DEFAULT VK_PERF_ON
+#define VK_PERF_DRAWCUT_DEFAULT     VK_PERF_ON
+
 static inline int vk_perf_parse_mode(const char *env_val, int default_mode) {
     if (!env_val || !env_val[0]) return default_mode;
     if (strcmp(env_val, "check") == 0) return VK_PERF_CHECK;
@@ -64,6 +69,7 @@ typedef struct {
     uint32_t live_n;
     uint16_t live[VK_PERF_GCOPY_TAB];
     uint8_t  in_live[VK_PERF_GCOPY_TAB];
+    uint64_t gcopy_writes;
     uint64_t stat_range_calls;
     uint64_t stat_range_invalidated;
     uint64_t stat_range_preserved;
@@ -87,6 +93,7 @@ static inline void vk_perf_gcopy_store(VkPerfGcopy *gc, uint32_t slot,
     gc->meta[slot].addr = addr;
     gc->meta[slot].size = size;
     gc->meta[slot].seq  = seq;
+    gc->gcopy_writes++;
     if (!gc->in_live[slot]) {
         gc->in_live[slot] = 1;
         gc->live[gc->live_n++] = (uint16_t)slot;
@@ -212,6 +219,8 @@ typedef struct {
     uint64_t frame;
     uint64_t water_depth;
     uint64_t rt_depth;
+    uint64_t tpool;
+    uint64_t spool;
     uint32_t bind_gen;
     uint32_t exec_gen;
     uint32_t view_gen;
@@ -224,7 +233,11 @@ typedef struct {
 
 typedef struct {
     VkPerfFragTexKey tex;
+    uint64_t set_seq;
+    uint64_t code_addr;
     uint64_t gcopy_gen;
+    uint64_t gcopy_inv;
+    uint64_t gcopy_writes;
     uint64_t gmem_heap;
     uint64_t snap_copies;
     uint64_t gmem_buf;
@@ -272,6 +285,8 @@ static inline void vk_perf_frag_store_tex(VkPerfFragSkip *fs, const VkPerfFragTe
         fs->valid = false;
         return;
     }
+    if (!fs->tex_valid || memcmp(&fs->key.tex, k, sizeof *k) != 0)
+        fs->valid = false;
     fs->key.tex = *k;
     fs->tex_valid = true;
 }

@@ -1,6 +1,6 @@
 # Vulkan Replay CPU Performance Optimizations
 
-`runtime/nvn/vulkan/exec_perf.h` and `runtime/nvn/vulkan/exec.c` implement four CPU-side optimizations on the Vulkan command-list replay thread. Each runtime-toggleable optimization is enabled by default and supports a `check` self-verification mode that compares the fast path against the uncached path at runtime.
+`runtime/nvn/vulkan/exec_perf.h` and `runtime/nvn/vulkan/exec.c` implement four CPU-side optimizations on the Vulkan command-list replay thread. Each runtime-toggleable optimization supports `0` (off), `1` (on), and `check` (runtime oracle verification comparing the fast path against the uncached path).
 
 ## Overview
 
@@ -14,11 +14,11 @@
 
 ## Environment Switches
 
-All four switches accept `0` (off), `1` (on, default), or `check` (runtime oracle verification):
+All four switches accept `0` (off), `1` (on), or `check` (runtime oracle verification):
 
 | Variable | Default | Behavior in `1` (on) | Behavior in `check` |
 |---|---|---|---|
-| `CEUS_VK_GCOPY_RANGE` | `1` | Invalidates only overlapping live `gcopy` slots on `CMD_UPDATE_UNIFORM_BUFFER`. | Keeps range invalidation active and `memcmp`s every `gcopy` hit against guest memory; aborts via `FATAL` on first mismatch. |
+| `CEUS_VK_GCOPY_RANGE` | `0` | Opt-in: invalidates only overlapping live `gcopy` slots on `CMD_UPDATE_UNIFORM_BUFFER`. | Keeps range invalidation active and `memcmp`s every `gcopy` hit against guest memory; aborts via `FATAL` on first mismatch. |
 | `CEUS_VK_FRAG_SKIP` | `1` | Skips fragment `texture_info()` and `stage_set(1, ...)` when all fragment inputs match the previous draw. | Still runs `texture_info()` and `stage_set(1, ...)` and asserts the cached image infos, descriptor set handle, and dynamic offsets match identically. |
 | `CEUS_VK_BIND_FILTER` | `1` | Skips redundant `rec_CmdBindDescriptorSets` calls in `draw_()` when layout, sets, and dynamic offsets are unchanged. | Tracks hit/miss counters while still emitting `rec_CmdBindDescriptorSets`. |
 | `CEUS_VK_DRAWCUT` | `1` | Reuses cached `attr_kind`, `rt_kind`, and per-stage `stencil_slots`/`sint_slots` in `draw_()`. | Computes both cached and uncached values and aborts via `FATAL` on any mismatch. |
@@ -67,7 +67,7 @@ ALL TESTS PASSED
 
 ## Limits
 
-- `CEUS_VK_FRAG_SKIP` only caches draws when `pr->reuse` is enabled, `nfeedback == 0`, `naliases == 0`, and no hint-sheet texture override fired. When `CEUS_VK_NO_SET_REUSE=1` is active, fragment fast-skip automatically stays bypassed for descriptor sets.
-- `CEUS_VK_GCOPY_RANGE` tracks up to `VK_PERF_GCOPY_TAB` (`4096`) live direct-mapped slots per submission/generation; hash collisions overwrite the colliding slot just like the baseline table.
+- `CEUS_VK_FRAG_SKIP` only caches fragment descriptor sets when `pr->reuse` is enabled, `nfeedback == 0`, `naliases == 0`, no hint-sheet texture override fired, no fragment UBO slot is unbound (unbound slots allocate a fresh zero-filled transient copy per draw), and the program is not a remaster/grass/vegetation/ground/leaf variant. Its key tracks texture/sampler pool pointers (`tpool`, `spool`), the submission sequence captured immediately before `stage_set(1, ...)`, fragment shader `code_addr`, and `gcopy` writes/invalidations, and the cache is cleared on every submission flush and `ss_forget()`. When `CEUS_VK_NO_SET_REUSE=1` is active, fragment fast-skip automatically stays bypassed for descriptor sets.
+- `CEUS_VK_GCOPY_RANGE` defaults to `0` (opt-in) because live RTX 3070 Ti verification with `CEUS_VK_GCOPY_RANGE=check` caught a real stale UBO hit: Pokémon Legends: Arceus writes directly to guest UBO memory outside `CMD_UPDATE_UNIFORM_BUFFER`, which the baseline global `gcopy_gen++` flush happened to invalidate. When opted in (`1` or `check`), it tracks up to `VK_PERF_GCOPY_TAB` (`4096`) live direct-mapped slots per submission/generation, and hash collisions overwrite the colliding slot just like the baseline table.
 - `CEUS_VK_DRAWCUT` invalidates `stencil_slots`/`sint_slots` conservatively on `exec_gen` (every command list submission) and `vk_view_gen` (every view recreation/eviction), so pool registrations applied between submissions can never return stale masks.
 - `CEUS_VK_BIND_FILTER` only filters the main graphics `draw_()` descriptor bind (`sets[0..1]`); compute dispatches, post/present passes, and remaster/recolour helper binds continue to bind directly and reset the filter state.
