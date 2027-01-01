@@ -20,11 +20,11 @@ float remaster_trees_weather_wind(int weather) {
         case 1: return 1.00f;  // Sunny
         case 2: return 1.25f;  // Cloudy
         case 3:                // Rain
-        case 4: return 1.75f;  // Snow
+        case 4: return 1.40f;  // Snow
         case 5:                // Drought
         case 6: return 0.65f;  // Fog
         case 7:                // Rainstorm
-        case 8: return 2.60f;  // Snowstorm
+        case 8: return 1.75f;  // Snowstorm
         default: return 1.00f;
     }
 }
@@ -170,7 +170,7 @@ static bool read_look(RemasterVegetation *v, TreeSway *sway, int kind, int area)
     char *ini = remaster_asset(kind, false, kind == VEG_TREE ? "trees.ini" : "flowers.ini", 65536, NULL);
     if (!ini) return false;
     *v = (RemasterVegetation){.look={[29]={35,80,140,.10f}},.debug={0,2046},.sun={1,1,1,1},.sky={1,1,1,1}};
-    *sway = (TreeSway){.trunk = 0.78f, .branch = 0.42f, .flutter = 1.35f, .bush = 1.35f};
+    *sway = (TreeSway){.trunk = 0.30f, .branch = 0.18f, .flutter = 1.00f, .bush = 1.00f};
     int section = 0;
     bool ok = true;
     for (char *p = ini, *end; p; p = end) {

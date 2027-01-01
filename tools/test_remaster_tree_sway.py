@@ -49,12 +49,12 @@ int main(int argc, char **argv) {
     assert(approx(remaster_trees_weather_wind(0), 1.00f, 1e-5f));
     assert(approx(remaster_trees_weather_wind(1), 1.00f, 1e-5f));  // Sunny
     assert(approx(remaster_trees_weather_wind(2), 1.25f, 1e-5f));  // Cloudy
-    assert(approx(remaster_trees_weather_wind(3), 1.75f, 1e-5f));  // Rain
-    assert(approx(remaster_trees_weather_wind(4), 1.75f, 1e-5f));  // Snow
+    assert(approx(remaster_trees_weather_wind(3), 1.40f, 1e-5f));  // Rain
+    assert(approx(remaster_trees_weather_wind(4), 1.40f, 1e-5f));  // Snow
     assert(approx(remaster_trees_weather_wind(5), 0.65f, 1e-5f));  // Drought
     assert(approx(remaster_trees_weather_wind(6), 0.65f, 1e-5f));  // Fog
-    assert(approx(remaster_trees_weather_wind(7), 2.60f, 1e-5f));  // Rainstorm
-    assert(approx(remaster_trees_weather_wind(8), 2.60f, 1e-5f));  // Snowstorm
+    assert(approx(remaster_trees_weather_wind(7), 1.75f, 1e-5f));  // Rainstorm
+    assert(approx(remaster_trees_weather_wind(8), 1.75f, 1e-5f));  // Snowstorm
     assert(approx(remaster_trees_weather_wind(-1), 1.00f, 1e-5f));
     assert(approx(remaster_trees_weather_wind(99), 1.00f, 1e-5f));
 
@@ -100,27 +100,27 @@ int main(int argc, char **argv) {
     RemasterVegetation v = {0};
     remaster_trees_set_weather(1); // Sunny
     assert(remaster_veg_frame(&v, VEG_TREE, &scene, &grass));
-    assert(approx(v.look[31][1], 0.78f, 1e-4f));   // Tier 1 trunk bend
-    assert(approx(v.look[31][3], 0.42f, 1e-4f));   // Tier 2 branch flex
-    assert(approx(v.look[13][0], 1.35f, 1e-4f));   // Undergrowth bush shake
-    assert(approx(v.wind[0], 0.30f * 1.35f, 1e-4f)); // Tier 3 leaf flutter
+    assert(approx(v.look[31][1], 0.30f, 1e-4f));   // Tier 1 trunk bend
+    assert(approx(v.look[31][3], 0.18f, 1e-4f));   // Tier 2 branch flex
+    assert(approx(v.look[13][0], 1.00f, 1e-4f));   // Undergrowth bush shake
+    assert(approx(v.wind[0], 0.30f * 1.00f, 1e-4f)); // Tier 3 leaf flutter
     assert(approx(v.look[31][0], 3.25f, 1e-4f));   // Gust phase preserved
     assert(v.wind[1] > 0.0f && v.wind[2] > 0.0f);
 
-    // 5. Weather reactivity: Rainstorm (2.6x) and Fog (0.65x).
+    // 5. Weather reactivity: Rainstorm (1.75x) and Fog (0.65x).
     remaster_trees_set_weather(7); // Rainstorm
     assert(remaster_veg_frame(&v, VEG_TREE, &scene, &grass));
-    assert(approx(v.look[31][1], 0.78f * 2.60f, 1e-4f));
-    assert(approx(v.look[31][3], 0.42f * 2.60f, 1e-4f));
-    assert(approx(v.look[13][0], 1.35f * 2.60f, 1e-4f));
-    assert(approx(v.wind[0], 0.30f * 1.35f * 2.60f, 1e-4f));
+    assert(approx(v.look[31][1], 0.30f * 1.75f, 1e-4f));
+    assert(approx(v.look[31][3], 0.18f * 1.75f, 1e-4f));
+    assert(approx(v.look[13][0], 1.00f * 1.75f, 1e-4f));
+    assert(approx(v.wind[0], 0.30f * 1.00f * 1.75f, 1e-4f));
 
     remaster_trees_set_weather(6); // Fog
     assert(remaster_veg_frame(&v, VEG_TREE, &scene, &grass));
-    assert(approx(v.look[31][1], 0.78f * 0.65f, 1e-4f));
-    assert(approx(v.look[31][3], 0.42f * 0.65f, 1e-4f));
-    assert(approx(v.look[13][0], 1.35f * 0.65f, 1e-4f));
-    assert(approx(v.wind[0], 0.30f * 1.35f * 0.65f, 1e-4f));
+    assert(approx(v.look[31][1], 0.30f * 0.65f, 1e-4f));
+    assert(approx(v.look[31][3], 0.18f * 0.65f, 1e-4f));
+    assert(approx(v.look[13][0], 1.00f * 0.65f, 1e-4f));
+    assert(approx(v.wind[0], 0.30f * 1.00f * 0.65f, 1e-4f));
 
     // 6. CEUS_TREE_SWAY=0 disables all sway channels cleanly.
     remaster_trees_set_weather(7); // Even in a Rainstorm
@@ -135,10 +135,10 @@ int main(int argc, char **argv) {
     set_env("CEUS_TREE_SWAY", "1.5");
     remaster_trees_set_weather(1);
     assert(remaster_veg_frame(&v, VEG_TREE, &scene, &grass));
-    assert(approx(v.look[31][1], 0.78f * 1.5f, 1e-4f));
-    assert(approx(v.look[31][3], 0.42f * 1.5f, 1e-4f));
-    assert(approx(v.look[13][0], 1.35f * 1.5f, 1e-4f));
-    assert(approx(v.wind[0], 0.30f * 1.35f * 1.5f, 1e-4f));
+    assert(approx(v.look[31][1], 0.30f * 1.5f, 1e-4f));
+    assert(approx(v.look[31][3], 0.18f * 1.5f, 1e-4f));
+    assert(approx(v.look[13][0], 1.00f * 1.5f, 1e-4f));
+    assert(approx(v.wind[0], 0.30f * 1.00f * 1.5f, 1e-4f));
     set_env("CEUS_TREE_SWAY", NULL);
 
     // 8. CEUS_REMASTER_STILL=1 strictly freezes time, phases, and all sway channels to 0.0.
@@ -152,14 +152,14 @@ int main(int argc, char **argv) {
 
     // 9. Fallback when Painted Grass is disabled (grass == NULL).
     set_env("CEUS_REMASTER_STILL", NULL);
-    remaster_trees_set_weather(3); // Rain (1.75x)
+    remaster_trees_set_weather(3); // Rain (1.40x)
     assert(remaster_veg_frame(&v, VEG_TREE, &scene, NULL));
     assert(approx(v.look[30][3], 1750.0f, 1e-3f));
     assert(v.look[31][0] > 0.0f);
-    assert(approx(v.look[31][1], 0.78f * 1.75f, 1e-4f));
-    assert(approx(v.look[31][3], 0.42f * 1.75f, 1e-4f));
-    assert(approx(v.look[13][0], 1.35f * 1.75f, 1e-4f));
-    assert(approx(v.wind[0], 0.30f * 1.35f * 1.75f, 1e-4f));
+    assert(approx(v.look[31][1], 0.30f * 1.40f, 1e-4f));
+    assert(approx(v.look[31][3], 0.18f * 1.40f, 1e-4f));
+    assert(approx(v.look[13][0], 1.00f * 1.40f, 1e-4f));
+    assert(approx(v.wind[0], 0.30f * 1.00f * 1.40f, 1e-4f));
 
     // 10. Custom trees.ini sway tunables override on a fresh area load.
     set_env("CEUS_TREE_LOOK", custom_dir);
@@ -310,7 +310,7 @@ def run_c_helper_checks() -> None:
     painted_dir = ROOT / "runtime/remaster/painted"
     shipped_ini = (painted_dir / "trees.ini").read_text(encoding="utf8")
     custom_ini = shipped_ini.replace(
-        "sway = .78 .42 1.35 1.35", "sway = .80 .25 .75 1.40"
+        "sway = .30 .18 1.0 1.0", "sway = .80 .25 .75 1.40"
     )
     assert "sway = .80 .25 .75 1.40" in custom_ini, "shipped trees.ini missing sway key"
 
@@ -373,25 +373,25 @@ def run_math_invariant_checks() -> None:
 
     # 1. Strictly pinned at localPos.y <= 0.0 (even in a Rainstorm).
     for y in (-0.5, -0.001, 0.0):
-        assert tier1_disp(y, 0.78 * 2.6, 1.0, 1.0, True) == (0.0, 0.0, 0.0)
+        assert tier1_disp(y, 0.30 * 1.75, 1.0, 1.0, True) == (0.0, 0.0, 0.0)
 
     # 2. Still mode (active == False) strictly zero at every height.
     for y in (0.0, 1.0, 8.0, 16.0, 24.0):
-        assert tier1_disp(y, 0.78 * 2.6, 1.0, 1.0, False) == (0.0, 0.0, 0.0)
+        assert tier1_disp(y, 0.30 * 1.75, 1.0, 1.0, False) == (0.0, 0.0, 0.0)
 
     # 3. Trunk collider zone (y = 1.0m) stays rock-solid (< 1 cm even in Rainstorm peak gust).
-    dx_col, dy_col, _ = tier1_disp(1.0, 0.78 * 2.6, 1.0, 1.0, True)
+    dx_col, dy_col, _ = tier1_disp(1.0, 0.30 * 1.75, 1.0, 1.0, True)
     assert dx_col < 0.01 and abs(dy_col) < 0.001
 
     # 4. Arc-length preservation at crown height (y = 16.0m) in Rainstorm.
-    dx, dy, _ = tier1_disp(16.0, 0.78 * 2.6, 1.0, 1.0, True)
-    assert dx > 1.2 and dy < 0.0
+    dx, dy, _ = tier1_disp(16.0, 0.30 * 1.75, 1.0, 1.0, True)
+    assert dx > 0.45 and dy < 0.0
     arc_radius = math.hypot(dx, 16.0 + dy)
     assert abs(arc_radius - 16.0) < 1e-5
 
     # 5. Monotonic wind response across weather tiers.
-    weathers = [0.65, 1.00, 1.25, 1.75, 2.60]
-    disps = [tier1_disp(14.0, 0.78 * w, 0.85, 0.9, True)[0] for w in weathers]
+    weathers = [0.65, 1.00, 1.25, 1.40, 1.75]
+    disps = [tier1_disp(14.0, 0.30 * w, 0.85, 0.9, True)[0] for w in weathers]
     assert disps == sorted(disps) and disps[0] < disps[-1]
 
     # 6. Tier 2 branch flex is strictly zero at trunk axis & ground, lively on outer boughs.
@@ -406,11 +406,11 @@ def run_math_invariant_checks() -> None:
         reach = (min(max(radial / 2.8, 0.0), 1.35) ** 1.15) * hgate
         return branch_amp * reach * (0.42 + 0.58 * gust) * (0.40 + 0.60 * lull)
 
-    assert tier2_gain(0.0, 3.0, 0.42 * 2.6, 1.0, 1.0, True) == 0.0
-    assert tier2_gain(5.0, 0.0, 0.42 * 2.6, 1.0, 1.0, True) == 0.0
-    assert tier2_gain(5.0, 3.0, 0.42 * 2.6, 1.0, 1.0, False) == 0.0
-    assert tier2_gain(4.0, 2.8, 0.42, 0.9, 0.9, True) > 0.30
-    assert tier2_gain(4.0, 2.8, 0.42 * 2.6, 0.9, 0.9, True) > 0.85
+    assert tier2_gain(0.0, 3.0, 0.18 * 1.75, 1.0, 1.0, True) == 0.0
+    assert tier2_gain(5.0, 0.0, 0.18 * 1.75, 1.0, 1.0, True) == 0.0
+    assert tier2_gain(5.0, 3.0, 0.18 * 1.75, 1.0, 1.0, False) == 0.0
+    assert tier2_gain(4.0, 2.8, 0.18, 0.9, 0.9, True) > 0.12
+    assert tier2_gain(4.0, 2.8, 0.18 * 1.75, 0.9, 0.9, True) > 0.22
 
     print("Math invariant checks passed")
 
