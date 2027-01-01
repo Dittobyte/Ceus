@@ -184,6 +184,14 @@ bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *sc
         }
         v->wind[1] = still ? 0.0f : fmodf(v->time[0] * (3220.f * 6.283185307f / 8192.f), 6.283185307f);
         v->wind[2] = still ? 0.0f : fmodf(v->time[0] * (1173.f * 6.283185307f / 8192.f), 6.283185307f);
+        if (!remaster_weather_surfaces_enabled()) {
+            memset(v->look[12], 0, sizeof v->look[12]);
+        } else if (grass) {
+            memcpy(v->look[12], grass->weather, sizeof v->look[12]);
+        } else {
+            int forced = remaster_weather_force_id();
+            remaster_weather_targets(forced ? forced : 1, v->look[12]);
+        }
     }
     return true;
 }

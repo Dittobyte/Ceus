@@ -354,14 +354,16 @@ static void advance(uint64_t modules) {
     uint64_t player_id = ptr(ptr(player + 0x1a8)), ride_id = ptr(ptr(player + 0x788));
     scene.cur_player_id = player_id;
     scene.cur_ride_id = ride_id;
+    uint32_t live_tz = 1, live_we = 1;
+    uint64_t fl = valid && modules ? ptr(modules + 0xe0) : 0;
+    if (fl) {
+        uint32_t tz = 1, we = 1;
+        if (read_at(fl + 0x611c, &tz, 4) && tz <= 3) live_tz = tz;
+        if (read_at(fl + 0x285c4, &we, 4) && we >= 1 && we <= 8) live_we = we;
+    }
+    remaster_grass_set_weather((int)live_we);
     if (remaster_on("particles")) {
-        ParticleView pv = {.outdoor_play = valid && modules != 0, .weather = PWEATHER_SUNNY, .time_zone = 1};
-        uint64_t fl = valid && modules ? ptr(modules + 0xe0) : 0;
-        if (fl) {
-            uint32_t tz = 1, we = 1;
-            if (read_at(fl + 0x611c, &tz, 4) && tz <= 3) pv.time_zone = (int)tz;
-            if (read_at(fl + 0x285c4, &we, 4) && we >= 1 && we <= 8) pv.weather = (ParticleWeather)we;
-        }
+        ParticleView pv = {.outdoor_play = valid && modules != 0, .weather = (ParticleWeather)live_we, .time_zone = (int)live_tz};
         if (valid && scene.obs_valid) {
             pv.player_valid = true;
             pv.riding = ride_id != 0;
