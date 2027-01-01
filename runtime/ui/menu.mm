@@ -1127,7 +1127,6 @@ static void perfmon_draw(const ImVec2 &display, float scale) {
             snprintf(v[1], sizeof v[1], "%ux%u", iw, ih);
             snprintf(v[2], sizeof v[2], "%ux%u, %.0f%%", sw, sh, ww ? (sw * 100.0 / ww) : 100.0);
             snprintf(v[3], sizeof v[3], "%s",
-                     s.scaler == 3 ? "Intel XeSS" :
                      s.scaler == 2 ? "AMD FSR 1" :
                      s.scaler == 4 ? TR("downscale", "redução") :
                      s.scaler == 1 ? TR("bilinear", "bilinear") : TR("none (1:1)", "nenhuma (1:1)"));

@@ -247,7 +247,7 @@ static void boot(const char *root) {
     if (!g_game_is_la) LOG("[ceus] Pokémon Legends: Arceus native runtime active\n");
     if (!g_game_is_la) { extern void ceus_cheats_boot(void); ceus_cheats_boot(); }  // (runtime/ceus_cheats.c: code cheats' writes in the image)
     { extern void modloader_boot(void); modloader_boot(); }  // (runtime/modloader_host.c: mods, their code and hooks)
-    if (!g_game_is_la) frame_rate_boot();  // (runtime/frame_rate.c: 60 FPS hooks, when chosen in the settings)
+    if (!g_game_is_la) frame_rate_boot();  // (runtime/frame_rate.c: smooth-60 and counter hooks, when requested)
     if (!g_game_is_la) remaster_boot();
     lab_boot();  // (runtime/lab.c: only with --lab)
     if (!g_game_is_la) { extern void console_boot(void); console_boot(); }

@@ -8,7 +8,7 @@
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13, RES_720 = 14 };
 // (11 was 67% of the display: ceus.ini "67%" now loads as RES_Q75)
-enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */, UPSCALE_XESS = 3 /* Intel XeSS */ };
+enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */ };
 #ifdef __APPLE__
 #define UPSCALE_SHARP UPSCALE_METALFX  // each OS's non-bilinear upscaler (the default)
 #else
@@ -52,9 +52,8 @@ typedef struct {
     bool fullscreen;
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
     bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
-    int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1 / XeSS: Windows)
+    int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1: Windows)
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
-    int xess_quality;    // 0 Ultra Perf, 1 Perf, 2 Balanced, 3 Quality, 4 Ultra Quality, 5 Native AA
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
     int sharpen;         // SHARPEN_*: sharpening of the image in the window (Vulkan)
     uint8_t taa;         // temporal anti-aliasing in place of the game's own: 0 the game's, 1 AMD FSR 2, 2 AMD FSR 3.1 (vulkan/exec.c fsr2_copy)
@@ -73,7 +72,6 @@ typedef struct {
     int remaster_debris_amount;
     int remaster_undergrowth_amount, remaster_undergrowth_distance;
     bool remaster_falling_leaves;
-    int remaster_leaf_amount;
     int remaster_particles;
     int remaster_water_vibrance;
     bool remaster_light;  // painted light: cool shade, golden low sun, layered distance (nvn/vulkan/light.inc)
@@ -87,11 +85,6 @@ typedef struct {
     int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     bool game_ao;        // the game's own ambient occlusion, which it ships switched off (hle/light_values.c)
-    int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
-    int gtao_strength;   // its strength, percent (25-100; 100 the default look)
-    int ssgi;            // indirect light (screen-space GI): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c ssgi_apply)
-    int ssgi_strength;   // its strength, percent (50-300; 100 one physical bounce)
-    bool water_ssr;      // water reflections (vulkan/exec.c water_apply)
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
     int shadow_res;    // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
     int shadow_sharp;  // 1-4: the game's shadow filter that many times narrower, up to shadow_res (vulkan/exec.c)
