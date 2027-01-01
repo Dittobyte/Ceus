@@ -259,6 +259,158 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
     c1.rgb = outAlb;
     c2.rgb = groundEncodeOct(outN);
     c2.a = outRough;
+
+    // Weather-reactive surfaces (PR #7): wet dirt roads, sky-reflecting rut puddles
+    // with raindrop ripples, damp cliffs/turf, and progressive snow dusting.
+    // Branched out at zero GPU cost when clear (rain_wetness == 0 && snow_dust == 0).
+    float rainWet = clamp(grass.weather.x, 0.0, 1.0);
+    float puddleFill = clamp(grass.weather.y, 0.0, 1.0);
+    float snowDust = clamp(grass.weather.z, 0.0, 1.0);
+    float storm = clamp(grass.weather.w, 0.0, 1.0);
+    if (rainWet > 0.005 || snowDust > 0.005) {
+        vec3 curAlb = c1.rgb;
+        vec3 curN = groundDecodeOct(c2.rgb);
+        float curRough = c2.a;
+        float wRoad = clamp(wSoil + wGravel + wMud + wSand, 0.0, 1.0);
+        float wDryMat = 0.0;
+        float surfHeight = 0.5;
+        float wLeaves = 0.0;
+        float nonFrozen = 1.0 - wDryMat;
+
+        if (rainWet > 0.005 && nonFrozen > 0.005) {
+            // 1. Porous wet soil/gravel/mud/sand darkening and damp sheen.
+            float roadWet = rainWet * wRoad * nonFrozen;
+            if (roadWet > 0.005) {
+                vec3 wetSoilTint = vec3(0.56, 0.52, 0.48) - vec3(0.06, 0.05, 0.04) * storm;
+                curAlb *= mix(vec3(1.0), wetSoilTint, roadWet);
+                curRough = mix(curRough, clamp(curRough * 0.46, 0.22, 0.50), roadWet);
+            }
+
+            // 2. Organic height-based rain puddles in gentle dirt/path/gravel/mud/sand ruts.
+            float flatRoad = smoothstep(0.90, 0.96, baseN.y) * wRoad * nonFrozen * (1.0 - clamp(wCliff, 0.0, 1.0));
+            float puddleDist = 1.0 - smoothstep(55.0, 125.0, dist);
+            if (flatRoad > 0.01 && puddleFill > 0.005 && puddleDist > 0.005) {
+                const mat2 pRot = mat2(0.80, -0.60, 0.60, 0.80);
+                vec2 wp = worldPos.xz;
+                vec2 pWarp = vec2(cloud(wp * 0.19 + vec2(4.1, 7.3)),
+                                  cloud((pRot * wp) * 0.23 + vec2(9.2, 2.7))) - 0.5;
+                vec2 bp = wp + pWarp * 1.85;
+                float basinLo = cloud(bp * 0.34 + vec2(1.7, 5.9));
+                float basinMid = cloud((pRot * bp) * 0.88 + vec2(6.3, 3.1));
+                float basin = 0.66 * basinLo + 0.34 * basinMid;
+                float cavity = (1.0 - surfHeight) * 0.42 + (1.0 - basin) * 0.72;
+                float fillThresh = mix(0.84, 0.54, puddleFill);
+
+                // Dark waterlogged mud halo immediately bordering each puddle basin.
+                float rimHalo = smoothstep(fillThresh - 0.12, fillThresh + 0.02, cavity)
+                              * (1.0 - smoothstep(fillThresh + 0.01, fillThresh + 0.10, cavity))
+                              * flatRoad * puddleDist;
+                curAlb *= mix(1.0, 0.74, rimHalo * rainWet);
+                curRough = mix(curRough, 0.18, rimHalo * rainWet * 0.65);
+
+                float puddleMask = smoothstep(fillThresh, fillThresh + 0.10, cavity) * flatRoad * puddleDist;
+                if (puddleMask > 0.005) {
+                    vec3 puddleN = vec3(0.0, 1.0, 0.0);
+                    // Concentric animated raindrop ripples (frozen at t = 0 under CEUS_REMASTER_STILL=1).
+                    float rippleNear = 1.0 - smoothstep(14.0, 38.0, dist);
+                    if (rippleNear > 0.005) {
+                        float t = grass.time.x;
+                        vec2 ripN = vec2(0.0);
+                        float rate = 1.05 + 0.45 * storm;
+                        for (int rl = 0; rl < 2; ++rl) {
+                            float sc = rl == 0 ? 1.35 : 2.25;
+                            vec2 gp = wp * sc + vec2(float(rl) * 17.3, float(rl) * 9.1);
+                            vec2 cid = floor(gp);
+                            float h0 = hash(cid + vec2(3.1, 7.7));
+                            float h1 = hash(cid + vec2(11.3, 5.9));
+                            float h2 = hash(cid + vec2(19.7, 2.3));
+                            vec2 center = cid + vec2(0.22 + 0.56 * h0, 0.22 + 0.56 * h1);
+                            vec2 dvec = gp - center;
+                            float r = length(dvec);
+                            float phase = fract(t * rate + h2);
+                            float ringR = phase * 0.44;
+                            float fade = (1.0 - phase) * (1.0 - phase) * smoothstep(0.0, 0.06, phase);
+                            float env = exp(-pow((r - ringR) * 14.0, 2.0)) * fade;
+                            float wave = sin((r - ringR) * 44.0) * env;
+                            vec2 rdir = dvec / max(r, 1e-4);
+                            ripN += rdir * wave * (rl == 0 ? 0.085 : 0.055);
+                        }
+                        float ripGain = rippleNear * (0.55 + 0.45 * storm);
+                        puddleN = normalize(vec3(ripN.x * ripGain, 1.0, ripN.y * ripGain));
+                    }
+
+                    // Fresnel-weighted cool overcast sky-reflection tint + mirror roughness 0.04.
+                    vec3 toEye = grass.eye.xyz - worldPos;
+                    float eyeLen = max(length(toEye), 1e-4);
+                    vec3 viewV = toEye / eyeLen;
+                    float ndotv = clamp(dot(puddleN, viewV), 0.0, 1.0);
+                    float fresnel = 0.10 + 0.80 * pow(1.0 - ndotv, 3.0);
+                    vec3 skyRefl = mix(vec3(0.42, 0.49, 0.58), vec3(0.29, 0.36, 0.48), storm);
+                    vec3 puddleBed = curAlb * 0.62;
+                    vec3 puddleCol = mix(puddleBed, skyRefl, clamp(fresnel * (0.64 + 0.26 * puddleFill), 0.0, 0.86));
+
+                    curAlb = mix(curAlb, puddleCol, puddleMask);
+                    curN = normalize(mix(curN, puddleN, puddleMask));
+                    curRough = mix(curRough, 0.04, puddleMask);
+                }
+            }
+
+            // 3. Wet cliff rock darkening & damp upward sheen.
+            if (wCliff > 0.005) {
+                float upCliff = smoothstep(0.45, 0.80, baseN.y);
+                float rockWet = rainWet * wCliff * (0.28 + 0.72 * upCliff);
+                curAlb *= mix(1.0, 0.76 - 0.06 * storm, rockWet);
+                curRough = mix(curRough, clamp(curRough * 0.45, 0.22, 0.52), rainWet * wCliff * upCliff);
+            }
+
+            // 4. Damp grass ground & leaf-litter deepening.
+            float turfW = clamp(wOrig + wLeaves, 0.0, 1.0) * nonFrozen;
+            if (turfW > 0.005) {
+                curAlb *= mix(vec3(1.0), vec3(0.76, 0.80, 0.85), rainWet * turfW * (0.52 + 0.28 * storm));
+                curRough = mix(curRough, clamp(curRough * 0.72, 0.42, 0.80), rainWet * turfW * 0.55);
+            }
+        }
+
+        if (snowDust > 0.005 && nonFrozen > 0.005) {
+            // Progressive snow dusting: frost grass turf & road verges/pockets while
+            // leaving warm damp muddy center road ruts peeking through (15960.jpg / 15963.jpg).
+            const mat2 sRot = mat2(0.80, -0.60, 0.60, 0.80);
+            vec2 sp = worldPos.xz;
+            float snLo = cloud(sp * 0.28 + vec2(5.3, 2.1));
+            float snHi = cloud((sRot * sp) * 1.15 + vec2(9.7, 4.3));
+            float sn = 0.65 * snLo + 0.35 * snHi;
+
+            // Grass / leaf turf catches rich snow blanket; upward cliffs catch frosted ledges.
+            float turfSnow = clamp(wOrig + wLeaves, 0.0, 1.0)
+                           * smoothstep(0.55, 0.85, baseN.y)
+                           * (0.76 + 0.24 * smoothstep(0.25, 0.75, sn));
+            float cliffSnow = wCliff * smoothstep(0.46, 0.78, curN.y + (sn - 0.48) * 0.28) * 0.78;
+
+            // On roads: frost edges/verges (where grass meets road) & scattered side pockets,
+            // keeping warm muddy ruts visible in the pure road center.
+            float roadVerge = smoothstep(0.02, 0.45, wOrig + wLeaves);
+            float roadPocket = smoothstep(0.62, 0.86, sn + (surfHeight - 0.5) * 0.24);
+            float roadSnow = wRoad * smoothstep(0.75, 0.94, baseN.y)
+                           * clamp(roadVerge * 0.88 + roadPocket * (0.28 + 0.22 * storm), 0.0, 0.88);
+            // Darken exposed muddy center track slightly so warm brown mud contrasts with snow verges.
+            float exposedMud = wRoad * (1.0 - roadSnow) * nonFrozen * snowDust;
+            curAlb *= mix(vec3(1.0), vec3(0.84, 0.78, 0.70), exposedMud * 0.45);
+
+            float rawSnow = clamp(turfSnow + cliffSnow + roadSnow, 0.0, 1.0) * nonFrozen;
+            float snowAmt = clamp(rawSnow * snowDust * (0.78 + 0.22 * storm), 0.0, 0.92);
+            if (snowAmt > 0.005) {
+                vec3 snowCol = mix(vec3(0.73, 0.79, 0.88), vec3(0.83, 0.87, 0.94), sn)
+                             * groundMacroTone(worldPos.xz * 0.6);
+                curAlb = mix(curAlb, snowCol, snowAmt);
+                curN = normalize(mix(curN, normalize(baseN + vec3(0.0, 0.26, 0.0)), snowAmt * 0.45));
+                curRough = mix(curRough, 0.84, snowAmt);
+            }
+        }
+
+        c1.rgb = curAlb;
+        c2.rgb = groundEncodeOct(curN);
+        c2.a = curRough;
+    }
 #endif
 }
 #endif

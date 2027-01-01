@@ -27,10 +27,13 @@ typedef struct {
     float trail_dir[REMASTER_GRASS_TRAILS][4];  // travel dir xz, y: radius m, w: base recovery duration s
     float variation[4];                      // patches, clumps, individual tufts, ground tex enable
     float debug[4];                          // mode, layer mask, quality, unscaled plant height
+    float weather[4];                        // rain_wetness, puddle_fill, snow_dust, storm_intensity (0..1)
 } RemasterGrass;
 
 extern const char remaster_grass_ini[];
 void remaster_grass_observe(uint64_t id, const float xyz[3]);
+void remaster_grass_set_weather(int weather);
+int remaster_grass_weather(void);
 void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t player_id, uint64_t ride_id, bool inter, float blend);
 void remaster_grass_boot(void);
 void remaster_grass_scene_fill(RemasterGrass *g);

@@ -368,6 +368,37 @@ void main(){
                 c*=mix(vec3(1.),gain,moon);
             }
         }
+#ifndef VIEWER
+        // Weather-reactive foliage/bark wetness & progressive snow dusting (veg.look[12]).
+        // Branched out at zero cost when clear (rainWet == 0 && snowDust == 0).
+        vec4 wx=veg.look[12];
+        float rainWet=clamp(wx.x,0.,1.),snowDust=clamp(wx.z,0.,1.),storm=clamp(wx.w,0.,1.);
+        if(rainWet>.005){
+            float wetAmt=rainWet*(role==0?(.24+.10*storm):(.16+.08*storm));
+            c*=mix(vec3(1.),vec3(.78,.82,.86),wetAmt);
+        }
+        if(snowDust>.005){
+            float h=max(0.,p.y-blendData.z);
+            float nBreak=cloud(p.xz*2.1+p.y*1.35);
+            bool isBush=int(blendData.w)==13 && int(normalKind.w+.5)==3;
+            float upMask;
+            if(role==0){
+                upMask=smoothstep(.42,.80,n.y+.22*(nBreak-.5))*.62;
+            }else if(isBush){
+                float crest=n.y*.74+smoothstep(.15,.82,h)*.30+.26*(nBreak-.5);
+                upMask=smoothstep(.38,.72,crest)*.90;
+            }else{
+                float crest=n.y*.68+uvTipPool.z*.26+.28*(nBreak-.5);
+                upMask=smoothstep(.34,.74,crest)*.82;
+            }
+            float frostAmt=clamp(upMask*snowDust*(.78+.22*storm),0.,.92);
+            if(frostAmt>.005){
+                float sunward=smoothstep(-.35,.88,dot(n,SUN)+.22*n.y);
+                vec3 snowCol=mix(vec3(.34,.42,.54),vec3(.76,.82,.90),sunward)*(.92+.14*nBreak);
+                c=mix(c,snowCol,frostAmt);
+            }
+        }
+#endif
     }
 #ifdef VIEWER
     preview=mode==0?shadePreview(base,p,n,role,c,residual):vec4(c,1.);

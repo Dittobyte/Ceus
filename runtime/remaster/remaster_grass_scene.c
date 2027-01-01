@@ -19,6 +19,7 @@ typedef struct {
     float chest[4], riding;
     float body[REMASTER_GRASS_BODIES][4], trail[REMASTER_GRASS_BODIES][4];
     float trail_pos[REMASTER_GRASS_TRAILS][4], trail_dir[REMASTER_GRASS_TRAILS][4];
+    float weather[4];
 } Snapshot;
 
 typedef struct {
@@ -169,6 +170,35 @@ void remaster_grass_advance(const RemasterFrame *f, uint64_t frame_id, uint64_t 
         memcpy(next.trail_pos[i], trail_ring[i].pos, sizeof next.trail_pos[i]);
         memcpy(next.trail_dir[i], trail_ring[i].dir, sizeof next.trail_dir[i]);
     }
+    // Weather-reactive surface factors: (rain_wetness, puddle_fill, snow_dust, storm_intensity).
+    // Instant snap on area load, forced-weather change, or CEUS_REMASTER_STILL=1; smooth slew live.
+    if (!remaster_weather_surfaces_enabled()) {
+        memset(weather_cur, 0, sizeof weather_cur);
+        weather_init = false;
+    } else {
+        int forced = remaster_weather_force_id();
+        int eff = forced ? forced : remaster_grass_weather();
+        float target[4];
+        remaster_weather_targets(eff, target);
+        bool snap = !weather_init || !f->time[3] || current.time[2] != f->time[2] || still ||
+                    forced != last_forced_weather;
+        last_forced_weather = forced;
+        if (snap) {
+            memcpy(weather_cur, target, sizeof weather_cur);
+            weather_init = true;
+        } else {
+            float dt = fmaxf(0.0f, f->time[1]);
+            for (int k = 0; k < 4; k++) {
+                float tau = target[k] > weather_cur[k] ? (k == 1 ? 6.5f : 4.0f) : 8.0f;
+                float alpha = dt > 0.0f ? (1.0f - expf(-dt / tau)) : 0.0f;
+                weather_cur[k] += alpha * (target[k] - weather_cur[k]);
+                if (target[k] == 0.0f && weather_cur[k] < 1e-4f) weather_cur[k] = 0.0f;
+                if (weather_cur[k] < 0.0f) weather_cur[k] = 0.0f;
+                if (weather_cur[k] > 1.0f) weather_cur[k] = 1.0f;
+            }
+        }
+    }
+    memcpy(next.weather, weather_cur, sizeof next.weather);
     pthread_mutex_lock(&snapshot_lock);
     if (current.id != frame_id) previous = current;
     current = next;
@@ -185,6 +215,13 @@ void remaster_grass_scene_fill(RemasterGrass *g) {
     memcpy(g->trail, s->trail, sizeof g->trail);
     memcpy(g->trail_pos, s->trail_pos, sizeof g->trail_pos);
     memcpy(g->trail_dir, s->trail_dir, sizeof g->trail_dir);
+    if (!remaster_weather_surfaces_enabled()) {
+        memset(g->weather, 0, sizeof g->weather);
+    } else if (s->id == 0 && remaster_weather_force_id() != 0) {
+        remaster_weather_targets(remaster_weather_force_id(), g->weather);
+    } else {
+        memcpy(g->weather, s->weather, sizeof g->weather);
+    }
     pthread_mutex_unlock(&snapshot_lock);
 }
 

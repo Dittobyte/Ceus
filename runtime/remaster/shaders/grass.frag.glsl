@@ -37,6 +37,7 @@ void main() {
     // suppress the warm edge in shade while preserving cool sky-light ambient fill.
     float rimWarmth = rimData.z;
     vec3 outAlbedo = colour;
+    applyGrassWeather(outAlbedo, worldNormal, rimData.y, rimWarmth);
     float thinEdge = max(abs(rimData.x), smoothstep(0.65, 1.0, rimData.y))
                    * smoothstep(0.20, 0.85, rimData.y);
     outAlbedo *= (1.0 + thinEdge * rimWarmth * vec3(1.18, 0.94, 0.28));

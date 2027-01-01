@@ -13,7 +13,7 @@ uniform RemasterGrass {
     vec4 body[16], trail[16];
     vec4 sun_dir;
     vec4 trail_pos[16], trail_dir[16];
-    vec4 variation, debug;
+    vec4 variation, debug, weather;
 } grass;
 
 #define LAYER(n) ((int(grass.debug.y) & (1 << (n))) != 0)
@@ -281,3 +281,26 @@ Meadow meadow(bool tall) {
                   grass.shape.x, grass.shape.y);
 }
 
+// Weather-reactive grass blades: subtle rain darkening & progressive snow-tip frosting.
+// Branched out at zero extra ALU cost when clear (rain_wetness == 0 && snow_dust == 0).
+void applyGrassWeather(inout vec3 alb, vec3 n, float tip, inout float rimWarmth) {
+    float rainWet = clamp(grass.weather.x, 0., 1.);
+    float snowDust = clamp(grass.weather.z, 0., 1.);
+    float storm = clamp(grass.weather.w, 0., 1.);
+    if (rainWet <= .005 && snowDust <= .005) return;
+    if (rainWet > .005) {
+        // Subtly deepen wet grass albedo and soften backlit glare under overcast rain/storms.
+        float wetFactor = rainWet * (.52 + .28 * storm) * mix(1., .82, tip);
+        alb *= mix(vec3(1.), vec3(.74, .79, .84), wetFactor);
+        rimWarmth *= 1. - .55 * storm * rainWet;
+    }
+    if (snowDust > .005) {
+        // Progressive painterly snow frosting on upper grass blade tips.
+        float tipBand = smoothstep(.24, .88, tip);
+        float upBias = smoothstep(.35, .90, n.y);
+        float frost = clamp(tipBand * (.68 + .32 * upBias) * snowDust * (.76 + .24 * storm), 0., .90);
+        vec3 snowCol = mix(vec3(.68, .75, .85), vec3(.80, .85, .92), tipBand);
+        alb = mix(alb, snowCol, frost);
+        rimWarmth *= 1. - frost * .75;
+    }
+}
