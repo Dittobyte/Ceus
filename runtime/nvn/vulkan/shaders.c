@@ -770,6 +770,35 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 1.0);\n"
                "}\n";
     }
+    if (!strncmp(name, "light_", 6)) { *stage = STAGE_FRAGMENT; return remaster_light_source(name); }
+    if (!strcmp(name, "clear.vert")) {
+        *stage = STAGE_VERTEX;
+        return "#version 450\n"
+               "layout(push_constant) uniform P { vec4 c; vec4 d; } pc;\n"
+               "void main() {\n"
+               "  vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
+               "  gl_Position = vec4(p * 2.0 - 1.0, pc.d.x, 1.0);\n"
+               "}\n";
+    }
+    if (!strcmp(name, "clear.frag.none")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\nvoid main() {}\n";
+    }
+    // clear.frag.<f|i|u><index>: writes the push-constant colour to colour target <index>
+    if (!strncmp(name, "clear.frag.", 11)) {
+        *stage = STAGE_FRAGMENT;
+        static __thread char buf[512];
+        char k = name[11];
+        int idx = atoi(name + 12);
+        const char *ty = k == 'i' ? "ivec4" : k == 'u' ? "uvec4" : "vec4";
+        const char *cv = k == 'i' ? "floatBitsToInt(pc.c)" : k == 'u' ? "floatBitsToUint(pc.c)" : "pc.c";
+        snprintf(buf, sizeof buf,
+                 "#version 450\n"
+                 "layout(push_constant) uniform P { vec4 c; vec4 d; } pc;\n"
+                 "layout(location = %d) out %s o;\n"
+                 "void main() { o = %s; }\n", idx, ty, cv);
+        return buf;
+    }
     // (exec.c gfast_finish) a storing dispatch's device-local copy back to the guest heap: only the words the dispatch
     // changed (copy f vs its untouched twin o), so the CPU's writes to the rest of the buffer meanwhile survive - and
     // not a word the CPU rewrote meanwhile either (h no longer the twin's): the CPU's write is the later one (#70 #81
