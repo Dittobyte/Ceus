@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.32.2](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.2)
+
+- **Fix crash when entering the field:** restores the built-in Vulkan lighting shaders (`light_sun.frag`, `light_look.frag`) and clear shaders that were accidentally removed during the 0.32.0 settings cleanup. This fixes "no built-in shader light_sun.frag".
+- Includes everything from [v0.32.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.1).
+
 ## [v0.32.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.1)
 
 - **Fix startup crash on field load:** restores the built-in Vulkan `gfast_merge.comp` compute shader that was accidentally removed during the 0.32.0 settings cleanup.
