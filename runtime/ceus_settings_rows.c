@@ -408,6 +408,10 @@ static void remaster(void) {
         BOOL(remaster_light), .on_change = on_remaster, .default_value = 0, .enabled = remaster_enabled,
         .description = TR("Clearer sky, cooler shade and a softer distance.",
                           "Céu mais limpo, sombras frias e distância suave."));
+    ADD(.id = "ceus.remaster_sun_shafts", .tab = "remaster", .label = TR("Sun shafts", "Raios de sol"), TOGGLE,
+        BOOL(remaster_sun_shafts), .on_change = on_remaster, .default_value = 0, .enabled = remaster_enabled,
+        .description = TR("Adds soft sunbeams through trees and hills.",
+                          "Adiciona raios de sol entre árvores e colinas."));
     ADD(.id = "ceus.remaster_water", .tab = "remaster", .label = TR("Water", "Água"), CHOICES(painted),
         BOOL(remaster_water), .on_change = on_remaster,
         .default_value = 1, .enabled = remaster_enabled,

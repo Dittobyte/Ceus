@@ -10,7 +10,7 @@ float share(ivec2 p) {
     return clamp((r - pc.range.x) * pc.range.y, 0., 1.);
 }
 
-// r: sun share, g: character, b: metres (-1: sky)
+// r: sun share, g: character, b: metres (-1: sky), a: sun-shaft emitter (1: sky gap, 0: near/mid occluder)
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy), last = textureSize(sceneDepth, 0) - 1;
     float depth = texelFetch(sceneDepth, p, 0).r;
@@ -26,5 +26,8 @@ void main() {
         v += near * share(q);
         w += near;
     }
-    colour = vec4(v / w, step(.501, flag), metres, 1);
+    float sun_val = v / w;
+    float is_char = step(.501, flag);
+    float emitter = (1. - is_char) * smoothstep(90., 260., metres) * .45 * sun_val;
+    colour = vec4(sun_val, is_char, metres, emitter);
 }

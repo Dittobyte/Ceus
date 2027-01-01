@@ -24,6 +24,7 @@ typedef struct {
 extern const char remaster_areas[];
 void remaster_boot(void);
 bool remaster_on(const char *part);
+float remaster_sun_shafts_strength(void);
 // Freeze remaster animation time cleanly at t = 0 when CEUS_REMASTER_STILL=1 (off by default).
 static inline bool remaster_still(void) {
     const char *s = getenv("CEUS_REMASTER_STILL");

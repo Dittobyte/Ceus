@@ -2,9 +2,9 @@
 // The painted light's two passes (nvn/vulkan/light.inc). Same layout as its push constants.
 layout(push_constant) uniform Light {
     vec4 m0, m1, m2, m3;    // clip space to world
-    vec4 eye;               // w: strength, 0..1
+    vec4 eye;               // w: painted light strength, 0..1
     vec4 sun;               // towards the sun; w: 0 noon .. 1 dusk
-    vec4 range;             // shade of a white surface, 1 / (full sun - shade), thicker air in bad weather, debug view
+    vec4 range;             // sun pass: shade, 1/(sun-shade); look pass: sun_uv.xy, haze, debug_view + shafts*0.45
     vec4 fog;               // the game's own fog colour (display space); w: 0 clear .. 1 rain
 } pc;
 layout(location = 0) out vec4 colour;
