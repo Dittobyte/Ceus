@@ -1,9 +1,52 @@
 #include "remaster_trees.h"
 #include "../paths.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef struct {
+    float trunk;    // Tier 1 trunk/crown primary cantilever bend (m at H=16m)
+    float branch;   // Tier 2 secondary branch/bough flex (m)
+    float flutter;  // Tier 3 leaf spray flutter multiplier
+    float bush;     // Undergrowth bush wind shake multiplier
+} TreeSway;
+
+static _Atomic int tree_weather = 1;
+
+float remaster_trees_weather_wind(int weather) {
+    switch (weather) {
+        case 1: return 1.00f;  // Sunny
+        case 2: return 1.25f;  // Cloudy
+        case 3:                // Rain
+        case 4: return 1.75f;  // Snow
+        case 5:                // Drought
+        case 6: return 0.65f;  // Fog
+        case 7:                // Rainstorm
+        case 8: return 2.60f;  // Snowstorm
+        default: return 1.00f;
+    }
+}
+
+void remaster_trees_set_weather(int weather) {
+    atomic_store_explicit(&tree_weather, (weather >= 1 && weather <= 8) ? weather : 1, memory_order_relaxed);
+}
+
+int remaster_trees_weather(void) {
+    return atomic_load_explicit(&tree_weather, memory_order_relaxed);
+}
+
+float remaster_tree_sway_scale(void) {
+    const char *s = getenv("CEUS_TREE_SWAY");
+    if (!s || !*s) return 1.0f;
+    char *end = NULL;
+    float x = strtof(s, &end);
+    if (end == s || !isfinite(x)) return 1.0f;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
+    if (*end) return 1.0f;
+    return fminf(4.0f, fmaxf(0.0f, x));
+}
 
 typedef struct {
     uint64_t vs, fs, hash, albedo;
@@ -122,11 +165,12 @@ static float *field(RemasterVegetation *v, const char *name) {
     return NULL;
 }
 
-static bool read_look(RemasterVegetation *v, int kind, int area) {
+static bool read_look(RemasterVegetation *v, TreeSway *sway, int kind, int area) {
     static const char *names[] = {"default","fieldlands","mirelands","coastlands","highlands","icelands","village"};
     char *ini = remaster_asset(kind, false, kind == VEG_TREE ? "trees.ini" : "flowers.ini", 65536, NULL);
     if (!ini) return false;
     *v = (RemasterVegetation){.look={[29]={35,80,140,.10f}},.debug={0,2046},.sun={1,1,1,1},.sky={1,1,1,1}};
+    *sway = (TreeSway){.trunk = 0.48f, .branch = 0.14f, .flutter = 1.0f, .bush = 1.0f};
     int section = 0;
     bool ok = true;
     for (char *p = ini, *end; p; p = end) {
@@ -147,6 +191,17 @@ static bool read_look(RemasterVegetation *v, int kind, int area) {
             }
             continue;
         }
+        if (kind == VEG_TREE && !strcmp(key, "sway")) {
+            float tmp[4];
+            if (sscanf(p + off, "%f %f %f %f", tmp, tmp + 1, tmp + 2, tmp + 3) != 4) { ok = false; break; }
+            for (int j = 0; j < 4; ++j) if (!isfinite(tmp[j]) || tmp[j] < 0.0f) ok = false;
+            if (!ok) break;
+            sway->trunk   = fminf(4.0f, tmp[0]);
+            sway->branch  = fminf(2.0f, tmp[1]);
+            sway->flutter = fminf(4.0f, tmp[2]);
+            sway->bush    = fminf(4.0f, tmp[3]);
+            continue;
+        }
         float *f = field(v,key);
         if (!f) continue;
         if (sscanf(p + off,"%f %f %f %f", f, f+1, f+2, f+3) != 4) { ok = false; break; }
@@ -158,15 +213,17 @@ static bool read_look(RemasterVegetation *v, int kind, int area) {
 
 bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *scene, const RemasterGrass *grass) {
     static RemasterVegetation look[3];
+    static TreeSway sway_cfg[3];
     static int loaded[3], last[3];
     int area = (int)scene->time[2];
     if (!scene->time[3] || area < 1 || area > 6) return false;
     if (last[kind] != area) {
         last[kind] = area;
-        loaded[kind] = read_look(&look[kind], kind, area);
+        loaded[kind] = read_look(&look[kind], &sway_cfg[kind], kind, area);
     }
     if (!loaded[kind]) return false;
-    bool still = remaster_still();
+    const char *still_env = getenv("CEUS_REMASTER_STILL");
+    bool still = still_env && !strcmp(still_env, "1");
     *v = look[kind];
     memcpy(v->time, scene->time, 16);
     if (still) {
@@ -176,12 +233,25 @@ bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *sc
     memcpy(v->eye, scene->eye, 12);
     remaster_grass_chest(v->body, &v->look[31][2]);
     if (kind == VEG_TREE) {
+        float weather_gain = remaster_trees_weather_wind(remaster_trees_weather());
+        float sway_scale = still ? 0.0f : remaster_tree_sway_scale();
+        float base_wind = 1.0f;
         if (grass) {
             memcpy(v->look[30], grass->wind, 16);
             v->look[31][0] = still ? 0.0f : grass->blade_shade[3];
             v->wind[0] *= grass->wind[1];
             v->wind[3] = grass->wind[0] * .01745329252f;
+            base_wind = fminf(2.5f, fmaxf(0.0f, grass->wind[1] / 0.3f));
+        } else {
+            v->look[30][0] = 15.0f;
+            v->look[30][1] = 0.3f;
+            v->look[30][2] = 72.0f;
+            v->look[30][3] = 1750.0f;
+            v->look[31][0] = still ? 0.0f : fmodf(v->time[0] * (72.0f * 6.283185307f / 1750.0f), 628.3185307f);
+            v->wind[0] *= 0.3f;
+            v->wind[3] = 15.0f * .01745329252f;
         }
+        v->wind[0] = still ? 0.0f : v->wind[0] * sway_cfg[kind].flutter * weather_gain * sway_scale;
         v->wind[1] = still ? 0.0f : fmodf(v->time[0] * (3220.f * 6.283185307f / 8192.f), 6.283185307f);
         v->wind[2] = still ? 0.0f : fmodf(v->time[0] * (1173.f * 6.283185307f / 8192.f), 6.283185307f);
         if (!remaster_weather_surfaces_enabled()) {
@@ -192,6 +262,10 @@ bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *sc
             int forced = remaster_weather_force_id();
             remaster_weather_targets(forced ? forced : 1, v->look[12]);
         }
+        float drive = still ? 0.0f : base_wind * weather_gain * sway_scale;
+        v->look[31][1] = sway_cfg[kind].trunk * drive;
+        v->look[31][3] = sway_cfg[kind].branch * drive;
+        v->look[13][0] = sway_cfg[kind].bush * drive;
     }
     return true;
 }

@@ -14,6 +14,23 @@ layout(location=3) out vec4 paint;
 layout(location=4) flat out vec4 blendData;
 invariant gl_Position;
 precise gl_Position;
+
+// Shared traveling gust + calm-lull envelope (0..1) coherent across the forest.
+void treeWindEnvelope(vec2 worldXZ,vec2 flow,out float gust,out float lull){
+    if(veg.look[30].w>0.){
+        gust=treeGust(worldXZ,flow);
+        float k=628.31853/max(1.,veg.look[30].w);
+        vec2 side=vec2(-flow.y,flow.x);
+        float x=k*dot(worldXZ,flow)-veg.look[31].x;
+        float y=k*dot(worldXZ,side);
+        float lullWave=.5+.5*sin(.41*x+.29*y+.85*sin(.73*x+1.83*y));
+        lull=smoothstep(.12,.76,lullWave);
+    }else{
+        gust=.5+.5*sin(dot(worldXZ,vec2(.18,-.21))-veg.wind.z);
+        lull=smoothstep(.15,.80,.5+.5*sin(dot(worldXZ,vec2(.07,.09))-veg.wind.z));
+    }
+}
+
 void main(){
     mat3 basis=mat3(world);
     vec3 origin=world[3].xyz;
@@ -23,6 +40,7 @@ void main(){
     vec3 n=normalize(basis*outward);
     vec3 colour=role==0?veg.wood[kind].rgb:veg.middle[kind].rgb;
     float tip=card.z;
+    float size=1.;
     if(role==2){
 #if REMASTER_PASS == 1
         // A stable subset of complete oak sprays leaves light gaps. All
@@ -39,22 +57,91 @@ void main(){
             gl_Position=vec4(0.,0.,2.,1.);
             return;
         }
-        float size=1.; // Camera clearance must not move cast shadows.
+        // Camera clearance must not move cast shadows (size stays 1.0).
 #else
-        float size=opening(root,0.);
+        size=opening(root,0.);
         p=root+(p-root)*size;
 #endif
+    }
+    // Keep CEUS_REMASTER_STILL=1 100% deterministic (sway == 0 at t = 0).
+    float swayActive=(veg.time.x>0.||veg.look[31].x!=0.||veg.wind.y!=0.||veg.wind.z!=0.)?1.:0.;
+    float localH=max(0.,localPos.y);
 #ifndef UNDERGROWTH
-        if(LAYER(7)){
-            vec2 flow=vec2(cos(veg.wind.w),sin(veg.wind.w));
-            float ripple=sin(dot(p,vec3(1.25,.70,.64))-veg.wind.y);
-            float gust=veg.look[30].w>0.?2.*treeGust(root.xz,flow)-1.:sin(dot(p.xz,vec2(.55,-.63))-veg.wind.z);
-            float wave=(.36+.42*ripple+.38*gust)*veg.wind.x*tip*veg.look[9].z*size;
-            if(world[2].w>0.) wave*=1.4;
-            p+=vec3(flow.x,-.35,flow.y)*wave;
+    bool prop=world[1].w<0.;
+    if(!prop && LAYER(7) && swayActive>0.){
+        vec3 origP=p;
+        vec2 flow=vec2(cos(veg.wind.w),sin(veg.wind.w));
+        vec2 side=vec2(-flow.y,flow.x);
+        float gust,lull;
+        treeWindEnvelope(origin.xz,flow,gust,lull);
+        float calm=mix(.22,1.,lull);
+        float treePhase=hash(floor(origin.xz*.5))*6.2831853;
+        float seededBoost=world[2].w>0.?1.15:1.;
+
+        // Tier 1: Trunk & crown primary cantilever bend (all roles, including shadow pass).
+        // Strictly pinned at localPos.y <= 0.0 so trunks never slide off game colliders.
+        float trunkAmp=veg.look[31].y*seededBoost;
+        if(localH>0. && trunkAmp>0.){
+            const float H=16.;
+            float cantilever=pow(clamp(localH/H,0.,1.),1.85);
+            float worldH=localH*max(.1,length(basis[1]));
+            float harmonic=sin(veg.wind.z+treePhase)*.32+sin(2.*veg.wind.z-treePhase*.7)*.12;
+            float crossWave=sin(veg.wind.z+treePhase*1.3+1.57)*.24+sin(veg.wind.y+treePhase)*.08*gust;
+            float along=(.18+.82*gust)*calm+harmonic*(.35+.65*gust)*calm;
+            float across=crossWave*(.30+.70*gust)*calm;
+            vec2 trunkXZ=(flow*along+side*across)*(trunkAmp*cantilever);
+            float hLen=length(trunkXZ);
+            float trunkY=0.;
+            if(hLen>1.e-5){
+                float L=max(worldH,.35);
+                float theta=clamp(hLen/L,0.,.75);
+                trunkXZ=(trunkXZ/hLen)*(L*sin(theta));
+                trunkY=L*(cos(theta)-1.);
+            }
+            p+=vec3(trunkXZ.x,trunkY,trunkXZ.y);
         }
+
+        // Tier 2: Secondary branch / bough flex driven by radial distance from trunk axis.
+        float branchAmp=veg.look[31].w*seededBoost;
+        if(localH>0. && branchAmp>0.){
+            float radial=length(localPos.xz);
+            float heightGate=smoothstep(.35,2.2,localH);
+            float limbReach=pow(clamp(radial/4.5,0.,1.),1.35)*heightGate;
+            if(limbReach>1.e-4){
+                vec2 radialDir=localPos.xz/max(radial,1.e-4);
+                float limbPhaseA=dot(radialDir,vec2(1.7,-1.3))+localH*.42+treePhase;
+                float limbPhaseB=dot(radialDir,vec2(-1.1,1.9))+localH*.29-treePhase*.7;
+                float flexWave=sin(veg.wind.y+limbPhaseA)*.62+sin(2.*veg.wind.z+limbPhaseB+gust*2.)*.38;
+                float bobWave=cos(veg.wind.y+limbPhaseB+.9)*.65+sin(2.*veg.wind.z-limbPhaseA)*.35;
+                float limbGain=branchAmp*limbReach*(.30+.70*gust)*calm;
+                vec2 limbXZ=(flow*(.72*flexWave)+side*(.55*bobWave))*limbGain;
+                float limbY=(.58*bobWave-.22*gust*calm)*limbGain;
+                p+=vec3(limbXZ.x,limbY,limbXZ.y);
+            }
+        }
+
+        // Tier 3: Leaf spray flutter synced with traveling gusts and calm lulls.
+        if(role==2 && veg.wind.x>0.){
+            float localGust,localLull;
+            treeWindEnvelope(root.xz,flow,localGust,localLull);
+            float leafCalm=mix(.18,1.,localLull);
+            float ripple=sin(dot(origP,vec3(1.25,.70,.64))-veg.wind.y);
+            float flutter=sin(dot(origP,vec3(2.35,-1.60,1.95))-2.*veg.wind.y);
+            float gustSigned=2.*localGust-1.;
+            float stormEnergy=smoothstep(.35,1.2,veg.wind.x);
+            float leafScale=veg.wind.x*tip*veg.look[9].z*size*(world[2].w>0.?1.35:1.);
+            float wave=((.24+.38*localGust)*leafCalm
+                       +(.42*ripple+.26*flutter*(.45+.55*stormEnergy))*(.28+.72*localGust)*leafCalm
+                       +.32*gustSigned*leafCalm)*leafScale;
+            float crossFlutter=(ripple*.32+flutter*.28)*(.25+.75*localGust)*leafCalm*leafScale;
+            p+=vec3(flow.x*wave+side.x*crossFlutter,
+                    -.35*wave+.22*flutter*abs(crossFlutter),
+                    flow.y*wave+side.y*crossFlutter);
+        }
+    }
 #endif
 #if REMASTER_PASS == 0
+    if(role==2){
         // Continuous clumps across all three axes, independent of LOD and view.
         vec3 q=root/veg.look[9].w;
         float group=cloud(q.xz+q.y*vec2(.47,-.63)+.38*cloud(q.xy));
@@ -66,11 +153,11 @@ void main(){
         colour*=mix(veg.look[0].rgb,warm,LAYER(4)?veg.look[0].w+veg.look[1].w*tip:.72);
         float halo=smoothstep(.76,.99,dot(normalize(p-veg.eye.xyz),SUN));
         colour*=1.+veg.look[3].rgb*tip*halo*sunEdge;
-#endif
     }
+#endif
 #ifdef UNDERGROWTH
-    float above=max(0.,p.y-origin.y);
-    float bend=smoothstep(.0,.55,above);
+    float above=localH>0.?max(0.,p.y-origin.y):0.;
+    float bend=localH>0.?smoothstep(.0,.55,above):0.;
     float weight=0., glint=0.;
     vec2 push=vec2(0.);
     if((int(grass.debug.y)&256)!=0 && bend>0.) contacts(p,push,weight);
@@ -79,6 +166,38 @@ void main(){
     vec3 motion=moveBlade(m,p.xz*100.,origin.xz*100.,above*100.,bend,
                           distance(origin,grass.eye.xyz)*100.,grass.time.x,push,weight,glint);
     p+=motion.xzy*.01;
+    // Weather-reactive bush lean + rapid storm leaf rustle, strictly pinned at localPos.y <= 0.
+    float bushGain=veg.look[13].x*swayActive;
+    if(localH>0. && bushGain>0. && LAYER(7)){
+        vec2 flow=vec2(cos(veg.wind.w),sin(veg.wind.w));
+        vec2 side=vec2(-flow.y,flow.x);
+        float gust,lull;
+        treeWindEnvelope(origin.xz,flow,gust,lull);
+        float calm=mix(.20,1.,lull);
+        float bushSeed=hash(floor(origin.xz*4.))*6.2831853;
+        float flex=pow(clamp(localH/.85,0.,1.),1.45);
+        float pressFade=1.-clamp(weight,0.,1.);
+        float rock=sin(2.*veg.wind.z+bushSeed)*.35+sin(veg.wind.y+bushSeed*1.3)*.25;
+        float leanMag=(.045*(.20+.80*gust)*calm+.022*rock*(.35+.65*gust)*calm)*bushGain*flex*pressFade;
+        float sideMag=.024*sin(veg.wind.y+bushSeed+1.57)*(.30+.70*gust)*calm*bushGain*flex*pressFade;
+        vec2 bushXZ=flow*leanMag+side*sideMag;
+        float storm=smoothstep(.75,2.4,bushGain);
+        float leafWeight=role==2?(.35+.65*tip):.20;
+        float rustleA=sin(3.*veg.wind.y+dot(p,vec3(4.2,2.7,-3.6))+bushSeed);
+        float rustleB=sin(2.*veg.wind.y+dot(p,vec3(-3.1,4.4,2.9))-bushSeed*.5);
+        float rustleAmp=(.012+.034*storm)*(.25+.75*gust)*calm*bushGain*flex*leafWeight*pressFade;
+        bushXZ+=(flow*rustleA+side*rustleB)*rustleAmp;
+        float hLen=length(bushXZ);
+        float bushY=0.;
+        if(hLen>1.e-5){
+            float L=max(above,.18);
+            float theta=clamp(hLen/L,0.,.65);
+            bushXZ=(bushXZ/hLen)*(L*sin(theta));
+            bushY=L*(cos(theta)-1.);
+        }
+        bushY+=(.45*rustleB)*rustleAmp;
+        p+=vec3(bushXZ.x,bushY,bushXZ.y);
+    }
     if(role==2){
         float exposed=smoothstep(.06,.63,above);
         // Bracken and dock have a negative marker. Light their folded

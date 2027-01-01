@@ -19,6 +19,10 @@ void *remaster_asset(int kind, bool model, const char *name, size_t limit, size_
 char *remaster_veg_source(int kind, int pass, bool vertex, bool flip_x, bool flip_y, bool minus_one);
 bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *scene, const RemasterGrass *grass);
 void remaster_grass_chest(float body[4], float *riding);
+float remaster_trees_weather_wind(int weather);
+void remaster_trees_set_weather(int weather);
+int remaster_trees_weather(void);
+float remaster_tree_sway_scale(void);
 
 int remaster_falling_leaves(void);
 const RemasterMesh *remaster_tree_mesh(const char *model);  // render thread, borrowed until shutdown

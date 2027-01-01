@@ -362,6 +362,7 @@ static void advance(uint64_t modules) {
         if (read_at(fl + 0x285c4, &we, 4) && we >= 1 && we <= 8) live_we = we;
     }
     remaster_grass_set_weather((int)live_we);
+    remaster_trees_set_weather((int)live_we);
     if (remaster_on("particles")) {
         ParticleView pv = {.outdoor_play = valid && modules != 0, .weather = (ParticleWeather)live_we, .time_zone = (int)live_tz};
         if (valid && scene.obs_valid) {
