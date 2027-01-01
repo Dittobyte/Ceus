@@ -6,7 +6,7 @@
 - **Water:** new colors, light patterns on the bed, and waves of foam that roll in along the coast. **Water vibrance** sets how strong the colors are.
 - **Grass:** new blades, matching ground and gusts of wind. Choose Fresh, Meadow, Late summer or Dry. Change grass vibrance, height, distance and wind.
 - Open **Settings > Graphics** in the game to adjust water and grass separately. The launcher has the main switch. New values show as soon as you close the menu, without a restart.
-- **Settings menu:** sliders no longer show their handle in the wrong place in some rows. The values themselves were always right.
+- **Settings menu:** slider handles now follow every step, and no longer show in the wrong place in some rows. The values themselves were always right.
 
 ### Water
 

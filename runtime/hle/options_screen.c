@@ -81,7 +81,9 @@ enum {
     TEXT_TEMPLATE = 0x1c0,         // text manager: the buffer FN_SHOW_TEXT reads
     PANES_TEXT = 0x58, PANES_SIZE = 0x60,  // what the pane functions work on, and its text manager
     TEXT_PANES = 0x148, TEXT_PANE_COUNT = 0x150, TEXT_SIZE = 0x1d0,
-    ENTRY_PANE = 0x20, ENTRY_SIZE = 0x30, PANE_PARENT = 0x18, PANE_SIZE = 0xb0,
+    ENTRY_PANE = 0x20, ENTRY_SIZE = 0x30,
+    PANE_PARENT = 0x18, PANE_X = 0x30, PANE_WIDTH = 0x50, PANE_FLAGS = 0x58, PANE_ALPHA = 0x59, PANE_SIZE = 0xb0,
+    PANE_MOVED = 0x10,             // in its flags: where it is drawn must be worked out again
     BUF_TEXT = 0x58, BUF_CAPACITY = 0x78, BUF_LENGTH = 0x7a, BUF_VALID = 0x7c, BUF_SIZE = 0x80,
     PAD_PRESSED = 0xa8, PAD_SIZE = 0xc0,
     GUIDE_ENTRY = 0x4f0,           // entry 2: icon, then its text buffer 8 further
@@ -122,7 +124,8 @@ enum { FORM_TWO, FORM_THREE, FORM_LIST, FORM_SLIDER, FORM_ACTION, FORM_OFF };
 
 typedef struct {
     char id[96], label[128], value[128];
-    int type, form, choices, index, step;  // index: the chosen one; step: the slider's, 0 to 10
+    int type, form, choices, index;  // index: the chosen one
+    float part;              // how far the slider's handle is, 0 to 1
     unsigned flags;
     bool enabled;
 } Row;
@@ -311,8 +314,8 @@ static void row_set(Row *r, const CeusSettingInfo *e) {
     case CEUS_SETTING_TOGGLE: r->form = FORM_TWO, r->index = e->value == 0; break;  // ("On" is the left one, as in the game)
     case CEUS_SETTING_SLIDER:
         r->form = FORM_SLIDER;
-        if (e->max > e->min) r->step = (int)lround(10 * (e->value - e->min) / (e->max - e->min));
-        r->step = r->step < 0 ? 0 : r->step > 10 ? 10 : r->step;
+        if (e->max > e->min) r->part = (float)((e->value - e->min) / (e->max - e->min));
+        r->part = r->part > 0 ? r->part < 1 ? r->part : 1 : 0;
         break;
     case CEUS_SETTING_CHOICE: {
         int n = e->choice_count, max = n == 2 ? TWO_MAX : THREE_MAX;
@@ -491,14 +494,20 @@ static uint64_t pane_find(uint64_t table, uint64_t count, const char *name) {
     return ok(pane, PANE_SIZE) ? pane : 0;
 }
 
+static uint64_t pane_table(Cpu *c, uint64_t view, uint64_t *panes, uint64_t *count) {  // 0: not as expected
+    uint64_t panel = call_named(c, FN_FIND_PANEL, view, &k_panel);
+    *panes = ok(panel, PANEL_SIZE) ? LD64(panel + PANEL_PANES) : 0;
+    uint64_t text = ok(*panes, PANES_SIZE) ? LD64(*panes + PANES_TEXT) : 0;
+    uint64_t table = ok(text, TEXT_SIZE) ? LD64(text + TEXT_PANES) : 0;
+    *count = table ? LD64(text + TEXT_PANE_COUNT) : 0;
+    return *count && *count < 0x10000 && ok(table, *count * ENTRY_SIZE) ? table : 0;
+}
+
 // Looks at everything the tab row will write to before anything is written: whole or not at all
 static bool tabs_find(Cpu *c, uint64_t view) {
-    uint64_t panel = call_named(c, FN_FIND_PANEL, view, &k_panel), buf = template_buffer(view);
-    uint64_t panes = ok(panel, PANEL_SIZE) ? LD64(panel + PANEL_PANES) : 0;
-    uint64_t text = ok(panes, PANES_SIZE) ? LD64(panes + PANES_TEXT) : 0;
-    uint64_t table = ok(text, TEXT_SIZE) ? LD64(text + TEXT_PANES) : 0, count = table ? LD64(text + TEXT_PANE_COUNT) : 0;
+    uint64_t panes, count, table = pane_table(c, view, &panes, &count), buf = template_buffer(view);
     char name[NAME_ROOM - 32] = "the pane table";
-    bool good = ok(buf, BUF_SIZE) && LD8(buf + BUF_VALID) && count && count < 0x10000 && ok(table, count * ENTRY_SIZE);
+    bool good = ok(buf, BUF_SIZE) && LD8(buf + BUF_VALID) && table;
     if (good) snprintf(name, sizeof name, TAB_PARENT), good = pane_find(table, count, name);
     for (int i = 0; good && i < TAB_WIDGETS * TAB_PARTS; i++) {
         tab_pane(name, i / TAB_PARTS, i % TAB_PARTS);
@@ -642,6 +651,10 @@ static void sync(Cpu *c, uint64_t view) {
 }
 
 // ------------------------------------------------------------------ one row on its widget
+#define HANDLE_WAY 616.0f  // the handle's, from end to end around the middle
+#define BAR_LONG 620.0f    // the coloured bar when full...
+#define BAR_LEAST 20.0f    // ... and the shortest its two round ends allow
+
 // A widget has three animations that place its slider's handle: for 11, 5 and 4 positions. One that was started goes on
 // writing the handle, also after the widget got another row, so the others must be stopped.
 static void slider_stop(Cpu *c, uint64_t view, uint64_t slot, const char *steps) {
@@ -652,6 +665,29 @@ static void slider_stop(Cpu *c, uint64_t view, uint64_t slot, const char *steps)
     c->sp = sp;
 }
 
+// The game's own animation knows 11 places and jumps from one to the next, so it is stopped and the handle and the bar
+// are put where the value is. An animation that is started again writes all of this, so no other row is left with it.
+static void slider_place(Cpu *c, uint64_t view, uint64_t slot, float part) {
+    uint64_t panes, count, table = pane_table(c, view, &panes, &count), found[2] = {0, 0};
+    for (int i = 0; table && i < 2; i++) {
+        char s[96];
+        snprintf(s, sizeof s, "pane_L_settings_list_%02d_L_option_slider_00_%s", (int)slot,
+                 i ? "W_slider_gauge_00" : "N_slider_knob_00");
+        found[i] = pane_find(table, count, s);
+    }
+    if (!found[0] || !found[1]) {  // it stays at the nearest of the 11
+        TRACE("slot %d: no handle to place\n", (int)slot);
+        return;
+    }
+    slider_stop(c, view, slot, "");
+    float x = HANDLE_WAY * (part - 0.5f), width = fmaxf(BAR_LONG * part, BAR_LEAST);
+    uint32_t bits[2];
+    memcpy(&bits[0], &x, 4), memcpy(&bits[1], &width, 4);
+    ST32(found[0] + PANE_X, bits[0]), ST32(found[1] + PANE_WIDTH, bits[1]);
+    ST8(found[1] + PANE_ALPHA, part > 0 ? 255 : 0);
+    for (int i = 0; i < 2; i++) ST8(found[i] + PANE_FLAGS, LD8(found[i] + PANE_FLAGS) | PANE_MOVED);
+}
+
 static void row_draw(Cpu *c, uint64_t view, uint32_t kind, uint64_t slot, bool focused, bool texts) {
     const Row *r = row_of(kind);
     uint64_t col = 0, cols = 2;
@@ -659,8 +695,9 @@ static void row_draw(Cpu *c, uint64_t view, uint32_t kind, uint64_t slot, bool f
     case FORM_SLIDER:
         slider_stop(c, view, slot, "_step5"), slider_stop(c, view, slot, "_step4");
         snprintf(S.number, sizeof S.number, "%s", r->value[0] ? r->value : " ");
-        CALL(c, FN_DRAW_SLIDER, view, (uint64_t)r->step, 0, 10, slot, focused);
+        CALL(c, FN_DRAW_SLIDER, view, (uint64_t)lroundf(10 * r->part), 0, 10, slot, focused);
         S.number[0] = 0;
+        slider_place(c, view, slot, r->part);
         return;
     case FORM_TWO: col = (uint64_t)r->index; break;
     case FORM_THREE: col = (uint64_t)r->index, cols = 3; break;
