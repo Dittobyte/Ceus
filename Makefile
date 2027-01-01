@@ -200,8 +200,9 @@ $(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/main.o $(B)/rt/nvn/vulkan/exec.o 
 $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/grass_tuft.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/particles.inc
 $(B)/rt/nvn/vulkan/exec.o $(B)/rt/remaster/remaster_particles.o $(B)/rt/remaster/remaster_scene.o: runtime/remaster/remaster_particles.h
-$(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/undergrowth.inc runtime/nvn/vulkan/debris.inc runtime/nvn/vulkan/falling.inc
-$(B)/rt/remaster/remaster_undergrowth.o: runtime/remaster/remaster_tree_density.h
+$(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/undergrowth.inc runtime/nvn/vulkan/lawn.inc runtime/nvn/vulkan/debris.inc runtime/nvn/vulkan/falling.inc
+$(B)/rt/remaster/remaster_undergrowth.o $(B)/rt/remaster/remaster_lawn.o: runtime/remaster/remaster_tree_density.h
+$(B)/rt/remaster/remaster_lawn.o $(B)/rt/remaster/remaster_shaders.o $(B)/rt/remaster/remaster_config.o $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/remaster_lawn.h
 $(B)/rt/remaster/remaster_undergrowth.o $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/remaster_undergrowth.h
 $(B)/rt/settings.o $(B)/rt/ceus_settings_rows.o: runtime/remaster/remaster_mesh.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/vegetation.inc runtime/remaster/remaster_flowers.h
@@ -229,6 +230,8 @@ remaster-check: $(B)/inc/remaster_areas.inc $(B)/inc/remaster_grass.inc $(B)/inc
 	@grep -Fq '"grass_common.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"grass.vert.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"grass.frag.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"lawn.vert.glsl"' $(B)/inc/remaster_shaders.inc
+	@grep -Fq '"lawn.frag.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"ground.frag.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"ground_common.glsl"' $(B)/inc/remaster_shaders.inc
 	@grep -Fq '"rock.vert.glsl"' $(B)/inc/remaster_shaders.inc

@@ -67,7 +67,7 @@ typedef struct {
     bool framegen;  // Reserved for the renderer. Always off while Ceus is capped at 30 fps.
     int frame_rate;  // 30 or 60 (default 30; applies on next start, runtime/frame_rate.c)
     bool hud_decoupling; // HUD Decoupling: isolate 3D scene from 2D interface via hdr_snapshot for clean interpolation
-    bool remaster, remaster_water, remaster_grass;
+    bool remaster, remaster_water, remaster_grass, remaster_grass_universal;
     bool remaster_trees, remaster_flowers, remaster_ground;
     int remaster_tree_density;
     int remaster_debris_amount;
@@ -197,6 +197,7 @@ bool settings_game_ao(void);
 bool settings_remaster_water(void);
 int settings_water_vibrance(void);
 bool settings_remaster_grass(void);
+bool settings_remaster_grass_universal(void);
 bool settings_remaster_trees(void);
 bool settings_remaster_flowers(void);
 bool settings_remaster_ground(void);

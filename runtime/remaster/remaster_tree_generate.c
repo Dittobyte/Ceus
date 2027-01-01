@@ -304,6 +304,23 @@ static pthread_mutex_t grass_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t grass_cells[3][PIX / 4];
 static float grass_extent[3];
 static uint64_t grass_version[3], grass_serial;
+static uint8_t lawn_cells[6][PIX];
+static float lawn_extent[6];
+static uint64_t lawn_version[6], lawn_serial;
+
+uint64_t remaster_tree_lawn(int area, uint64_t previous, uint8_t *density, float *extent) {
+    int slot = area == 6 ? 0 : (area >= 1 && area <= 5 ? area : -1);
+    if (slot < 0 || !density)
+        return 0;
+    pthread_mutex_lock(&grass_lock);
+    uint64_t version = lawn_version[slot];
+    if (extent)
+        *extent = lawn_extent[slot];
+    if (version && version != previous)
+        memcpy(density, lawn_cells[slot], PIX);
+    pthread_mutex_unlock(&grass_lock);
+    return version;
+}
 
 uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *extent) {
     if (area < 1 || area > 3 || !bits)
@@ -315,6 +332,34 @@ uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *
         memcpy(bits, grass_cells[area - 1], PIX / 4);
     pthread_mutex_unlock(&grass_lock);
     return version;
+}
+
+static void publish_lawn(int area, State *s) {
+    if (area < 0 || area > 5)
+        return;
+    pthread_mutex_lock(&grass_lock);
+    uint8_t *dst = lawn_cells[area];
+    memset(dst, 0, PIX);
+    lawn_extent[area] = 1.f;
+    if (s) {
+        float height = 0.f;
+        for (int i = 0; i < H * H; ++i)
+            if (fabsf(s->field->heights[i]) > height) height = fabsf(s->field->heights[i]);
+        lawn_extent[area] = height + 1.f;
+        for (int i = 0; i < PIX; ++i) {
+            if (s->protected_ground[i] || s->field->reject[i] || s->hiding[i] ||
+                s->grass_only[i] < 55 || s->path[i] >= 120)
+                continue;
+            float g = fminf(1.f, fmaxf(0.f, ((float)s->grass_only[i] - 55.f) / 160.f));
+            float p = 1.f - fminf(1.f, fmaxf(0.f, ((float)s->path[i] - 40.f) / 80.f));
+            float shortfall = 1.f - fminf(1.f, (float)s->short_density[i] / 120.f);
+            float v = 255.f * g * p * shortfall;
+            if (v >= 1.f)
+                dst[i] = (uint8_t)(v >= 255.f ? 255 : (int)(v + 0.5f));
+        }
+    }
+    lawn_version[area] = s ? ++lawn_serial : 0;
+    pthread_mutex_unlock(&grass_lock);
 }
 
 static void publish_grass(int area, State *s) {
@@ -1267,6 +1312,7 @@ bool remaster_tree_generate(const RemasterTreeFiles *files, int area, int percen
                             RemasterTreeField *out) {
     if (!out) {
         publish_grass(area, NULL);
+        publish_lawn(area, NULL);
         publish_debris(area, NULL);
         return false;
     }
@@ -1274,12 +1320,14 @@ bool remaster_tree_generate(const RemasterTreeFiles *files, int area, int percen
     if (!files || !files->read || !files->release || area < 0 || area > 5 || percent < 100 ||
         percent > REMASTER_TREE_DENSITY_MAX || scenery < 0 || scenery > 200) {
         publish_grass(area, NULL);
+        publish_lawn(area, NULL);
         publish_debris(area, NULL);
         return false;
     }
     State *s = calloc(1, sizeof *s);
     if (!s) {
         publish_grass(area, NULL);
+        publish_lawn(area, NULL);
         publish_debris(area, NULL);
         return false;
     }
@@ -1292,6 +1340,7 @@ bool remaster_tree_generate(const RemasterTreeFiles *files, int area, int percen
     out->reject = calloc(PIX, 1);
     bool ok = out->members && out->heights && out->reject && generate(s, percent, scenery);
     publish_grass(area, ok ? s : NULL);
+    publish_lawn(area, ok ? s : NULL);
     publish_debris(area, ok ? s : NULL);
     while (s->depth)
         pop(s);

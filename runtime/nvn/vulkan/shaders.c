@@ -306,6 +306,8 @@ static int reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max, c
                     static const unsigned width[] = {3,3,4,3,3};
                     if (io->rock) {
                         if (loc >= 32 || !(fs->attr_mask & (1u << loc)) || flags[t] || op[t] != OP_TYPE_VECTOR || ref[t] != 4) bad = true;
+                    } else if (io->lawn) {
+                        if (loc >= 2 || flags[t] || op[t] != OP_TYPE_VECTOR || ref[t] != 4) bad = true;
                     } else if (!io->vegetation || (loc == 5 && io->vegetation == 1 ? op[t] != OP_TYPE_MATRIX :
                         loc >= 5 || op[t] != OP_TYPE_VECTOR || flags[t] || ref[t] != width[loc])) bad = true;
                 } else if (loc >= 32 || ref[t] < 2 || ref[t] > 4 || op[t] != OP_TYPE_VECTOR || flags[t]) bad = true;

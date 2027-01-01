@@ -1,6 +1,7 @@
 #include "remaster.h"
 #include "remaster_grass.h"
 #include "remaster_ground.h"
+#include "remaster_lawn.h"
 #include "../rt.h"
 #include "../paths.h"
 #include <stdatomic.h>
@@ -256,7 +257,7 @@ bool remaster_reload_due(uint64_t now_ms) {
         for (int i = 0; files[i].name; i++) {
             if (strcmp(live[i] ? live[i] : files[i].text, pending[i] ? pending[i] : files[i].text)) {
                 if (!strncmp(files[i].name, "grass", 5) || !strncmp(files[i].name, "ground", 6) ||
-                    !strncmp(files[i].name, "rock.", 5)) grass_changed = true;
+                    !strncmp(files[i].name, "rock.", 5) || !strncmp(files[i].name, "lawn.", 5)) grass_changed = true;
                 else changed = true;
             }
             free(live[i]);
@@ -387,6 +388,29 @@ char *remaster_grass_source(const RemasterPlant *plant, bool vertex, const char 
             gat ? (int)(gat - after_common) : 0, after_common,
             gat ? gat + strlen(ginc) : after_common);
     }
+    return out;
+}
+
+char *remaster_lawn_source(bool vertex, bool depth_only, bool flip_x, bool flip_y, bool depth_minus_one) {
+    const char *text = lookup(vertex ? "lawn.vert.glsl" : "lawn.frag.glsl");
+    if (!text || strncmp(text, "#version ", 9)) return NULL;
+    const char *body = strchr(text, '\n');
+    if (!body) return NULL;
+    body++;
+    const char *inc = "#include \"grass_common.glsl\"";
+    const char *at = strstr(body, inc);
+    const char *common = at ? lookup("grass_common.glsl") : "";
+    if (!common || (at && !*common)) return NULL;
+    size_t size = strlen(text) + strlen(common) + 320;
+    char *out = malloc(size);
+    if (!out) return NULL;
+    snprintf(out, size,
+        "#version 460\n#define REMASTER_VERTEX %d\n#define REMASTER_DEPTH %d\n"
+        "#define REMASTER_FLIP_X %d\n#define REMASTER_FLIP_Y %d\n#define REMASTER_DEPTH_MINUS_ONE %d\n"
+        "%.*s%s\n%s",
+        vertex ? 1 : 0, depth_only ? 1 : 0, flip_x ? 1 : 0, flip_y ? 1 : 0, depth_minus_one ? 1 : 0,
+        at ? (int)(at - body) : 0, body, common,
+        at ? at + strlen(inc) : body);
     return out;
 }
 

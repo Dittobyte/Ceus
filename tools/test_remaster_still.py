@@ -35,6 +35,7 @@ bool rt_resource(const char *a, const char *b, char *out, size_t n) {
 }
 bool settings_remaster_water(void) { return true; }
 bool settings_remaster_grass(void) { return true; }
+bool settings_remaster_grass_universal(void) { return true; }
 bool settings_remaster_trees(void) { return true; }
 bool settings_remaster_flowers(void) { return true; }
 bool settings_remaster_ground(void) { return true; }

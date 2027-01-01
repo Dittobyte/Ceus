@@ -22,8 +22,8 @@ int main(int argc, char **argv) {
     NEAR(g.shade[0], .056f * .66f * .90f);
     NEAR(g.sunny[1], .773f * .32f);
     NEAR(g.blade_shade[2], .099f * .17f);
-    NEAR(g.tall_sunny[0], .114f * .66f);
-    NEAR(g.tall_shade[3], 1.0f);
+    NEAR(g.tall_sunny[0], .052f * .66f);
+    NEAR(g.tall_shade[3], 1.15f);
     NEAR(g.tall_sunny[3], 1.0f);
     NEAR(g.tall_blade[3], 1.0f);
     assert(g.eye[0] == 9 && g.eye[2] == 7 && g.body[0][0] == 5);
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
         remaster_grass_config_fill(&g, 6);
         NEAR(g.blade_shade[3], phase);
         NEAR(g.eye[3], .67f * 8);
-        assert(g.shape[2] == 8 && g.shade[3] == 2 && g.tall_shade[3] == 1 && g.sunny[3] == 1);
+        assert(g.shape[2] == 8 && g.shade[3] == 2 && fabsf(g.tall_shade[3] - 1.15f) < .00001f && g.sunny[3] == 1);
         player.speed = 300;
         remaster_grass_config_fill(&g, 6);
         NEAR(g.blade_shade[3], phase + .62831853f);
