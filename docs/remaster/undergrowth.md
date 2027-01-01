@@ -13,13 +13,21 @@ Open **Settings > Graphics** and turn on the graphics remaster, painted trees an
 
 Use numbers without units. For example, set the first key to 50 and the second to 3 for smaller, sparser patches. Saved distances from 2 through 12 still work. At the default 12 meters, the first 6 meters keep the original groups. The outer 6 meters add mostly single ferns, sedges and low leaves, with an occasional pair. Leaves can extend beyond a root.
 
+## Painterly bushes
+
+Groups of two or three shrubs grow around trees and on the open side of groves. Each group has a taller mound and one or two lower companions, 45–85 cm tall overall. Trunk groups grow 1.8–4.5 m from the trunk. Grove edges and nearby rock, stone and log sites use a 3–9 m range. The distance slider caps the tree groups.
+
+The three meshes share the seeded tree leaf atlas and normal map. Their bases stay pinned in wind, with a skirt below ground. The shader blends a cool shaded base into the local foliage colour and a soft crest. Fieldlands and Village shrubs range from emerald to olive. Mirelands shrubs vary from crimson to amber by group. The Coastlands use sage, the Highlands use russet and olive, and the Icelands use evergreen with frost on upper leaves.
+
+Set `CEUS_UNDERGROWTH_BUSHES=0` to disable bushes while keeping the original ferns, sedges and briers in areas 1–3.
+
 ## Placement and rendering
 
-The Fieldlands, Mirelands and Coastlands use the same terrain detail layers as short grass. The other areas keep the original ground cover. At field load, the tree generator records eligible one-meter cells in a bit mask. It excludes hiding grass and its neighbors, paths, steep slopes, protected events, item and NPC sites, water and rejected terrain. The renderer leaves the game's plant records, collision, navigation and saves untouched.
+All six areas publish a placement mask. Areas 1–3 require short grass at the root. The Highlands, Icelands and Village use eligible terrain cover, including snow. The renderer skips placement until the mask is ready. A root must pass the terrain check and have a ground normal with `n.y >= 0.80`. The footprint checks paths, protected ground, camps, water and hiding grass separately so leaves can brush a trunk or boulder. Each group tries other directions before giving up. Visibility and actor fades apply after choosing the site.
 
-The renderer queries nearby tree instances, including extra scenery trees. A tree's stable ID seeds independent groups, with low plants close to the trunk, smaller companions around larger shrubs and fewer companions at the edge. At a clearing, the first group tries other directions around the trunk if its original side has no grass. Roots still need eligible ground. Raising the amount enables more groups without rerolling existing ones. The renderer checks each root against the mask and interpolated ground. It bins visible matrices by model for instanced draws. The outer half uses separate seeds. Density just outside the inner half is about a fifth to a quarter of the inner average per square meter and tapers to zero at the rim. A grid of nearby trunks prevents outer plants from appearing in another tree’s inner half. Both halves follow the amount setting. The renderer considers the nearest 512 trees. If more than 4,096 plants are visible, the nearest roots take priority.
+The renderer queries nearby tree instances (including extra scenery trees) and boulder/rock/log debris anchors. A tree's stable ID seeds independent groups, with low plants close to the trunk, smaller companions around larger shrubs, cohesive bush clusters hugging trunks, forest edges and boulders, and fewer companions at the edge. At a clearing, the first group tries other directions around the trunk if its original side has no grass. Roots still need eligible ground. Raising the amount enables more groups and clusters monotonically without rerolling existing ones. The renderer checks each root against the mask and interpolated ground, then bins visible matrices by model for instanced draws. The outer half uses separate seeds. Density just outside the inner half is about a fifth to a quarter of the inner average per square meter and tapers to zero at the rim. A grid of nearby trunks prevents outer plants from appearing in another tree's inner half. Both halves follow the amount setting. The renderer considers the nearest 512 trees and 256 boulder/log anchors. If more than 4,096 plants are visible, the nearest roots take priority.
 
-The first painted grass draw in each camera pass supplies the view and depth state. The first material can change between frames. Undergrowth always uses the short grass lighting category so its shaded color stays consistent. The plants reuse the grass wind, gusts, foot trails and camera distance settings. They fade near tracked actors and the camera. A shrub can also fade if it crosses the sightline to an actor up to five meters behind it. The tree shader supplies the shared leaf texture, relief and pigment, and the game resolves shadows, fog and lighting. Plants receive shadows but cast none. Moving actors beyond the grass tracking limit and objects outside known placement tables may briefly overlap a plant.
+The first painted grass, terrain or non-shadow tree camera draw in each camera pass supplies the view and depth state; shadow-map depth arrays are always skipped. Undergrowth always uses the short grass lighting category so its shaded color stays consistent. Plants reuse the grass wind, gusts, foot trails and camera distance settings. They fade near tracked actors and the camera, and shrubs/bushes also fade when crossing the sightline to an actor up to five meters behind them. The tree shader supplies the shared leaf texture, relief, rim limiting and biome pigment, and the game resolves shadows, fog and lighting. Plants receive shadows but cast none.
 
 ## Small logs and rocks
 
@@ -29,12 +37,24 @@ The placement service supplies grounded transforms for short logs, branches, fla
 
 ## Make a plant
 
-The undergrowth uses six CVM1 files in `runtime/remaster/painted/trees`. See [Painted trees and flowers](trees.md) for the format. Most plants stay between 22 and 61 cm. Some briers reach 1 m, with gaps between the branches so you can see through them. Bracken, dock and sedge use curved strips. The oldest bracken and dock fronds spread across the slope with their bases below ground. Their lighting follows local height, with a softer transition near the soil. The tallest sedge reaches 83 cm including the seed heads. Sedge adds a few light seed heads. The three briers have separate stems and leaf fans. The low and upright shrubs use existing scenery meshes. No atlas is rewritten. To add another plant, add a model file, register the basename and measured height in `remaster_undergrowth.c`, update the type count in the header, and select it in the group loop. Use meters with Y up and the origin at soil level. Keep low plants below knee height and the largest shrubs around waist height. Check every camera direction, hillside contact, the edge of hiding grass and the clearance around items.
+Run Node from the repository root to write the meshes into `runtime/remaster/painted/trees`.
+
+```sh
+node tools/remaster/undergrowth.mjs
+```
+
+To use an external `cvm.mjs` writer, supply its directory and the output directory.
+
+```sh
+node tools/remaster/undergrowth.mjs tools/remaster/trees runtime/remaster/painted/trees
+```
+
+The script writes nine CVM1 files including `bracken`, `dock`, `sedge`, `brier_0..2` and `bush_lush_0..2`. Most small plants stay between 22 and 61 cm; briers reach 1 m with open gaps between branches; `bush_lush_0..2` are normalized to 1 m height with `y == 0` pinned bases, outward dome normals and 232, 256 and 212 triangles respectively. Bracken, dock and sedge use curved strips. The three briers have separate stems and leaf fans. The low and upright shrubs use existing scenery meshes. No atlas is rewritten. To add another plant, add a seeded call to the generator, register the basename and measured height in `remaster_undergrowth.c`, update the type count in the header, and select it in the group loop.
 
 ## Check placement
 
-Run `python tools/test_remaster_undergrowth.py` from the project root. The test uses synthetic trees and terrain. It checks all amount and distance steps, repeatable roots and colors, blocked and steep ground, a changing coverage map, the open field case, actor clearance and unsupported areas.
+Run `python tools/test_remaster_undergrowth.py` from the project root. The test checks `bush_lush_0..2.cvm` mesh integrity, validates `tree.frag.glsl` across all passes with `glslangValidator -V` when available, and runs the standalone C placement suite covering all amount and distance steps, all 6 areas, boulder-anchored clusters, zero overlap with paths/hiding grass/protected cells, `CEUS_UNDERGROWTH_BUSHES=0`, actor sightline clearance and unsupported areas.
 
 ## Compare shots
 
-For development, set `CEUS_UNDERGROWTH_COMPARE` to the path of a text file containing two integers, for example `100 12`. The renderer checks every eight eligible frames. Change it to `0 6` or `200 6` to compare the same view. Invalid or missing files restore the settings. `CEUS_VEG_TRACE=1` logs the visible count and placement time every 30 frames. `CEUS_GPUPROF_AT` marks the additional GPU draws in a selected frame. Use the [capture guide](shots.md) to compare matched viewpoints.
+For development, set `CEUS_UNDERGROWTH_COMPARE` to the path of a text file containing two or three integers: `amount radius [bushes]`, for example `100 12` or `100 12 0`. The renderer checks every eight eligible frames. Change it to `0 6`, `200 12`, or `100 12 0` vs `100 12 1` to compare the same view. Invalid or missing files restore the settings. `CEUS_VEG_TRACE=1` logs the visible plant and bush counts and placement time every 30 frames. `CEUS_GPUPROF_AT` marks the additional GPU draws in a selected frame. Use the [capture guide](shots.md) to compare matched viewpoints.

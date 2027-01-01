@@ -167,7 +167,11 @@ void main(){
             vec2 bark=uv*vec2(27.,7.2);
             float field=cloud(bark);
             float fleck=cloud(vec2(1.88,2.35)*bark+field);
+#ifndef VIEWER
             float grain=1.-smoothstep(.012,.036,max(abs(du.x),abs(dv.x)));
+#else
+            float grain=1.-smoothstep(.012,.036,max(abs(dFdx(uv).x),abs(dFdy(uv).x)));
+#endif
             float mark=.72*(field-.5)+.69*grain*(fleck-.5);
             c*=1.+clamp(mark,-.46,.54);
         }
@@ -305,21 +309,65 @@ void main(){
                 }else c*=vec3(.52,.57,.64);
             }
         }else if(palette==13){
-            // Warm the shaded leaves away from the blue hiding grass.
             // Variation comes from the root, independent of draw order.
             float tone=fract(blendData.w);
-            c*=mix(vec3(1.45,1.21,.65),vec3(2.05,1.36,.41),tone);
-            if(int(veg.time.z)==2) c*=vec3(1.32,.88,.87);
-            // Keep the light tips closer to the surrounding grass.
-            c*=mix(vec3(1.),vec3(.86,.98,1.28),smoothstep(.11,.34,c.g));
-            // Ease the bright yellow-green fronds toward the grass.
-            // Keep the light on their lower leaves and on flowering stems.
-            if(paint.a<2.5){
-                float light=smoothstep(.045,.19,c.g);
-                float value=dot(c,vec3(.2126,.7152,.0722));
-                c=mix(c,vec3(value),.085*light)*(1.-.31*light);
+            int area=int(veg.time.z+.5);
+            if(kind==3 && paint.a<2.5){
+                // Linear pigment, before the game's short-grass lighting. Use
+                // local height so the shaded skirt follows the ground on slopes.
+                float h=uvTipPool.z;
+                float patchN=cloud(p.xz*3.1+p.y*1.9);
+                float hue=clamp(tone+.16*(patchN-.5),0.,1.);
+                float facing=smoothstep(-.35,.96,dot(n,SUN)+.12*n.y);
+                float leaf=dot(sampleLeaf.rgb,vec3(.27,.64,.09));
+                float detail=.71+.28*leaf+.27*(blendData.y-.5)+.22*(patchN-.5);
+                vec3 baseCol,midCol,crest;
+                if(area==2){
+                    baseCol=vec3(.034,.009,.012);
+                    midCol=mix(vec3(.145,.015,.012),vec3(.163,.062,.013),hue);
+                    crest=mix(vec3(.252,.040,.025),vec3(.277,.132,.028),hue);
+                }else if(area==3){
+                    baseCol=vec3(.010,.030,.028);
+                    midCol=mix(vec3(.027,.069,.041),vec3(.052,.086,.044),hue);
+                    crest=vec3(.114,.148,.072);
+                }else if(area==4){
+                    baseCol=vec3(.025,.021,.016);
+                    midCol=mix(vec3(.100,.039,.018),vec3(.070,.073,.025),hue);
+                    crest=mix(vec3(.188,.081,.028),vec3(.133,.129,.047),hue);
+                }else if(area==5){
+                    baseCol=vec3(.008,.017,.024);
+                    midCol=vec3(.018,.043,.044);
+                    crest=vec3(.045,.076,.071);
+                }else{
+                    baseCol=vec3(.016,.040,.027);
+                    midCol=mix(vec3(.030,.078,.028),vec3(.053,.091,.028),hue);
+                    crest=mix(vec3(.081,.140,.043),vec3(.115,.158,.046),hue);
+                }
+                float level=.68*h+.24*facing+.08*patchN;
+                c=mix(baseCol,midCol,smoothstep(.12,.59,level));
+                c=mix(c,crest,smoothstep(.55,1.,level));
+                if(area==5){
+                    float snow=smoothstep(.50,.79,.55*n.y+.45*h+.30*(patchN-.5));
+                    c=mix(c,mix(vec3(.142,.183,.237),vec3(.373,.418,.481),facing),snow);
+                }
+                c*=detail;
+            }else{
+                // Warm the shaded leaves away from the blue hiding grass.
+                c*=mix(vec3(1.45,1.21,.65),vec3(2.05,1.36,.41),tone);
+                if(area==2) c*=vec3(1.32,.88,.87);
+                else if(area==4) c*=vec3(1.24,.94,.72);
+                else if(area==5) c*=vec3(.62,.78,.94);
+                // Keep the light tips closer to the surrounding grass.
+                c*=mix(vec3(1.),vec3(.86,.98,1.28),smoothstep(.11,.34,c.g));
+                // Ease the bright yellow-green fronds toward the grass.
+                // Keep the light on their lower leaves and on flowering stems.
+                if(paint.a<2.5){
+                    float light=smoothstep(.045,.19,c.g);
+                    float value=dot(c,vec3(.2126,.7152,.0722));
+                    c=mix(c,vec3(value),.085*light)*(1.-.31*light);
+                }
+                if(paint.a>2.5) c=vec3(1.45,1.24,.53)*min(.38,c.g*2.3);
             }
-            if(paint.a>2.5) c=vec3(1.45,1.24,.53)*min(.38,c.g*2.3);
         }else if(palette==12){
             if(role==0)c*=2.45;
             else{
@@ -431,8 +479,9 @@ void main(){
     }
     form=normalize(form+slope-form*dot(slope,form));
     bool woodland=blendData.w<2. || (blendData.w>=6. && blendData.w<10.);
-    if(woodland && !prop && (role==2 || role==0))
-        form=limitRim(form,normalize(veg.eye.xyz-p),role==2?.40:.40);
+    bool lushBush=int(blendData.w)==13 && int(normalKind.w+.5)==3;
+    if((woodland || lushBush) && !prop && (role==2 || role==0))
+        form=limitRim(form,normalize(veg.eye.xyz-p),lushBush?.34:.40);
     normal=vec4(packNormal(form),1.);
     objectId=vec4(0.,0.,float(id>>8u),float(id&255u))/255.;
     extra=vec4(residual,1.);

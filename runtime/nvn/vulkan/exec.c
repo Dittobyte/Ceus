@@ -4155,7 +4155,7 @@ static Pipe *remaster_pipeline_ex(Pipe *base, const RemasterPlant *plant, const 
     bool undergrowth = vegetation == VEG_TREE && pass == UNDERGROWTH_PASS;
     if (undergrowth) {
         index = 20;
-        pass = 0;
+        pass = pr->fi && pr->fi->out_mask ? 0 : 2;
     }
     RemasterProgram **slot = &pr->alternate[index];
     RemasterProgram *a = *slot;
@@ -9052,7 +9052,9 @@ static void draw_(CmdRec *r, bool indexed) {
             if (candidate == pp) mesh_waiting |= bit;
             if (!(mesh_ready & bit)) candidate = pp;
         }
-        if (bit && candidate != pp && candidate->k.prog->grass && understory_amount)
+        if (understory_amount && !shadow_pass &&
+            ((bit && candidate != pp && candidate->k.prog->grass) || (plant && plant->kind == 4) ||
+             (vd.model && candidate != pp && candidate->k.prog->vegetation == VEG_TREE && vd.part.pass != 1)))
             understory_pipe = understory_prepare(pp);
         if (g_lawn.enabled && ((plant && plant->kind == 4) || (bit && candidate != pp && candidate->k.prog->grass)))
             lawn_pipe = lawn_prepare(pp, pr, shadow_pass);
@@ -9418,7 +9420,7 @@ static void draw_(CmdRec *r, bool indexed) {
     VkDescriptorSet sets[2] = {vset, fset_ds};
     if (lawn_pipe) { lawn_draw(cb, lawn_pipe, pp, &vl, cm, tp, pre); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
     if (debris_pipe) { debris_draw(cb,debris_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
-    if (understory_pipe) { understory_draw(cb,understory_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
+    if (understory_pipe) { understory_draw(cb,understory_pipe,pp,&vl,cm,tp,pre); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
     if (vk_perf_bind_filter_need(&ss_ds, bind_filter_mode(), (uint64_t)(uintptr_t)pr->layout,
                                  (uint64_t)(uintptr_t)sets[0], (uint64_t)(uintptr_t)sets[1], ndyn, dyn))
         rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, ndyn, ndyn ? dyn : NULL);

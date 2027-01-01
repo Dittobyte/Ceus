@@ -301,9 +301,9 @@ static void expand(uint8_t *dst, const uint8_t *src, int r) {
 // Keep the detail mask separate from tree placement and falling leaves.
 // Publish only complete maps. The renderer can reuse a copy until a reload.
 static pthread_mutex_t grass_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t grass_cells[3][PIX / 4];
-static float grass_extent[3];
-static uint64_t grass_version[3], grass_serial;
+static uint8_t grass_cells[6][3 * PIX / 8];
+static float grass_extent[6];
+static uint64_t grass_version[6], grass_serial;
 static uint8_t lawn_cells[6][PIX];
 static float lawn_extent[6];
 static uint64_t lawn_version[6], lawn_serial;
@@ -337,13 +337,14 @@ uint64_t remaster_tree_leaf_carpet(int area, uint64_t previous, uint8_t *out_512
 }
 
 uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *extent) {
-    if (area < 1 || area > 3 || !bits)
+    if (area < 1 || area > 6 || !bits)
         return 0;
+    int slot = area == 6 ? 0 : area;
     pthread_mutex_lock(&grass_lock);
-    uint64_t version = grass_version[area - 1];
-    *extent = grass_extent[area - 1];
+    uint64_t version = grass_version[slot];
+    *extent = grass_extent[slot];
     if (version && version != previous)
-        memcpy(bits, grass_cells[area - 1], PIX / 4);
+        memcpy(bits, grass_cells[slot], sizeof grass_cells[slot]);
     pthread_mutex_unlock(&grass_lock);
     return version;
 }
@@ -572,29 +573,33 @@ static void publish_lawn(int area, State *s) {
 }
 
 static void publish_grass(int area, State *s) {
-    if (area < 1 || area > 3)
+    if (area < 0 || area > 5)
         return;
     pthread_mutex_lock(&grass_lock);
-    uint8_t *bits = grass_cells[area - 1];
-    memset(bits, 0, PIX / 4);
-    grass_extent[area - 1] = 1.f;
+    uint8_t *bits = grass_cells[area];
+    memset(bits, 0, sizeof grass_cells[area]);
+    grass_extent[area] = 1.f;
     if (s) {
         float height = 0;
         for (int i=0; i<H*H; ++i)
             if (fabsf(s->field->heights[i]) > height) height = fabsf(s->field->heights[i]);
-        grass_extent[area - 1] = height + 1.f;
+        grass_extent[area] = height + 1.f;
     }
     if (s) {
         for (int i = 0; i < PIX; ++i) {
+            // Separate gameplay exclusions from the expanded prop reject map.
+            // A shrub may brush a rock, but never a path, camp, water or hiding grass.
+            if (!s->protected_ground[i] && !s->hiding[i] && !s->aux[i] && s->path[i] < 100)
+                bits[2 * (PIX / 8) + i / 8] |= 1u << (i % 8);
             if (s->protected_ground[i] || s->field->reject[i] || s->cover[i] < 95 || s->path[i] >= 100)
                 continue;
             if (s->hiding[i])
                 bits[PIX / 8 + i / 8] |= 1u << (i % 8);
-            else if (s->short_grass[i])
+            else if (s->short_grass[i] || area == 0 || area >= 4)
                 bits[i / 8] |= 1u << (i % 8);
         }
     }
-    grass_version[area - 1] = s ? ++grass_serial : 0;
+    grass_version[area] = s ? ++grass_serial : 0;
     pthread_mutex_unlock(&grass_lock);
 }
 
@@ -1236,6 +1241,8 @@ static void props(State *s, int scenery) {
                     water_mesh(s, m, t);
                     continue;
                 }
+                if (strstr(file, "camp") || strstr(file, "tent"))
+                    disk(s->protected_ground, t.p, 23);
                 if (strstr(file, "king") || strstr(file, "nushi") || strstr(file, "arena"))
                     disk(s->blocked, t.p, 46);
                 else if (strstr(file, "camp") || strstr(file, "tent") || strstr(file, "cave") ||
