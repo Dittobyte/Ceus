@@ -1,41 +1,52 @@
 # Changelog
 
-## [v0.31.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.1)
+## [v0.32.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.0)
 
-- **Faster rendering and less shader stutter:** adds Vulkan graphics pipeline library (GPL) fast-linking with background optimization, GPU compute ASTC texture decoding, and lower per-draw descriptor and command recording overhead.
-- **Smoother 45 and 60 FPS frame pacing & world HUD icons:** cuts render-thread stalls and skips redundant far shadow-cascade work on interpolated frames, re-projects mission waypoints, requests, map pins, Investigate/Talk prompts, enemy plates, NPC popups, and battle target plates smoothly at 45 and 60 FPS instead of jittering at 30 Hz when moving the camera, and improves thread wakeups and sleep timing on Windows.
-- **Pre-HUD SMAA & cleaner cutscenes:** SMAA now runs on the 3D scene before HUD and text are drawn so character models and cutscenes are anti-aliased while field and menu text stays sharp, alongside fixes for Vulkan depth-feedback snapshot reuse and FSR 2/3 cutscene flicker.
-- **Cleaner audio startup and low-VRAM support:** adds a short silence preroll before playback starts so audio streams open without pops, clicks, or early underruns, and automatically turns on Vulkan texture budgeting on 4 GB discrete GPUs.
-- **More reliable game import, display recovery, and diagnostics:** `ceusimport` skips unrelated or damaged packages and checks `.ncz` headers before expanding them, caps repeated swapchain recovery loops on drivers with broken present-wait behavior, verifies game patch sites before building, and explains incomplete RomFS dumps clearly.
+- **Expanded graphics remaster:** painted wildflowers, sculpted cliffs and mossy boulders, volumetric sun shafts through trees, crystal-clear riverbed pebbles and caustics, fallen leaves, painterly clouds and storms, weather-reactive wet surfaces, puddles, and snow, universal painted grass with wind waves and foot trails, 3-tier tree wind sway (with a live slider), and painted ground across all six outdoor areas.
+- **Faster rendering and less shader stutter:** adds Vulkan graphics pipeline library (GPL) fast-linking with background optimization (auto-disabled on AMD proprietary LLPC), GPU compute ASTC texture decoding, GPU-tier soft shadows, faster Auto resolution recovery, and lower CPU draw, queue, and RomFS overhead.
+- **Smoother 45 and 60 FPS with steady HUD markers:** world-projected HUD icons — mission waypoints, requests, map pins, Investigate/Talk prompts, enemy plates, NPC speech popups, and battle target plates — now move smoothly at 45 and 60 FPS instead of jittering at 30 Hz, alongside improved 45 FPS pacing, Windows sleep precision, and reduced shadow work on interpolated frames.
+- **Sharp text with SMAA and a redesigned controller keyboard:** SMAA now runs before the HUD so 3D models and cutscenes are anti-aliased while field and menu text stays sharp, and the controller on-screen keyboard now has a full keyboard layout with lowercase, symbols, accents, cursor bumpers, Clear, and Undo.
+- **Stability, audio, and setup fixes:** fixes Vulkan depth-feedback snapshot reuse and FSR 2/3 cutscene cuts, adds audio startup preroll, auto-enables texture memory budgeting on 4 GB discrete GPUs, caps swapchain recovery loops, and makes `ceusimport` skip unrelated or damaged packages and check `.ncz` headers before expanding.
 
-### Graphics and HUD
+### Graphics remaster
 
-- **Pre-HUD SMAA:** SMAA now runs on the 3D scene before HUD and text are drawn, so character models and cutscenes are anti-aliased while field and menu text stays sharp (`CEUS_SMAA_PRE_HUD=0` restores legacy post-HUD SMAA).
-- **Smooth mission waypoints & world HUD icons in 45/60 FPS:** Mission waypoints, requests, map pins, Investigate/Talk prompts, enemy plates, NPC popups, and battle target plates now re-project smoothly at 45 and 60 FPS instead of jittering at 30 Hz when moving the camera (`CEUS_SMOOTH60_HUD=0` disables).
-- **Feedback snapshot & cutscene flicker fixes:** Fixes stale depth snapshot reuse across passes/frames in Vulkan feedback loops and improves FSR 2/3 scene-pass jitter filtering and cutscene camera-cut detection.
+- **Painted wildflowers and drifting petals:** replaces decorative meadow, garden, stalk, and alpine flowers with original procedural painted clusters that sway with the grass wind and emit matching ambient petals, while keeping harvestable herbs, berries, and crops untouched.
+- **Sculpted cliffs, mossy boulders, and 6-area ground:** adds procedural cliff and mountain face relief, faceted stone shading, and mossy boulder clusters, and expands painted ground textures across all six outdoor areas.
+- **Volumetric sun shafts and sky atmosphere:** adds dappled volumetric sun shafts streaming through tree canopies alongside painterly cloud layers and storm precipitation.
+- **Weather-reactive surfaces and fallen leaves:** rain darkens and wets ground and stone with reflective puddles, snow adds frost and snow dusting, and woodland floors gain fallen leaf carpets with autumn leaf drift.
+- **Crystal-clear water:** adds riverbed pebbles and softened underwater caustics to painted water.
+- **Universal painted grass and wind waves:** expands painted grass blades across terrain with darker, distinct hiding grass, traveling wind waves, and staggered foot trails behind moving characters.
+- **3-tier tree wind sway and foliage fixes:** upgrades trees with three-tier wind motion, a live **Tree sway** slider, reactive bush shake, fixed loose twigs, and a clean live toggle.
+- **Shadows:** adds GPU-tier shadow defaults (Standard, High, Ultra), depth-clamped tall-caster shadows, longer shadow fade distance, and rotated Vogel-disk soft shadow edges.
 
-### Performance
+### Performance and frame pacing
 
-- **Vulkan pipeline compilation:** uses `VK_EXT_graphics_pipeline_library` (GPL) to fast-link pipelines with asynchronous library builds off the render thread and background link-time optimization (LTO), cutting first-encounter shader hitches.
-- **Texture decoding and streaming:** decodes ASTC textures on the GPU via compute shaders with a multi-threaded CPU fallback, and speeds up RomFS file loading with parallel reads and gap-only zeroing.
-- **Draw and queue overhead:** trims per-draw descriptor writes and command-recorder traffic, uses lock-free render-queue waits, and skips no-op texture and sampler pool re-registrations.
-- **Frame pacing and CPU scheduling:** skips redundant far shadow-cascade draws on interpolated 45 and 60 FPS frames, improves kernel wait wakeups with targeted signaling, adaptive spinning, and high-resolution sleep timing on Windows, and adds spin-wait backoff during boot and loading screens.
-- **Remaster shader work:** adds early-outs in remaster shaders to skip invisible or unneeded work while keeping the rendered image unchanged.
+- **Vulkan pipeline compilation:** adds `VK_EXT_graphics_pipeline_library` (GPL) fast-linking with asynchronous library builds off the render thread and background link-time optimization (LTO), automatically disabled on AMD proprietary LLPC drivers to avoid driver issues.
+- **Texture decoding and RomFS streaming:** decodes ASTC textures on the GPU via compute shaders with a multi-threaded CPU fallback, and speeds up RomFS reads with parallel I/O.
+- **Lower CPU draw and queue overhead:** trims per-draw descriptor writes and command-recorder traffic, uses lock-free render-queue waits, and skips no-op texture and sampler pool re-registrations.
+- **Frame pacing and CPU scheduling:** improves 45 FPS pacing, speeds up Auto resolution recovery, skips redundant far shadow-cascade draws on interpolated frames, improves kernel wait wakeups with adaptive spinning and higher-precision Windows sleep timing, and adds spin-wait backoff during boot and loading screens.
+
+### Rendering, HUD, and controls
+
+- **Pre-HUD SMAA:** runs SMAA on the 3D scene before HUD and text are drawn so 3D models and cutscenes are anti-aliased while field and menu text stays sharp (`CEUS_SMAA_PRE_HUD=0` restores legacy post-HUD SMAA).
+- **Smooth 45 and 60 FPS world HUD icons:** mission waypoints, requests, map pins, Investigate/Talk prompts, enemy plates, NPC speech popups, and battle target plates now track camera motion smoothly at 45 and 60 FPS (`CEUS_SMOOTH60_HUD=0` disables).
+- **Redesigned controller on-screen keyboard:** full keyboard layout with lowercase, symbols, accented characters, bumper cursor movement, Clear, Undo, and trigger-rest filtering so light trigger rest never causes accidental input.
+- **Cleaned up graphics menu:** removes unused legacy graphics options (XeSS, GTAO, SSGI, and water SSR).
 
 ### Stability and compatibility
 
-- **Game import (`ceusimport`):** selects only Pokémon Legends: Arceus packages when scanning a folder, keeps going past unrelated or damaged packages, and peeks `.ncz` headers before expanding compressed files.
-- **Integrity checks and clearer errors:** validates the RomFS directory hash table on startup, checks game patch sites before building, and prints clear explanations when missing RomFS files point to an incomplete dump.
-- **Low-VRAM discrete GPUs:** automatically enables Vulkan texture memory budgeting on discrete graphics cards with 4 GB of VRAM or less.
-- **Swapchain recovery:** caps repeated present-recovery attempts and falls back cleanly when drivers misbehave with `VK_KHR_present_wait`.
-- **Audio and mod state:** adds a lock-free silence preroll when audio streams open, and writes mod-loader state files atomically with rollback if saving fails.
+- **Vulkan feedback and FSR 2/3 cutscenes:** adds 3-state feedback snapshot invalidation to stop stale depth reuse across passes and frames, and improves FSR 2/3 scene-pass jitter filtering and cutscene translation/FOV cut detection.
+- **Audio startup preroll:** adds a lock-free silence preroll when audio streams open to eliminate startup pops, clicks, and early underruns.
+- **Game import (`ceusimport`):** selects only Pokémon Legends: Arceus packages, skips unrelated or damaged packages when scanning a folder, and peeks `.ncz` headers before expanding compressed files.
+- **Diagnostics and integrity checks:** validates the RomFS directory hash table on startup, prints clear explanations when missing files indicate an incomplete dump, and verifies game patch sites before building.
+- **Low-VRAM GPUs and swapchain recovery:** automatically enables Vulkan texture memory budgeting on discrete GPUs with 4 GB of VRAM or less, caps repeated swapchain recovery loops, and falls back cleanly when drivers misbehave with `VK_KHR_present_wait`.
+- **Atomic mod state:** writes mod-loader state files atomically with rollback if saving fails.
 
 ### For developers and modders
 
-- Set `CEUS_REMASTER_STILL=1` for deterministic composed-still captures when testing remaster changes.
-- Set `CEUS_MODS_OWNERSHIP=1` to print per-file mod ownership summaries (backed by ABI-compatible mod-loader API extensions).
-- Opt into `CEUS_GRASS_DENSITY_LOD=1` or `2` to test distance-based grass density scaling.
-- New documentation pages in `docs/` cover the new internals and switches (see `docs/README.md`, including `docs/smaa-and-feedback.md`, `docs/vk-gpl.md`, `docs/vk-astc.md`, `docs/vk-replay-performance.md`, `docs/rqueue-pool-performance.md`, `docs/textures-fs-performance.md`, `docs/kernel-performance.md`, `docs/present-recovery.md`, `docs/ceusimport.md`, `docs/build-and-file-checks.md`, and `docs/perf-hooks.md`).
+- **Single-shader replacement:** replace translated game shaders by hash or apply post-translation GLSL rewrites with automatic fallback and isolated SPIR-V cache keys (see `docs/shader-replacement.md`).
+- **Remaster and mod switches:** use `CEUS_REMASTER_STILL=1` for deterministic composed-still captures, `CEUS_MODS_OWNERSHIP=1` for per-file mod ownership summaries, `CEUS_KBD_INPUT` (`tools/test_osk.py`) for automated on-screen keyboard testing, and opt-in `CEUS_GRASS_DENSITY_LOD=1` or `2` for distance-based grass density scaling.
+- **Documentation:** see `docs/README.md` for full guides covering the remaster, shadows, shader replacement, performance hooks, and test tools.
 
 ## [v0.31.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.0)
 

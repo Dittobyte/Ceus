@@ -34,6 +34,8 @@
 - [GPU compute ASTC texture decoder](vk-astc.md) — Vulkan compute ASTC LDR decoder (`CEUS_VK_ASTC=auto|gpu|cpu|check`), 32 MiB bounded scratch buffer, CPU fallback, and `tools/test_vk_astc.c`
 - [Runtime performance hooks](perf-hooks.md) — boot/loading spin-yield (`CEUS_PERF_SPIN_YIELD`), interpolated-frame far shadow cascade skip (`CEUS_PERF_SHADOW_SKIP`), opt-in grass density LOD (`CEUS_GRASS_DENSITY_LOD`), and `tools/test_perf_hooks.c`
 - [Pre-HUD SMAA, feedback snapshots, and FSR camera cuts](smaa-and-feedback.md) — `CEUS_SMAA_PRE_HUD`, 3-state feedback snapshot invalidation, FSR 2/3 cutscene cut fixes, and `tools/test_smaa_feedback.c`
+- [Shadows](shadows.md) — sharper shadow maps, GPU-tier defaults, tall-caster depth clamping, and longer shadow distance
+- [Single-shader replacement and soft shadows](shader-replacement.md) — shader overrides by hash, post-translation GLSL rewrites, soft shadow PCF, and `CEUS_SHADER_REPLACE`
 
 ## Testing
 
@@ -58,6 +60,9 @@
 - [Water](remaster/water.md) — water remaster notes
 - [Areas](remaster/areas.md) — area remaster notes
 - [Shots](remaster/shots.md) — water and grass comparisons, capture routes, wind timing and running clips
+- [Painted flowers](remaster/flowers.md) — procedural wildflowers, palettes, wind sway, and `CEUS_REMASTER_FLOWERS`
+- [Sculpted cliffs and mossy boulders](remaster/cliffs.md) — procedural cliff relief, faceted stone shading, mossy boulders, and `CEUS_CLIFF_SCULPT`
+- [Tree placement and ground details](remaster/tree-placement.md) — tree density, logs and rocks, opening and woodland placement rules, and limits
 - [Composed-still remaster mode](remaster/still.md) — deterministic `t = 0` still mode via `CEUS_REMASTER_STILL=1` and `tools/test_remaster_still.py`
 
 ## Older notes
