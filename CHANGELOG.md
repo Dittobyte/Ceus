@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.32.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.1)
+
+- **Fix startup crash on field load:** restores the built-in Vulkan `gfast_merge.comp` compute shader that was accidentally removed during the 0.32.0 settings cleanup.
+- Includes everything from [v0.32.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.0).
+
 ## [v0.32.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.0)
 
 - **Expanded graphics remaster:** painted wildflowers, sculpted cliffs and mossy boulders, volumetric sun shafts through trees, crystal-clear riverbed pebbles and caustics, fallen leaves, painterly clouds and storms, weather-reactive wet surfaces, puddles, and snow, universal painted grass with wind waves and foot trails, 3-tier tree wind sway (with a live slider), and painted ground across all six outdoor areas.
