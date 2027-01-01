@@ -24,6 +24,7 @@ jobs:
       - id: read
         env:
           PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="v$(bash tools/ceus/version.sh)"
@@ -191,6 +192,8 @@ jobs:
           path: dist-release
 
       - name: Prepare checksums and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd dist-release
@@ -220,7 +223,13 @@ jobs:
           else
             gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Ceus $VERSION" --notes-file notes.md
           fi
-          gh release upload "$tag" dist-release/* --clobber
+          # Only upload player downloads and checksums; release-note media lives on the `media` release.
+          gh release upload "$tag" \
+            "dist-release/Ceus-$VERSION-win64.zip" \
+            "dist-release/Ceus-$VERSION-linux-x86_64.tar.gz" \
+            "dist-release/Ceus-$VERSION-linux-x86_64.AppImage" \
+            "dist-release/SHA256SUMS.txt" \
+            --clobber
           # The launcher's GitHub product picker requires a sha256: digest on each asset.
           release_id=$(gh release view "$tag" --json databaseId -q .databaseId)
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" \
