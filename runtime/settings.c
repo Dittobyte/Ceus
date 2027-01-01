@@ -351,6 +351,7 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_falling_leaves")) s->remaster_falling_leaves = atoi(val) != 0;
         else if (!strcmp(key, "remaster_particles")) s->remaster_particles = slider_value(val, 100, 0, 200, 5);
         else if (!strcmp(key, "remaster_light")) s->remaster_light = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_sun_shafts")) s->remaster_sun_shafts = atoi(val) != 0;
         else if (!strcmp(key, "remaster_grass_wind")) s->painted_grass.wind = slider_value(val, s->painted_grass.wind, 0, 2, .05);
         else if (!strcmp(key, "remaster_grass_gust")) s->painted_grass.gust = slider_value(val, s->painted_grass.gust, 300, 2000, 50);
         else if (!strcmp(key, "remaster_grass_speed")) s->painted_grass.speed = slider_value(val, s->painted_grass.speed, 0, 300, 2);
@@ -429,7 +430,7 @@ static bool read_settings(const char *path, Settings *s) {
 
 static Settings g_builtin;  // g_settings before the file
 
-static _Atomic bool game_ao_enabled, light_enabled;  // (read by the game and render threads)
+static _Atomic bool game_ao_enabled, light_enabled, sun_shafts_enabled;  // (read by the game and render threads)
 // Render and shader compilation threads must see the two switches together.
 static _Atomic bool water_enabled;
 static _Atomic int water_vibrance = 70;
@@ -468,6 +469,7 @@ void settings_remaster_publish(void) {
     particles_amount = g_settings.remaster ? g_settings.remaster_particles : 0;
     leaf_amount = trees_enabled && g_settings.remaster_falling_leaves ? particles_amount : 0;
     light_enabled = g_settings.remaster && g_settings.remaster_light;
+    sun_shafts_enabled = g_settings.remaster && g_settings.remaster_sun_shafts;
 }
 
 bool settings_game_ao(void) { return game_ao_enabled; }
@@ -486,6 +488,7 @@ int remaster_falling_leaves(void) { return leaf_amount; }
 int settings_remaster_particles(void) { return particles_amount; }
 int remaster_particles_amount(void) { return particles_amount; }
 bool settings_remaster_light(void) { return light_enabled; }
+bool settings_remaster_sun_shafts(void) { return sun_shafts_enabled; }
 
 void settings_load(void) {
     static bool loaded;
@@ -583,6 +586,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "remaster_falling_leaves = %d\n", g_settings.remaster_falling_leaves);
     fprintf(f, "remaster_particles = %d\n", g_settings.remaster_particles);
     fprintf(f, "remaster_light = %d\n", g_settings.remaster_light);
+    fprintf(f, "remaster_sun_shafts = %d\n", g_settings.remaster_sun_shafts);
     fprintf(f, "remaster_grass_wind = %g\n", g_settings.painted_grass.wind);
     fprintf(f, "remaster_grass_gust = %d\n", g_settings.painted_grass.gust);
     fprintf(f, "remaster_grass_speed = %d\n", g_settings.painted_grass.speed);

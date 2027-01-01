@@ -18,6 +18,11 @@ bool remaster_on(const char *part) {
     if (!strcmp(part, "ground")) return settings_remaster_ground();
     if (!strcmp(part, "particles")) return settings_remaster_particles() > 0;
     if (!strcmp(part, "light")) return settings_remaster_light();
+    if (!strcmp(part, "sun_shafts")) {
+        const char *e = getenv("CEUS_SUN_SHAFTS");
+        if (e && *e) return atoi(e) != 0;
+        return settings_remaster_sun_shafts();
+    }
     return false;
 }
 
@@ -26,6 +31,16 @@ bool remaster_lawn_enabled(void) {
     const char *e = getenv("CEUS_UNIVERSAL_GRASS");
     if (e && *e) return atoi(e) != 0;
     return settings_remaster_grass_universal();
+}
+
+float remaster_sun_shafts_strength(void) {
+    if (!remaster_on("sun_shafts")) return 0.0f;
+    const char *e = getenv("CEUS_SUN_SHAFTS_STRENGTH");
+    if (!e || !*e) return 1.0f;
+    char *end;
+    float v = strtof(e, &end);
+    if (end == e || !isfinite(v)) return 1.0f;
+    return v < 0.0f ? 0.0f : v > 2.0f ? 2.0f : v;
 }
 
 static const char *const names[] = {

@@ -16,14 +16,38 @@ float noise(vec2 p) {
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
 // 14-tap exponential-decay radial raymarch from uv toward screen-space sun position (pc.range.xy)
+float sunShafts(vec2 uv, vec3 ray, bool sky, float metres, float isChar) {
+    float cosTheta = max(0., dot(ray, pc.sun.xyz));
+    if (cosTheta <= 0.05) return 0.;
+    vec2 toSun = pc.range.xy - uv;
+    float distUv = length(toSun);
+    vec2 dir = distUv > 1e-4 ? toSun / distUv : vec2(0.);
+    float marchLen = min(distUv, 0.55) * 0.85;
+    vec2 stepUv = dir * (marchLen / 14.);
+    float jitter = 0.25 + 0.75 * ign(gl_FragCoord.xy);
+    float acc = 0., weight = 1., weightSum = 0.;
+    for (int i = 0; i < 14; i++) {
+        vec2 sUv = uv + stepUv * (float(i) + jitter);
+        float inBounds = step(0., sUv.x) * step(0., sUv.y) * step(sUv.x, 1.) * step(sUv.y, 1.);
+        acc += texture(sunShare, clamp(sUv, vec2(0.), vec2(1.))).a * inBounds * weight;
+        weightSum += weight;
+        weight *= 0.88;
+    }
+    float raw = acc / max(weightSum, 1e-4);
+    float phase = 0.35 * pow(cosTheta, 3.) + 0.65 * pow(cosTheta, 10.);
+    // Keep foreground characters/camera-adjacent grass readable; subtle halo on sky for clean crown edges
+    float surfaceGain = sky ? 0.22 : mix(smoothstep(1.5, 8., metres), 0.55, isChar);
+    return clamp(raw * phase * surfaceGain, 0., 1.);
+}
 
 // Colours and amounts picked by eye on real pictures of the game, in display space: noon first, dusk second
 void main() {
     vec2 uv = gl_FragCoord.xy / vec2(textureSize(picture, 0));
-    int view = int(pc.range.w + .5);
+    int view = int(floor(pc.range.w));
+    float shaftsStrength = fract(pc.range.w) / 0.45;
     // (no conversion: what the game keeps in this picture is already what the screen shows, whatever its format says)
     vec3 original = texelFetch(picture, ivec2(gl_FragCoord.xy), 0).rgb;
-    if (view == 0 && pc.eye.w <= 0.) {
+    if (view == 0 && pc.eye.w <= 0. && shaftsStrength <= 0.) {
         colour = vec4(clamp(original + (cell(gl_FragCoord.xy) - .5) / 255., 0., 1.), 1);
         return;
     }
@@ -44,7 +68,7 @@ void main() {
     float covered = sky ? 0. : step(.02, abs(metres - info.b) / max(metres, 1.));  // water, effects: not the paint below
 
     float patches = 1.;
-    if (pc.eye.w > 0. || view > 0) {
+    if (pc.eye.w > 0. || (view > 0 && view != 7)) {
         if (sky) {
             vec3 air = mix(rim, mix(vec3(.18, .46, .79), vec3(.35, .29, .49), dusk), 1. - exp(-4.8 * clamp(ray.y, 0., 1.)));
             // The game's clouds stay: only the blue (noon) or the height (dusk) is tinted
@@ -178,6 +202,20 @@ void main() {
     }
     // (the light fades in and out with the time of day. +-half a step of 8 bits: no bands in the far air)
     c = mix(original, c, view > 0 ? 1. : pc.eye.w);
+    float shaftMask = 0.;
+    if (shaftsStrength > 0.) {
+        shaftMask = clamp(sunShafts(uv, ray, sky, metres, info.g) * shaftsStrength, 0., 1.);
+        vec3 shaftCol = mix(vec3(1., .97, .88), vec3(1., .82, .50), dusk);
+        vec3 shaftAdd = shaftCol * (shaftMask * .42);
+        c = c + shaftAdd * (1. - c * .65);
+    }
+    if (view == 1) c = vec3(info.r);
+    if (view == 2) c = vec3(sky ? 1. : fract(metres / 50.));
+    if (view == 3) c = vec3(info.g);
+    if (view == 4) c = vec3(covered);
+    if (view == 5) c = original;
+    if (view == 6) c = vec3(patches);
+    if (view == 7) c = vec3(shaftMask);
     if (view == 0) c += (cell(gl_FragCoord.xy) - .5) / 255.;
     colour = vec4(clamp(c, 0., 1.), 1);
 }

@@ -75,6 +75,7 @@ typedef struct {
     int remaster_particles;
     int remaster_water_vibrance;
     bool remaster_light;  // painted light: cool shade, golden low sun, layered distance (nvn/vulkan/light.inc)
+    bool remaster_sun_shafts;  // volumetric sun shafts in outdoor areas (nvn/vulkan/light.inc)
     GrassSettings painted_grass;
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
@@ -201,6 +202,7 @@ int remaster_undergrowth_distance(void);
 int remaster_falling_leaves(void);
 int settings_remaster_particles(void);
 bool settings_remaster_light(void);
+bool settings_remaster_sun_shafts(void);
 GrassSettings settings_grass(void);
 void settings_save(void);
 // What a new player starts with, which "Restore Defaults" gives: the built-in values, and over them those of the
