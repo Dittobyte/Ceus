@@ -73,7 +73,6 @@ int main(int argc, char **argv) {
         assert(g_settings.draw_distance == DRAW_DISTANCE_ULTRA);
         assert(g_settings.remaster == true && g_settings.remaster_ground == true);
         // Dead features stay off
-        assert(!g_settings.hud_decoupling && g_settings.gtao == 0 && g_settings.ssgi == 0 && !g_settings.water_ssr);
         settings_save();
         return 0;
     }

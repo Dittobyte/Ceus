@@ -47,13 +47,6 @@ if [ ! -x build/zig/zig.exe ]; then
     [ -f $ZIP_ZIG ] || $CURL_BIN -fsSL --retry 5 --retry-all-errors --retry-delay 2 --retry-connrefused --http1.1 -o $ZIP_ZIG https://ziglang.org/download/0.17.0/zig-x86_64-windows-0.17.0.zip
     bash tools/fetch_zig.sh
 fi
-# 1b. Intel XeSS SDK (Intel Arc AI upscaling runtime)
-if [ ! -f third_party/xess/bin/libxess.dll ]; then
-    mkdir -p build/xess-dl
-    ZIP_XESS=build/xess-dl/XeSS_SDK_3.0.2.zip
-    [ -f "$ZIP_XESS" ] || $CURL_BIN -fsSL --retry 5 --retry-all-errors --retry-delay 2 --retry-connrefused --http1.1 -o "$ZIP_XESS" https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip
-    $TAR_BIN -xf "$ZIP_XESS" -C third_party/xess
-fi
 
 # 2. the generator helper (its own venv: only what gen.py needs, not the randomizer's packages)
 PY_CMD="python"
@@ -135,8 +128,6 @@ cp README.md LICENSE "$D/"
 [ -d textures/prompts ] && mkdir -p "$D/textures" && cp -R textures/prompts "$D/textures/"
 mkdir -p "$D/docs"
 cp docs/XBOX-ATTACK-LAYOUT.md "$D/docs/"
-[ -f third_party/xess/bin/libxess.dll ] && cp third_party/xess/bin/libxess.dll "$D/"
-[ -f third_party/xess/bin/libxell.dll ] && cp third_party/xess/bin/libxell.dll "$D/"
 cp tools/ceus/ceus-default.ini "$D/ceus-default.ini"  # (not ceus.ini: the first run copies it, runtime/paths.c - a new zip unzipped over an install keeps the player's own)
 # (every DLL but Windows' own and the Vulkan loader: also when copies sit next to the exe in $B, a dev setup)
 PATH="$PWD/build/deps-win/bin:$PATH" ldd $B/Ceus.exe | awk 'tolower($3) !~ /^\/c\/windows\// && !/vulkan-1/ {print $3}' | sort -u |

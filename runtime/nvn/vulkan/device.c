@@ -2264,7 +2264,6 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         uint32_t sw = (uint32_t)lroundf(1920.0f * rsx), sh = (uint32_t)lroundf(1080.0f * rsy);
         int sc = (b->width == g_vk.sc_extent.width && b->height == g_vk.sc_extent.height) ? 0 :
                  (b->width > g_vk.sc_extent.width || b->height > g_vk.sc_extent.height) ? 4 :
-                 g_settings.upscaler == UPSCALE_XESS ? 3 :
                  g_settings.upscaler == UPSCALE_FSR1 ? 2 : 1;
         perfmon_set_picture(g_vk.sc_extent.width, g_vk.sc_extent.height, b->width, b->height, sw, sh, sc);
         if (fg_active) {
