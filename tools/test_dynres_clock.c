@@ -34,7 +34,9 @@ typedef struct {
     double secs;
     double f_min, f_max, fps_min;      // expected in the last 60 s
     double full;                       // > 0: the share of the whole run that must be at full size
-    int changes;                       // ... and at most this many changes in the whole run 
+    int changes;                       // ... and at most this many changes in the whole run
+    double area_at;                    // > 0: simulate an area change (output_scale_on_area_change) at this time (s)
+    bool no_split;                     // true: omit DynSplit (Metal / no CPU wait metrics fallback)
 } Case;
 #define HANDHELD 4.0, 10.1
 static const Case cases[] = {
@@ -48,7 +50,7 @@ static const Case cases[] = {
     {"one stall of 900 ms, 60", 60, HANDHELD, 800, 1600, .1, .hitch_at = 60, .hitch_ms = 900, .secs = 180, .f_min = 1, .f_max = 1, .fps_min = 59, .changes = 0},
     {"one hitch of 200 ms, 45", 45, HANDHELD, 800, 1600, .1, .hitch_at = 60, .hitch_ms = 200, .secs = 120, .f_min = 1, .f_max = 1, .fps_min = 44, .changes = 0},
     {"heavy for 60 s, then light again, 60", 60, HANDHELD, 800, 1200, .1, 2, 30, 90, .secs = 260, .f_min = 1, .f_max = 1, .fps_min = 59.5, .changes = 16},
-    {"so heavy for 60 s that it is at the floor, then light again, 60", 60, HANDHELD, 800, 1200, .1, 4, 30, 90, .secs = 400, .f_min = 1, .f_max = 1, .fps_min = 59.5, .changes = 16},
+    {"so heavy for 60 s that it is at the floor, then light again, 60", 60, HANDHELD, 800, 1200, .1, 4, 30, 90, .secs = 400, .f_min = 1, .f_max = 1, .fps_min = 59.5, .full = .72, .changes = 16},
     {"heavy for 60 s, then light again, 60, a slow clock", 60, HANDHELD, 800, 1200, 1, 2, 30, 90, .secs = 260, .f_min = 1, .f_max = 1, .fps_min = 59.5, .changes = 16},
     {"heavy for 60 s, then light again, 45", 45, HANDHELD, 800, 1000, .1, 2, 30, 90, .secs = 260, .f_min = 1, .f_max = 1, .fps_min = 44.5, .changes = 16},
     {"heavy for 60 s, then light again, 30", 30, HANDHELD, 800, 1000, .1, 3, 30, 90, .secs = 260, .f_min = 1, .f_max = 1, .fps_min = 29.8, .changes = 16},
@@ -57,11 +59,15 @@ static const Case cases[] = {
     {"fixed clock, 20 ms at full size, 60", 60, 2, 18, 1000, 1000, .1, .secs = 400, .f_min = .7, .f_max = .9, .fps_min = 58.5, .changes = 16},
     {"fixed clock, 17.2 ms at full size, 60", 60, 2, 15.2, 1000, 1000, .1, .secs = 400, .f_min = .8, .f_max = 1, .fps_min = 58.5, .changes = 16},
     {"a slow CPU (21 ms a frame), a fast GPU, 60: full size", 60, 2, 4, 800, 1600, .1, .cpu_ms = 21, .secs = 180, .f_min = 1, .f_max = 1, .fps_min = 40, .changes = 0},
-    {"handheld with a slow CPU (21 ms a frame), 60: full size", 60, HANDHELD, 800, 1600, .1, .cpu_ms = 21, .secs = 400, .f_min = .45, .f_max = 1, .fps_min = 40, .changes = 12, .full = .85},
-    {"handheld with a slow CPU (28 ms a frame), 60: full size", 60, HANDHELD, 800, 1600, .1, .cpu_ms = 28, .secs = 400, .f_min = .45, .f_max = 1, .fps_min = 29, .changes = 12, .full = .85},
-    {"handheld with a slow CPU (25 ms a frame), 45: full size", 45, HANDHELD, 800, 1600, .1, .cpu_ms = 25, .secs = 400, .f_min = .45, .f_max = 1, .fps_min = 35, .changes = 12, .full = .85},
-    {"handheld with a slow CPU, then four times the GPU work from 30 s: lower at once", 60, HANDHELD, 800, 1200, .1, 4, 30, 90, .cpu_ms = 21, .secs = 91, .f_min = .45, .f_max = 1, .fps_min = 38, .changes = 6},
-    {"handheld on a display of 45 Hz, 60: full size", 60, HANDHELD, 800, 1600, .1, .cap = 45, .secs = 400, .f_min = .45, .f_max = 1, .fps_min = 40, .changes = 12, .full = .85},
+    {"handheld with a slow CPU (21 ms a frame), 60: full size without probing", 60, HANDHELD, 800, 1600, .1, .cpu_ms = 21, .secs = 400, .f_min = 1, .f_max = 1, .fps_min = 40, .changes = 0, .full = .999},
+    {"handheld with a slow CPU (28 ms a frame), 60: full size without probing", 60, HANDHELD, 800, 1600, .1, .cpu_ms = 28, .secs = 400, .f_min = 1, .f_max = 1, .fps_min = 29, .changes = 0, .full = .999},
+    {"handheld with a slow CPU (25 ms a frame), 45: full size without probing", 45, HANDHELD, 800, 1600, .1, .cpu_ms = 25, .secs = 400, .f_min = 1, .f_max = 1, .fps_min = 35, .changes = 0, .full = .999},
+    {"handheld with a slow CPU, then four times the GPU work from 30 s: lower at once", 60, HANDHELD, 800, 1200, .1, 4, 30, 90, .cpu_ms = 21, .secs = 91, .f_min = .45, .f_max = 1, .fps_min = 38, .changes = 2},
+    {"handheld on a display of 45 Hz, 60: full size without probing", 60, HANDHELD, 800, 1600, .1, .cap = 45, .secs = 400, .f_min = 1, .f_max = 1, .fps_min = 40, .changes = 0, .full = .999},
+    {"handheld with a slow CPU (21 ms), no DynSplit fallback, 60: full size", 60, HANDHELD, 800, 1600, .1, .cpu_ms = 21, .secs = 400, .f_min = .45, .f_max = 1, .fps_min = 40, .changes = 12, .full = .85, .no_split = true},
+    {"area change after floor drop into light area, 60: instant reset to 1.00", 60, HANDHELD, 800, 1200, .1, 4, 10, 50, .secs = 120, .f_min = 1, .f_max = 1, .fps_min = 59.5, .full = .65, .changes = 2, .area_at = 50},
+    {"area change after floor drop into another heavy area, 60: resets and re-adapts", 60, HANDHELD, 800, 1200, .1, 4, 10, 120, .secs = 120, .f_min = .45, .f_max = .451, .fps_min = 48, .changes = 4, .area_at = 50},
+    {"Legolas-like 45 FPS burst to floor then recovery", 45, 5.0, 16.0, 900, 1400, .15, 4.0, 20, 60, .secs = 180, .f_min = 1, .f_max = 1, .fps_min = 44.5, .full = .55, .changes = 10},
 };
 
 int main(int argc, char **argv) {
@@ -75,7 +81,7 @@ int main(int argc, char **argv) {
     bool want_inter = false;
     int ticks = 0, frames = 0, changes = 0;
     double shown = 0, full_ms = 0, before = now;
-    bool hitched = false;
+    bool hitched = false, area_done = false;
     double end = 1000 + c->secs * 1000, last_from = end - 60000;
     printf("%s\n  0s 1.00", c->name);
     for (int n = 0; now < end; n++) {
@@ -93,14 +99,27 @@ int main(int argc, char **argv) {
         // the CPU's part, then the frame slot: the GPU must be done with the frame before the last
         now += cpu_ms;
         if (c->hitch_at && !hitched && now > 1000 + c->hitch_at * 1000) hitched = true, now += c->hitch_ms;
+        double t_before_gpu = now;
         now = fmax(now, done[n & 1]);
+        double w_slot = now - t_before_gpu;
+        double t_before_disp = now;
         if (c->cap) now = fmax(now, shown + 1000 / c->cap), shown = now;
+        double w_disp = now - t_before_disp;
         // the presentation clock. 45: the two frames of a pair are 22.2 ms apart, as three in two ticks
         if (pace > now && pace - now <= period) now = pace;
         else pace = now;
         pace += period;
         if (f > .999) full_ms += now - before;
         before = now;
+        if (c->area_at && !area_done && now >= 1000 + c->area_at * 1000) {
+            area_done = true;
+            output_scale_on_area_change();
+        }
+        if (!c->no_split && gpu_ms >= 0) {
+            DynSplit ds = {.game = gpu_ms, .win = 0, .span = gpu_ms, .frames = 1,
+                           .w_slot = w_slot, .w_acquire = w_disp, .w_present = 0, .w_other = 0, .win_counted = true};
+            output_scale_note_split(&ds);
+        }
         // the GPU
         OutScale o;
         output_scale(1920, 1200 * .9999, true, now / 1000, gpu_ms, gpu_ms < 0 ? -1 : 0, &o);

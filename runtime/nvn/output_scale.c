@@ -15,6 +15,7 @@
 // CEUS_DYN_TEST=<f> (Dynamic pinned at factor f of the allocation: shots at a fixed part), CEUS_DYN_START=<f>
 // (Dynamic starts at factor f).
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -60,8 +61,9 @@ int rt_game_dynres(void) {
 #define DYN_PROOF 30.0      // s a step up must hold
 #define DYN_WAIT 4.0        // s from a change to a try one step up, at least and at most
 #define DYN_WAIT_MAX 64.0
-#define DYN_DOUBT 3.0       // times that wait when the GPU time says the step won't fit
+#define DYN_DOUBT 3.0       // times that wait when the GPU time says the step won't fit (1.5 at floor, 1.0 while climbing)
 static double g_dyn = 1.0, g_dyn_floor = DYN_FLOOR_SHARE;  // the factor; its floor (set from the window: dyn_set_floor)
+static _Atomic bool g_area_changed;
 static struct {
     double last, settled_at;           // the last frame; when judging starts again
     double ms, game_ms, win_ms;        // this window's sums
@@ -69,11 +71,19 @@ static struct {
     int on_time, late;                 // windows in a row
     double late_ms;                    // the late ones' frames: their time and number
     int late_n;
+    double late_gpu_wait, late_disp_wait;  // CPU waits during late windows (from DynSplit)
+    int late_split_n;
     double wait, up_at;                // the wait for a step up, and when it is over
+    int up_streak;                     // consecutive steps up that have held on time
+    bool from_floor;                   // current climb started from the floor
     double proof_at, before_up;        // > 0: a step up is on trial until then; the factor before it
     double down_from, down_from_dt;    // > 0: on a way down since this factor; the frames' interval there
     double down_at, undone_dt;         // the last way down was undone: no other before this, unless frames get slower than then
 } g_auto = {.wait = DYN_WAIT};
+
+void output_scale_on_area_change(void) {
+    atomic_store_explicit(&g_area_changed, true, memory_order_release);
+}
 
 static bool at_floor(void) { return g_dyn <= g_dyn_floor + 1e-6; }
 // the grid, the floor below its first step (and no step closer than half a step above the floor)
@@ -96,12 +106,14 @@ static void dyn_new_window(void) {
 }
 static void dyn_forget_streaks(void) {
     dyn_new_window();
-    g_auto.on_time = g_auto.late = g_auto.late_n = 0, g_auto.late_ms = 0;
+    g_auto.on_time = g_auto.late = g_auto.late_n = g_auto.late_split_n = 0;
+    g_auto.late_ms = g_auto.late_gpu_wait = g_auto.late_disp_wait = 0;
 }
-// The GPU's load is another one now (the window's size, a setting): what was learned belongs to the old one.
+// The GPU's load is another one now (the window's size, a setting, a new area): what was learned belongs to the old one.
 static void dyn_start_over(double now) {
     dyn_forget_streaks();
-    g_auto.wait = DYN_WAIT, g_auto.settled_at = now + DYN_SETTLE, g_auto.up_at = g_auto.settled_at + DYN_WAIT;
+    g_auto.wait = DYN_WAIT, g_auto.up_streak = 0, g_auto.from_floor = false;
+    g_auto.settled_at = now + DYN_SETTLE, g_auto.up_at = g_auto.settled_at + DYN_WAIT;
     g_auto.proof_at = g_auto.down_from = g_auto.down_at = 0;
 }
 // The window's size changed (fullscreen <-> windowed, a resize): the factor keeps the render height (to the nearest step),
@@ -155,23 +167,38 @@ static void dyn_log(double now, double prev, const char *why, double period, dou
 // Four windows in a row late: what to do about it (NULL: nothing). G, W: the last one's GPU times (G < 0: unknown).
 static const char *dyn_late(double now, double period, double G, double W) {
     const double dt = g_auto.late_ms / g_auto.late_n;
-    if (at_floor() || (G >= 0 && G + W <= DYN_FIT * period)) {  // nothing lower, or the GPU has room even at this clock
+    bool cpu_or_disp_bound = false;
+    if (G >= 0 && g_auto.late_split_n * 2 >= g_auto.late_n) {
+        const double gpu_wait = g_auto.late_gpu_wait / g_auto.late_split_n;
+        const double disp_wait = g_auto.late_disp_wait / g_auto.late_split_n;
+        const double cpu_work = fmax(0.0, dt - gpu_wait - disp_wait);
+        // CPU-bound: CPU work alone misses the frame period and exceeds the GPU's time (lowering resolution cannot help).
+        // Display-bound: no GPU wait, display wait holds the frame back, and the GPU already fits the target period.
+        if (cpu_work > DYN_LATE * period && G + W <= 0.90 * cpu_work && gpu_wait < 1.0)
+            cpu_or_disp_bound = true;
+        else if (gpu_wait < 1.0 && disp_wait > 0.25 * period && G + W < period)
+            cpu_or_disp_bound = true;
+    }
+    if (at_floor() || cpu_or_disp_bound || (G >= 0 && G + W <= DYN_FIT * period)) {  // nothing lower, CPU/display limited, or GPU has room
         const double from = g_auto.down_from;
         g_auto.down_from = 0;
         if (!from || dt < 0.95 * g_auto.down_from_dt) return NULL;
         g_dyn = from;
+        g_auto.up_streak = 0, g_auto.from_floor = false;
         g_auto.wait = fmin(g_auto.wait * 2, DYN_WAIT_MAX);
-        g_auto.down_at = now + DYN_DOUBT * g_auto.wait, g_auto.undone_dt = dt;
+        g_auto.down_at = now + 3.0 * g_auto.wait, g_auto.undone_dt = dt;
         return "a lower resolution was no faster";
     }
     if (g_auto.proof_at > 0) {
         g_auto.proof_at = 0;
+        g_auto.up_streak = 0, g_auto.from_floor = false;
         g_dyn = g_auto.before_up;
         g_auto.wait = fmin(g_auto.wait * 2, DYN_WAIT_MAX);
         return "the last step up did not hold";
     }
     if (now < g_auto.down_at && dt < 1.05 * g_auto.undone_dt) return NULL;
     if (!g_auto.down_from) g_auto.down_from = g_dyn, g_auto.down_from_dt = dt;
+    g_auto.up_streak = 0, g_auto.from_floor = false;
     g_auto.wait = fmin(g_auto.wait * 2, DYN_WAIT_MAX);
     double fit = g_dyn - DYN_STEP;
     if (G > 0) fit = fmin(fit, floor(g_dyn * sqrt(fmax(0, DYN_FIT * period - W) / G) / DYN_STEP + 1e-6) * DYN_STEP);
@@ -183,9 +210,16 @@ static const char *dyn_late(double now, double period, double G, double W) {
 static const char *dyn_on_time(double now, double period, double G, double W) {
     double up = dyn_grid(g_dyn + DYN_STEP), r = up / g_dyn;
     bool fits = G >= 0 && G * r * r + W <= DYN_FIT * period;
-    if (now < g_auto.up_at + (fits ? 0 : (DYN_DOUBT - 1) * g_auto.wait)) return NULL;
+    // Fast recovery from the floor or after two consecutive clean steps up: shed doubt wait and backoff.
+    // When stuck at the floor (wait > 16 after failed probes), keep full DYN_DOUBT so probes stay rare.
+    bool climbing = g_auto.up_streak >= 2 || (g_auto.from_floor && g_auto.up_streak >= 1);
+    double doubt = (fits || climbing) ? 1.0 : (at_floor() && g_auto.wait <= 16.0) ? 2.0 : DYN_DOUBT;
+    if (now < g_auto.up_at + (doubt - 1.0) * g_auto.wait) return NULL;
+    if (climbing) g_auto.wait = fmax(DYN_WAIT, g_auto.wait / 2);
+    if (g_auto.up_streak == 0) g_auto.from_floor = at_floor();
     g_auto.before_up = g_dyn;
     g_auto.proof_at = now + DYN_PROOF;
+    g_auto.up_streak++;
     g_dyn = up;
     return fits ? "room for more" : "trying more";
 }
@@ -203,6 +237,13 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         start = 0;
         if (getenv("CEUS_DYN_START")) g_dyn = dyn_grid(fmin(1.0, atof(getenv("CEUS_DYN_START"))));
     }
+    if (atomic_exchange_explicit(&g_area_changed, false, memory_order_acq_rel)) {
+        double prev = g_dyn;
+        g_dyn = 1.0;
+        dyn_start_over(now);
+        if (prev < 1.0 - 1e-6)
+            LOG("[dynres] area changed: %.2f -> 1.00 (starting fresh)\n", prev);
+    }
     double dt = g_auto.last > 0 ? (now - g_auto.last) * 1000.0 : 0;
     g_auto.last = now;
     if (dt <= 0 || dt > 250) { dyn_forget_streaks(); return; }  // (loading, a stall: says nothing about the frames to come)
@@ -214,8 +255,18 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     const double period = frame_rate_period_ns() / 1e6, avg = g_auto.ms / g_auto.n;
     const bool gpu = g_auto.gpu_n * 2 >= g_auto.n;
     const double G = gpu ? g_auto.game_ms / g_auto.gpu_n : -1, W = gpu ? g_auto.win_ms / g_auto.gpu_n : 0;
-    if (avg > DYN_LATE * period) g_auto.on_time = 0, g_auto.late++, g_auto.late_ms += g_auto.ms, g_auto.late_n += g_auto.n;
-    else g_auto.late = g_auto.late_n = 0, g_auto.late_ms = 0, g_auto.on_time++;
+    if (avg > DYN_LATE * period) {
+        g_auto.on_time = 0, g_auto.late++, g_auto.late_ms += g_auto.ms, g_auto.late_n += g_auto.n;
+        if (g_split_n > 0) {
+            g_auto.late_gpu_wait += g_split.w_slot + g_split.w_other;
+            g_auto.late_disp_wait += g_split.w_acquire + g_split.w_present;
+            g_auto.late_split_n += g_split_n;
+        }
+    } else {
+        g_auto.late = g_auto.late_n = g_auto.late_split_n = 0;
+        g_auto.late_ms = g_auto.late_gpu_wait = g_auto.late_disp_wait = 0;
+        g_auto.on_time++;
+    }
     dyn_new_window();
 
     if (g_auto.proof_at > 0 && now >= g_auto.proof_at) {  // the step up held: the next one sooner
@@ -227,7 +278,8 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     if (g_auto.late >= DYN_LASTING) {
         why = dyn_late(now, period, G, W);
         g_auto.up_at = now + g_auto.wait;
-        g_auto.late = g_auto.late_n = 0, g_auto.late_ms = 0;
+        g_auto.late = g_auto.late_n = g_auto.late_split_n = 0;
+        g_auto.late_ms = g_auto.late_gpu_wait = g_auto.late_disp_wait = 0;
     } else if (g_auto.on_time >= DYN_LASTING) {
         g_auto.down_from = 0;  // (the way down helped)
         if (g_dyn < 1.0) why = dyn_on_time(now, period, G, W);

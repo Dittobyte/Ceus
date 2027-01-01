@@ -14,11 +14,18 @@ It looks at the frames of each half second. "Late" means they came on average mo
   where the GPU time should fit. One hitch does nothing. A long GPU time does nothing either while the frames are on time: a
   handheld lowers its GPU clock until the GPU is busy anyway.
 - **Up:** one step (10 % of the display's size) after a while on time. That wait is 4 s at first, and three times as long when the GPU time says
-  the step will not fit. The GPU time never forbids a step.
-- **No loop:** if frames are late again within 30 s of a step up, that step is taken back. Every step down doubles the wait, up to 64 s. A
-  step up that held for 30 s halves it.
-- **Undone:** if a way down made the frames no faster (less than 5 %), the GPU was not the limit but the CPU or the display. Auto goes back
-  to the size it came from. The next way down waits at least 24 s and at most about three minutes, unless the frames get slower still.
+  the step will not fit (2x from the floor while backoff is small, so recovery after a heavy scene begins sooner). Once a climb from the floor
+  or two consecutive steps up hold cleanly without late frames, the doubt multiplier is shed and the backoff wait halves on each step up —
+  recovering from the floor to full size in ~30–40 s instead of ~2 min. The GPU time never forbids a step.
+- **No loop:** if frames are late again within 30 s of a step up, that step is taken back and full backoff applies so edge loads never oscillate.
+  Every step down doubles the wait, up to 64 s. A step up that held for 30 s halves it.
+- **CPU- and display-bound detection (`DynSplit`) and undo:** when Vulkan per-frame wait splits (`DynSplit`: GPU waits `w_slot + w_other`,
+  display waits `w_acquire + w_present`) are available, Auto detects when CPU work alone misses the frame period and exceeds GPU time (or when
+  display wait holds frames back while the GPU already fits the period) and stays at full resolution immediately instead of probing a lower size.
+  On backends without `DynSplit`, if a step down made the frames no faster (less than 5 %), Auto goes back to the size it came from and waits
+  at least 24 s and at most about three minutes before trying again, unless the frames get slower still.
+- **Area-change reset:** `output_scale_on_area_change()` resets Auto resolution to `1.00` and clears backoff and streaks when a map jump finishes,
+  so a heavy area never carries a lowered scale or long cooldown into a new area.
 - The first second after a change is not judged. A frame of more than 250 ms (loading) starts the count over. A change of the window's size, the
   upscaler or the anti-aliasing resets the wait.
 
@@ -48,6 +55,7 @@ A log line:
 
 ## Limits
 
-- A GPU that lowers its clock looks busy even when the CPU is the limit. Auto finds out by trying, so the resolution can drop
-  for about 6 s in such a scene, and again every three minutes at most while it lasts.
+- On backends without `DynSplit`, a GPU that lowers its clock looks busy even when the CPU is the limit; Auto finds out by trying, so the
+  resolution can drop for about 6 s in such a scene, and again every three minutes at most while it lasts. With `DynSplit` on Vulkan, CPU- and
+  display-bound frames stay at full resolution immediately.
 - On a GPU at its limit, Auto tries one step more about every three minutes. Such a try can cost a few late frames for about 3 s.

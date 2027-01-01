@@ -33,6 +33,9 @@ void *hle_alloc(uint64_t size) { return calloc(1, size); }
 const GameLibTables *gamelib_tables(void) { static const GameLibTables g = {.id = "test-AEE8F150DDA1B5A8"}; return &g; }
 bool remaster_on(const char *part) { return !strcmp(part, "water"); }
 void remaster_tree_select(int id) { (void)id; }
+void remaster_trees_set_weather(int weather) { (void)weather; }
+static int area_changes;
+void output_scale_on_area_change(void) { area_changes++; }
 
 // ---- the game: each function is found by its address and can be hooked
 static struct { uint64_t addr; GuestFn fn; } game[64];
@@ -303,6 +306,7 @@ int main(int argc, char **argv) {
     }
 
     // An area change: nothing is drawn between the two places, and the pictures stay even.
+    int area_before = area_changes;
     for (int i = 0; i < 12; i++) {
         for (int j = 0; j < 20 + i; j++) last = picture(6000000);
         ST8(MAIN_BASE + G_MAP_JUMP_FLAG, 1);
@@ -315,6 +319,19 @@ int main(int argc, char **argv) {
             CHECK(s.mesh <= here + 1e-3f && s.mesh >= here - 0.11f && s.camera <= here + 1e-3f && s.camera >= here - 0.11f);
             last = s;
         }
+    }
+    CHECK(area_changes == area_before + 12);
+
+    // Direct FN_VFX_CALC call outside FN_VFX_STEP must not be rescaled in 45 FPS mode.
+    if (fps == 45) {
+        double before_fx = seen.effects;
+        Cpu c = {0};
+        float direct = 1.0f;
+        uint32_t bits;
+        memcpy(&bits, &direct, 4);
+        c.v[0] = bits;
+        (*game_fn(MAIN_BASE + FN_VFX_CALC))(&c);
+        NEAR(seen.effects - before_fx, 1.0, 1e-6);
     }
 
     // Too slow all the time: only extra pictures go, the game keeps its speed.

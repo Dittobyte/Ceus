@@ -147,7 +147,14 @@ void pace_settings_changed(const char *what) {
     __atomic_store_n(&reset_what, what, __ATOMIC_RELEASE);
 }
 
-bool pace_is_slow(void) { return !g_game_is_la || pace_slow; }
+bool pace_is_slow(void) { return g_game_is_la ? pace_slow : frame_rate_period_ns() > 25000000ull; }
+const char *pace_label(void) {
+    if (g_game_is_la) return pace_slow ? "30" : "60";
+    const uint64_t period = frame_rate_period_ns();
+    if (period <= 18000000ull) return "60";
+    if (period <= 25000000ull) return "45";
+    return "30";
+}
 uint64_t pace_frames_over(void) {
     uint64_t n = stat_pace_over;
     stat_pace_over = 0;

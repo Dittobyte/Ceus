@@ -55,7 +55,7 @@ Blending is skipped automatically whenever consecutive ticks are not continuous,
 Parts of the game that advance per drawn frame or need smooth animation are adjusted so they run at the same real-world speed as 30 FPS:
 
 - **Effects and 2D UI layouts:** each receives a private guest-memory clock set to one picture (two after a dropped frame I), so particles and UI animations run smoothly without running fast.
-- **Effects in 45 mode:** the game cuts an effect step down to whole 60ths of a second (`main+0x2b90040`). One picture is 1 1/3 of them, which would play every effect at 3/4 speed. So in 45 mode its clock says one 60th, and a hook behind the cut (`main+0x1837d0`, the step of the effect library, a float) multiplies it by the real 1 1/3.
+- **Effects in 45 mode:** the game cuts an effect step down to whole 60ths of a second. One picture is 1 1/3 of them, which would play every effect at 3/4 speed. So in 45 mode its clock says one 60th, and a hook behind the cut (scoped strictly to calls from the effect step so direct/other calls are never rescaled) multiplies it by the real 1 1/3 (or 2 2/3 after a dropped frame I).
 - **Water, sky, exposure, flash, and screen noise:** per-frame increments for water time, cloud/star scroll, eye-adaptation exposure, flash dimming, and screen noise are scaled to the picture's share of a tick (1/2 in 60 mode, 2/3 in 45). The flash hold is a whole number of pictures: 3 at 30, 6 at 60, 5 at 45 (4.5 rounded up, 11 ms longer).
 - **Remaster (water, grass, trees, particles):** `runtime/remaster/remaster_scene.c` counts its clock in the same 1/180 s and blends the bodies in water and grass by the same weight.
 - **Dynamic resolution budget:** the game's dynamic resolution controller compares GPU time against a 33.3 ms budget. Ceus passes it twice the GPU time in 60 mode and 1.5 times in 45, on every frame (including during drops), so the controller targets 16.7 or 22.2 ms cleanly without oscillating.
@@ -73,14 +73,21 @@ A tick that is later than 40 ms in 45 mode (30 ms in 60) counts as a stall: the 
 
 **45 on different displays:**
 
-- With VRR, the display follows and every picture stays 22.2 ms. A display whose VRR range starts above 45 Hz shows each picture twice, which is just as even.
-- At 120 Hz without VRR, 22.2 ms is 2 2/3 refreshes: pictures stay for 3, 3 and 2 refreshes (25, 25, 16.7 ms).
-- At 60 Hz without VRR, it is 1 1/3 refreshes: 1, 1 and 2 (16.7, 16.7, 33.3 ms). This is visibly uneven. 30 or 60 is the better choice there.
-- At 90 Hz it is exactly 2 refreshes.
+- **VRR (FreeSync / G-Sync / HDMI VRR):** the display follows and every picture stays 22.2 ms. A display whose VRR range starts above 45 Hz uses LFC to show each picture twice (90 Hz), which is just as even.
+- **90 Hz / 180 Hz fixed:** exact integer multiples (`2` or `4` refreshes per picture, 22.2 ms each) — completely even.
+- **120 Hz fixed without VRR:** 22.2 ms is 2 2/3 refreshes: pictures stay for 3, 3 and 2 refreshes (25.0, 25.0, 16.7 ms — mild 8.3 ms variance).
+- **60 Hz fixed without VRR (hardware limit):** 45 FPS produces 3 unique pictures across 4 display refreshes (`45 / 60 = 3 / 4`). By the pigeonhole principle, the only whole-refresh cadence with VSync on is `(1, 1, 2)` refreshes (16.7, 16.7, 33.3 ms) — a 2:1 hold-time ratio every 66.7 ms that produces visible 15 Hz judder. No software pacing cadence can eliminate this without tearing (VSync off) or changing the frame rate, so 30 or 60 is the better choice on fixed 60 Hz non-VRR screens.
 
-Ceus hands the pictures over evenly in every case and leaves the rest to the display.
+Ceus hands the pictures over evenly at 22.2 ms in every case and leaves scanout to the display.
 
-There is no fallback that locks the game to 30 FPS. Versions up to 0.30.0 had one, and a single hitch such as closing a menu set it off.
+### Auto resolution and no fallback to 30 FPS
+
+There is **no automatic fallback** that lowers the chosen frame rate to 30 FPS. Versions up to 0.30.0 had one, and a single hitch such as closing a menu set it off. Instead, `resolution = dynamic` (**Auto**, `runtime/nvn/output_scale.c`) scales internal resolution while keeping the chosen 30, 45, or 60 FPS target:
+
+- **Faster recovery from the floor:** when a heavy scene ends, Auto probes one step up sooner from the floor (2x wait instead of 3x while backoff is small) and, once a climb from the floor (or two consecutive steps up) holds cleanly without late frames, sheds the doubt multiplier and halves the backoff wait on each step up — recovering from 0.45 to 1.00 in ~30–40 s instead of ~2 min, while keeping full backoff when a probe fails so edge loads never oscillate.
+- **Fresh start on area change:** `output_scale_on_area_change()` resets Auto resolution to `1.00` and clears backoff/streaks when a map jump finishes, so a heavy area never carries a lowered scale or long cooldown into a new area.
+- **CPU- and display-bound detection without probing:** when Vulkan per-frame wait splits (`DynSplit`: GPU waits `w_slot + w_other`, display waits `w_acquire + w_present`) are available, Auto detects when CPU work alone misses the frame period and exceeds GPU time (or when display wait holds frames back while the GPU already fits the period) and stays at full resolution immediately instead of wasting ~6 s probing a lower resolution first. Backends without `DynSplit` keep the probe-and-undo safety net.
+- **Stats line (`pace_label()`):** `pace.c` exposes `pace_label()` returning `"30"`, `"45"`, or `"60"` for the active target so renderer stats lines report the real pacing mode rather than always printing `"pace 30"`.
 
 ## Setting
 
@@ -196,7 +203,8 @@ In 60 mode, `[smooth60]` also prints a summary of every component class that exe
 
 1. **Unit tests (no game build needed beyond each test's small C harness):**
    - `python tools/test_pace.py` — pacing slots and frame-period logic, and `tools/test_frame_rate.c`: the real hooks of each mode on a stand-in for the game with a simulated clock. It checks the pattern, that every picture moves by exactly the time its clocks got, game time per second, late frames, stalls, area changes and a PC that is always too slow. `test_frame_rate 60 trace` prints every value of an uneven run, to compare two versions of the code with `diff`.
-   - `python tools/test_dynres.py` — dynamic resolution budget behavior with doubled GPU time and dropped frames.
+   - `python tools/test_dynres.py` — Auto resolution controller simulation (`test_dynres.c` and `test_dynres_clock.c`): fixed-speed and dynamic-clock GPUs at 30, 45, and 60 FPS, fast floor recovery, area-change resets, CPU/display-bound detection via `DynSplit` (plus fallback without it), and zero-oscillation checks.
+   - `python -m unittest discover -s tools/remaster -p test_shots.py` — capture tooling (`tools/remaster/shots.py`), including 30, 45, and 60 FPS clip encoding and validation.
    - `python tools/test_settings.py` — `frame_rate = 30|60` ini parsing, defaults, and legacy `fps60 = 0` enforcement.
    - `python tools/test_settings_api.py` — in-game settings row labels, descriptions, choices, and restart flag.
    - `python tools/test_hook.py` — runtime hook installation and chaining.
@@ -206,7 +214,7 @@ In 60 mode, `[smooth60]` also prints a summary of every component class that exe
 
 ## Known limits
 
-- **45 FPS has not run in the game yet.** The schedule, blending and clocks are tested on a stand-in only. What the game must show: effects at the right speed and amount with a step of 1 1/3, and no flicker with two ticks in a row.
+- **45 FPS live-game verification:** the schedule, blending, clocks, scoped effect-step scaling (`1 1/3` / `2 2/3` 60ths), and `shots.py` 45 FPS capture are verified in unit simulations. What still requires live-game verification: confirming in-game `nn::vfx` `.ptcl` particle emission counts and visual steadiness with fractional `1.333` 60ths steps and two consecutive ticks (`T T I`).
 - **World-placed UI icons:** lock-on reticles, alert marks, speech bubbles, and overhead icons still update at 30 Hz and can lag slightly behind the smoothed camera during fast turns.
 - **Restart required:** switching between 30, 45 and 60 applies on the next start. An in-place game reboot preserves the active mode and resets all smoothing caches cleanly.
 - **Platform and game version:** only supported on Windows and Linux x86-64 with game update 1.1.1. On macOS, non-x86-64 builds, or other build IDs, Ceus stays at 30 FPS and hides the setting.
