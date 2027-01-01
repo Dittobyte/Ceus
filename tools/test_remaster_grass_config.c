@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static GrassSettings player = {.vibrance = 100, .wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 200, .ground = true};
@@ -23,6 +24,8 @@ int main(int argc, char **argv) {
     NEAR(g.blade_shade[2], .099f * .17f);
     NEAR(g.tall_sunny[0], .114f * .66f);
     NEAR(g.tall_shade[3], 1.0f);
+    NEAR(g.tall_sunny[3], 1.0f);
+    NEAR(g.tall_blade[3], 1.0f);
     assert(g.eye[0] == 9 && g.eye[2] == 7 && g.body[0][0] == 5);
     NEAR(g.eye[3], 21.44f);
     assert(g.shape[2] == 32 && g.wind[3] == 1750);
@@ -86,18 +89,43 @@ int main(int argc, char **argv) {
         player.speed = 300;
         remaster_grass_config_fill(&g, 6);
         NEAR(g.blade_shade[3], phase + .62831853f);
+        // Verify CEUS_GRASS_WIND_SPEED, CEUS_GRASS_BEND, and CEUS_GRASS_TRANSLUCENCY env overrides.
+#ifdef _WIN32
+        _putenv_s("CEUS_GRASS_WIND_SPEED", "144");
+        _putenv_s("CEUS_GRASS_BEND", "1.75");
+        _putenv_s("CEUS_GRASS_TRANSLUCENCY", "0.45");
+#else
+        setenv("CEUS_GRASS_WIND_SPEED", "144", 1);
+        setenv("CEUS_GRASS_BEND", "1.75", 1);
+        setenv("CEUS_GRASS_TRANSLUCENCY", "0.45", 1);
+#endif
+        remaster_grass_config_fill(&g, 6);
+        NEAR(g.wind[2], 144.0f);
+        NEAR(g.tall_sunny[3], 1.75f);
+        NEAR(g.tall_blade[3], 0.45f);
+#ifdef _WIN32
+        _putenv_s("CEUS_GRASS_WIND_SPEED", "");
+        _putenv_s("CEUS_GRASS_BEND", "");
+        _putenv_s("CEUS_GRASS_TRANSLUCENCY", "");
+#else
+        unsetenv("CEUS_GRASS_WIND_SPEED");
+        unsetenv("CEUS_GRASS_BEND");
+        unsetenv("CEUS_GRASS_TRANSLUCENCY");
+#endif
         return 0;
     }
 
     FILE *fp = fopen("grass.ini", "wb");
     assert(fp);
     fputs("[icelands]\nshade=1 2 bad\nsunny=.8 1 2\nstrength=nan\nwidth=4oops\n"
-          "fade_end=20\nquality=0\ngust_size=0\n[default]\nshade=.1 .2 .3\n"
+          "fade_end=20\nquality=0\ngust_size=0\nbend=1.4\ntranslucency=0.6\n[default]\nshade=.1 .2 .3\n"
           "press=30\n[debug]\nmode=6\nlayers=0x40\n", fp);
     fclose(fp);
     remaster_grass_config_fill(&g, 5);
     NEAR(g.shade[0], .1f * .66f * .90f);
     NEAR(g.sunny[2], 2 * .17f);
+    NEAR(g.tall_sunny[3], 1.4f);
+    NEAR(g.tall_blade[3], 0.6f);
     assert(g.wind[1] == .3f && g.wind[3] == 1750 && g.shape[3] == 1 && g.shape[1] == 30);
     assert(g.shape[2] == 32 && g.debug[2] == 0);
     assert(g.debug[0] == (argc == 2 ? 6 : 1) && g.debug[1] == (argc == 2 ? 64 : 32));

@@ -11,8 +11,11 @@ layout(set = 0, binding = 32) uniform sampler2D heightMap;
 layout(set = 0, binding = 34) uniform sampler2D pressedMap;
 
 #ifndef UNDERGROWTH
+#if !REMASTER_DEPTH
 layout(location = 0) out vec3 colour;
-layout(location = 1) flat out vec4 normalCode;
+layout(location = 1) out vec3 worldNormal;
+layout(location = 2) out vec4 rimData; // xy = blade edge UV, z = backlit rim warmth, w = material flag
+#endif
 invariant gl_Position;
 precise gl_Position;
 
@@ -124,6 +127,14 @@ float surface(vec2 p) {
     return terrain[38].y + terrain[39].y * h;
 }
 
+vec3 terrainNormal(vec2 p) {
+    const float eps = .25;
+    float h0 = surface(p);
+    float hx = surface(p + vec2(eps, 0.));
+    float hz = surface(p + vec2(0., eps));
+    return normalize(vec3(h0 - hx, eps, h0 - hz));
+}
+
 #endif
 void contacts(vec3 p, inout vec2 push, inout float weight) {
     // Prefer the game's signed displacement for all actors. A missing or
@@ -133,10 +144,13 @@ void contacts(vec3 p, inout vec2 push, inout float weight) {
     vec2 size = vec2(textureSize(pressedMap, 0));
     vec2 dx = projection[0].xy * size, dz = projection[2].xy * size;
     if (clip.w > 0. && min(dot(dx, dx), dot(dz, dz)) >= 256. * clip.w * clip.w) {
-        if (any(greaterThan(abs(clip.xy), vec2(clip.w)))) return;
-        vec2 uv = clip.xy / clip.w * vec2(.5, -.5) + .5;
-        push = textureLod(pressedMap, uv, 0.).rg;
-        weight = length(push);
+        if (!any(greaterThan(abs(clip.xy), vec2(clip.w)))) {
+            vec2 uv = clip.xy / clip.w * vec2(.5, -.5) + .5;
+            push = textureLod(pressedMap, uv, 0.).rg;
+            weight = length(push);
+        }
+        // Layer persistent staggered-rebound foot trail behind live pressedMap actors.
+        addTrailStamps(p * 100., p.xz * 100., push, weight);
         return;
     }
     for (int i = 0; i < 16; ++i) {
@@ -144,6 +158,7 @@ void contacts(vec3 p, inout vec2 push, inout float weight) {
         if (foot.w <= 0.) break;
         addFeet(p * 100., foot * 100., vec4(trail.xyz * 100., trail.w), push, weight);
     }
+    addTrailStamps(p * 100., p.xz * 100., push, weight);
 }
 
 #ifndef UNDERGROWTH
@@ -158,7 +173,7 @@ void main() {
 #if REMASTER_TUFTS > 1
     float sector = float(copyIndex) / float(tall ? REMASTER_TUFTS - 1 : REMASTER_TUFTS);
     float direction = (sector + hash(root)) * 6.2831853;
-    float radius = tall ? (copyIndex == 0 ? 0. : .22) : .17 + .055 * hash(root + direction);
+    float radius = tall ? (copyIndex == 0 ? 0. : .18) : .17 + .055 * hash(root + direction);
     root += vec2(cos(direction), sin(direction)) * radius;
 #endif
     float d = distance(vec3(root.x, surface(root), root.y), grass.eye.xyz);
@@ -168,19 +183,30 @@ void main() {
     if (fade > .995) return;
 
     int vertex = gl_VertexIndex % 96;
-    bool keep = (lowBlades & (1u << (vertex / 4))) != 0u;
+    int bladeIdx = vertex / 4;
+    int vInBlade = vertex & 3;
+    bool keep = (lowBlades & (1u << bladeIdx)) != 0u;
     float lod = grass.debug.z < .5 ? 1. : smoothstep(8., 12., d);
     if (!keep && lod >= 1.) return;
     vec4 blade = tuft[vertex];
     float tip = blade.w;
-    // Change only the width at the fold. Both ends stay in place during the transition.
+    // Lower the fold slightly for a fuller root silhouette, and widen surviving LOD blades
+    // smoothly at mid/far distance to preserve coverage without subpixel shimmer.
     if (tip == .45) {
+        float farWiden = keep ? .35 * smoothstep(12., 26., d) : 0.;
         vec2 halfWidth = (blade.xz - tuft[vertex ^ 3].xz) * .5;
-        blade.xz += halfWidth * (keep ? .7 : -1.) * lod;
+        blade.xz += halfWidth * ((keep ? .7 : -1.) * lod + farWiden);
+        blade.y *= .88;
+    } else if (tip > .95) {
+        // Gentle curved tip arch along each blade's natural lean axis.
+        // Tall hiding grass arches wider into unmistakable stealth thicket plumes.
+        vec2 axis = tuft[vertex].xz - tuft[vertex & ~3].xz;
+        blade.xz += axis * (tall ? .22 : .12);
     }
     Meadow m = meadow(tall);
-    float width = (.91 + .49 * hash(seed + 4.)) * grass.shape.w;
-    float height = .41 + 1.37 * mix(hash(seed + 9.), hash(seed + 8.), .25);
+    float bladeRand = hash(seed + float(bladeIdx) * 13.37);
+    float width = (.91 + .49 * hash(seed + 4.)) * grass.shape.w * (tall ? 1.32 : 1.);
+    float height = (.41 + 1.37 * mix(hash(seed + 9.), hash(seed + 8.), .25)) * (.84 + .32 * bladeRand);
     if (tall) {
         // The source height describes a band of cover, not one tallest tip.
         // Lift the shorter blades toward the 48.6 cm tip and keep both outer
@@ -188,10 +214,11 @@ void main() {
         float scale = grass.debug.w > 0. ? grass.debug.w / .486 : 1.65;
         float rim = copyIndex == 0 ? 1. : .98;
         float fill = mix(1., 48.6 / tuft[vertex | 3].y, .55);
-        height = mix(1.04, 1.17, (height - .41) / 1.37) * scale * rim * fill * grass.tall_shade.w;
+        height = mix(1.04, 1.17, clamp((height - .41) / 1.37, 0., 1.)) * scale * rim * fill * grass.tall_shade.w;
         m.lowCut *= .55;
     }
-    height *= abs(source.z);
+    float instScale = abs(source.z);
+    height *= instScale;
     float angle = hash(seed + 22.) * 6.2831853;
     float c = cos(angle), s = sin(angle);
     mat2 rotation = mat2(c, s, -s, c);
@@ -204,12 +231,21 @@ void main() {
         vec2 base = tuft[vertex & ~3].xz;
         vec2 foot = root - source.xy + rotation * base * (.014 * width);
         float rim = smoothstep(.22, .43, length(foot));
+        // Smoothly taper height near path/dirt/rock boundaries (smaller source.z)
+        // and allow subtle soil-peek pockets at clump borders.
+        float edgeTaper = mix(.58, 1., smoothstep(.35, .88, instScale));
+        float soilPeek = mix(.78, 1., smoothstep(.18, .65, cloud(root * .65 + vec2(4.2, 1.9))));
         blade.xz = base * 1.4 + (blade.xz - base) * reach;
         // Keep the 54 cm cap through 200%, then scale it with the slider.
         float cap = (.54 / .486) * max(1., .5 * grass.shade.w);
-        height = min(cap, height * scale * (1.08 - .47 * rim) * grass.shade.w);
+        height = min(cap, height * scale * (1.08 - .47 * rim) * edgeTaper * soilPeek * grass.shade.w);
         m.lowCut *= min(scale, 1.);
     }
+    // Slope-hugging alignment and steep rock/cliff taper so grass never pokes out of rocks.
+    vec3 slopeN = terrainNormal(root);
+    float slopeKeep = smoothstep(.42, .72, slopeN.y);
+    height *= mix(.35, 1., slopeKeep);
+
     // Use one camera distance for the whole tuft, in both depth and colour.
     // Bring each blade back to its own foot as the lens passes through.
     float nearScale = smoothstep(.8, 2.25, d);
@@ -220,14 +256,17 @@ void main() {
     }
     vec2 flatPos = root + rotation * blade.xz * (.01 * width);
     float above = blade.y * height;
-    vec3 p = vec3(flatPos.x, surface(flatPos) + above * .01, flatPos.y);
+    // Gently lean blades along terrain slope normal so clumps hug hillsides naturally.
+    vec2 slopeShift = slopeN.xz * (above * .01 * .32);
+    vec3 p = vec3(flatPos.x + slopeShift.x, surface(flatPos) + above * .01, flatPos.y + slopeShift.y);
 
     float weight = 0., glint = 0.;
     vec2 push = vec2(0.);
+    vec3 motion = vec3(0.);
     if (LAYER(8) && (tip > 0. || grass.debug.x == 5.)) contacts(p, push, weight);
     if (tip > 0.) {
-        vec3 motion = moveBlade(m, p.xz * 100., seed, above, tip, d * 100.,
-                                grass.time.x, push, weight, glint);
+        motion = moveBlade(m, p.xz * 100., seed, above, tip, d * 100.,
+                           grass.time.x, push, weight, glint);
         motion.xy *= mix(reach, 1., min(weight, 1.));
         if (d < 2.25) motion *= nearScale;
         p += motion.xzy * .01;
@@ -260,32 +299,52 @@ void main() {
         colour *= mix(vec3(1.), vec3(.83, .92, .98), tint);
         colour *= 1. - .075 * max(glint, 0.) * tip;
         if (tall) {
-            // Taller neighbours shade the lower fold. Use one value for all
-            // four vertices so the darker blades stay fixed as the wind turns.
+            // Taller, denser stealth thickets: deeper cool interior shadows and
+            // richer emerald/forest-teal contrast against surrounding meadow blades.
             float light = hash(seed + tuft[vertex & ~3].xz);
-            float lower = mix(.38, 1., smoothstep(.2, 1., tip));
-            float shade = mix(.56, 1., smoothstep(.02, .58, light));
-            colour *= mix(lower * shade, 1., .72 * farField);
+            float lower = mix(.26, 1., smoothstep(.18, 1., tip));
+            float shade = mix(.44, 1., smoothstep(.02, .58, light));
+            colour *= mix(lower * shade, 1., .68 * farField);
+            colour *= mix(vec3(.88, .98, 1.04), vec3(.76, .92, .96), tint);
         }
     }
-    normalCode = vec4(127., 255., 254., LAYER(6) ? 67. : 65.);
+
+    // Dynamically rotate/tilt shading normal to follow the terrain slope + bent blade orientation
+    // so sweeping wind waves catch directional sun highlights and darker troughs.
+    vec3 baseN = normalize(mix(vec3(0., 1., 0.), slopeN, .52));
+    vec2 axis = tuft[vertex | 3].xz - tuft[vertex & ~3].xz;
+    vec2 bladeDir = rotation * normalize(axis + vec2(1e-4, 0.));
+    vec2 bendTilt = motion.xy / max(above, 14.0);
+    float tiltGain = mix(.85, .55, farField) * smoothstep(0., 1., tip);
+    vec3 bentN = normalize(baseN
+        + vec3(bendTilt.x, 0., bendTilt.y) * tiltGain
+        + vec3(bladeDir.x, 0., bladeDir.y) * (.14 * (1. - farField) * tip));
+    // Keep normal dome-biased upward so backfaces never collapse to black.
+    bentN = normalize(vec3(bentN.x, max(bentN.y, .38), bentN.z));
     if (!LAYER(3)) {
-        vec2 axis = tuft[(vertex | 3)].xz - tuft[vertex & ~3].xz;
-        vec2 n = rotation * normalize(axis);
-        // Pack the diagnostic blade normal as two 12-bit octahedral coordinates.
-        vec2 oct = vec2(n.x, .35) / (abs(n.x) + .35 + abs(n.y));
-        if (n.y <= 0.) oct = (1. - abs(oct.yx)) * vec2(n.x < 0. ? -1. : 1., 1.);
-        uvec2 bits = uvec2(roundEven((oct + 1.) * 2047.));
-        normalCode.xyz = vec3(bits.x >> 4, ((bits.x & 15u) << 4) | (bits.y >> 8), bits.y & 255u);
+        bentN = normalize(vec3(bladeDir.x, .35, bladeDir.y));
     }
+    worldNormal = bentN;
+
+    // Warm rim/edge translucency on thin backlit blade edges only (suppressed in shadow
+    // because it modulates linear G-buffer albedo rather than additive emission).
+    vec3 sunDir = grass.sun_dir.w > 0. ? normalize(grass.sun_dir.xyz) : normalize(vec3(.45, .80, .38));
+    float sunPower = grass.sun_dir.w > 0. ? clamp(grass.sun_dir.w, 0., 1.) : 1.;
+    vec3 viewDir = normalize(p - grass.eye.xyz);
+    float backlit = pow(clamp(dot(viewDir, sunDir), 0., 1.), 3.0);
+    float transStrength = grass.time.w > .5 ? clamp(grass.tall_blade.w, 0., 2.) : 1.;
+    float rimWarmth = backlit * sunPower * transStrength * .58 * (1. - .65 * farField) * (1. - clamp(weight, 0., 1.));
+    float edgeU = (vInBlade == 1) ? -1. : (vInBlade == 2 ? 1. : 0.);
+    rimData = vec4(edgeU, tip, LAYER(4) ? rimWarmth : 0., LAYER(6) ? 67. : 65.);
+
     int debug = int(grass.debug.x);
-    if (debug == 1) colour = vec3(1., 0., 1.);
+    if (debug == 1) { colour = vec3(1., 0., 1.); rimData.z = 0.; }
     // Linear white clips even halfway up a blade in the midday sun.
-    if (debug == 2) colour = vec3(.36 * tip * tip);
-    if (debug == 3) colour = vec3(.015 + .28 * mod(floor(p.x) + floor(p.z), 2.));
-    if (debug == 4) colour = tall ? vec3(1., 0., 1.) : vec3(0., 1., 1.);
-    if (debug == 5) colour = vec3(min(weight, 1.), 0., 0.);
-    if (debug == 6) colour = vec3(.09 * (1. + glint) * (1. + glint));
+    if (debug == 2) { colour = vec3(.36 * tip * tip); rimData.z = 0.; }
+    if (debug == 3) { colour = vec3(.015 + .28 * mod(floor(p.x) + floor(p.z), 2.)); rimData.z = 0.; }
+    if (debug == 4) { colour = tall ? vec3(1., 0., 1.) : vec3(0., 1., 1.); rimData.z = 0.; }
+    if (debug == 5) { colour = vec3(min(weight, 1.), 0., 0.); rimData.z = 0.; }
+    if (debug == 6) { colour = vec3(.09 * (1. + glint) * (1. + glint)); rimData.z = 0.; }
 #endif
 }
 #endif

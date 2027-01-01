@@ -249,7 +249,9 @@ def run_shader_compilation_checks() -> None:
                 compile_glsl(glslang, "vert", src, f"grass_k{kind}_d{depth}", folder)
                 compiled += 1
         for depth in (0, 1):
-            src = expand_after_version(grass_frag, f"#define REMASTER_DEPTH {depth}\n", {})
+            src = expand_after_version(
+                grass_frag, f"#define REMASTER_DEPTH {depth}\n", {'#include "grass_common.glsl"': grass_common}
+            )
             compile_glsl(glslang, "frag", src, f"grass_frag_d{depth}", folder)
             compiled += 1
 
