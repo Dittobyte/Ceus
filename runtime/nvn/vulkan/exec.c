@@ -17,6 +17,7 @@
 #endif
 
 #include "../../kernel.h"
+#include "../../hook.h"
 #include "shaders.h"
 #include "shader_replace.h"
 #include "vk.h"
@@ -1820,11 +1821,10 @@ static int content_extent(int e, bool scalable, float sc, float al) {
 
 static bool heap_whole_userptr(void);
 static void light_apply_pending(void);  // (light.inc)
-static void water_apply_pending(void);
+static void light_forget(NvnTexture *t);
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
-    water_apply_pending();  // (the water drawn: its reflections)
     light_apply_pending();  // (painted light: the sun share after the lighting, the look after the tone map)
     if (dl_on == 2) renderer_flush();  // (CEUS_VK_DEVLOST_TRACE=2: each pass its own submission)
     else {
@@ -3980,8 +3980,12 @@ static void grass_free_leaf(void) {
 }
 
 static void particles_shutdown(void);
+static void flowers_shutdown(void);
+static bool flowers_ubo_span(VkSpan *out, size_t *bytes);
+static bool flowers_atlas_info(VkDescriptorImageInfo *out);
 void vk_grass_shutdown(void) {
     veg_shutdown();
+    flowers_shutdown();
     particles_shutdown();
     grass_free_leaf();
 }
@@ -4531,6 +4535,7 @@ void vk_exec_texture_destroyed(NvnTexture *t) {
     for (int i = 0; i < nsnaps; i++) if (snaps[i].key == t) snaps[i].key = NULL;
     for (int i = 0; i < 2; i++) if (hdr_snaps[i].shown == t) hdr_snaps[i].shown = NULL;
     if (hdr_game && hdr_game == t->backend) hdr_game = NULL;
+    light_forget(t);
     if (mv_depth == t) mv_depth = NULL;
 }
 void vk_alias_reset(void) { naliases = 0; }  // (reboot: every texture goes)
@@ -8740,12 +8745,6 @@ static void draw_(CmdRec *r, bool indexed) {
                     if (v.size >= 64 && off <= v.size-64) vertices = tex_hash_full((const uint8_t *)(uintptr_t)v.addr + off,64);
                 }
                 vd.part = (RemasterPart){remaster_flower_match(vs,fs_hash,albedo,count,shadow,vertices),TREE_ALL,shadow,false};
-                if (!tree && g_flowers.active && remaster_flower_is_decorative_model(vd.part.model)) {
-                    flower_model = vd.part.model;
-                    flower_records = (const uint8_t *)(uintptr_t)transforms.addr + stride * vd.first;
-                    flower_count = vd.count;
-                    flower_pass = vd.part.pass;
-                }
             }
             // Static fallen wood uses the object's transform. Buffer 9
             // can still hold matrices left over from a previous tree draw.
@@ -8770,12 +8769,19 @@ static void draw_(CmdRec *r, bool indexed) {
             uint64_t end = (uint64_t)vd.first + vd.count;
             unsigned stride = tree ? 64 : 16;
             if (vd.part.model && transforms.addr && end <= transforms.size / stride &&
-                end <= (tree ? CVM_MAX_WORLD : CVM_MAX_DETAIL) && veg_texture(kind)) {
-                vd.detail = (const uint8_t *)(uintptr_t)transforms.addr + stride*vd.first;
-                vd.model = veg_model(kind,vd.part.model);
-                if (tree && vd.model && !remaster_split(&veg_batch,vd.detail,vd.count,veg_frame[kind].eye,
-                       veg_levels(vd.model,vd.part.pass==1),vd.part.pass==1,veg_steps(vd.model,vd.part.pass==1))) vd.model = NULL;
-                if (vd.model && !veg_prepare(&vd)) vd.model = NULL;
+                end <= (tree ? CVM_MAX_WORLD : CVM_MAX_DETAIL)) {
+                if (!tree && g_flowers.active && remaster_flower_is_decorative_model(vd.part.model)) {
+                    flower_model = vd.part.model;
+                    flower_records = (const uint8_t *)(uintptr_t)transforms.addr + stride * vd.first;
+                    flower_count = vd.count;
+                    flower_pass = vd.part.pass;
+                } else if (veg_texture(kind)) {
+                    vd.detail = (const uint8_t *)(uintptr_t)transforms.addr + stride*vd.first;
+                    vd.model = veg_model(kind,vd.part.model);
+                    if (tree && vd.model && !remaster_split(&veg_batch,vd.detail,vd.count,veg_frame[kind].eye,
+                           veg_levels(vd.model,vd.part.pass==1),vd.part.pass==1,veg_steps(vd.model,vd.part.pass==1))) vd.model = NULL;
+                    if (vd.model && !veg_prepare(&vd)) vd.model = NULL;
+                }
             }
         }
     }
@@ -8801,7 +8807,6 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
-    if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
     VkImageView water_depth = remaster_depth_active ? remaster_depth_before(pr) : VK_NULL_HANDLE;
     // (gfast) The copies into the device-local heap copy, and a storing draw's copy back, may not be recorded inside a
     // render pass: end whatever pass is open (begin_pass below reopens it with LOAD ops, its contents kept), record them
@@ -9336,7 +9341,12 @@ static void draw_(CmdRec *r, bool indexed) {
 
     uint64_t prof_t2_ = prof ? SDL_GetTicksNS() : 0;
     bool ind_ok = !indexed && native;
-    if (pr->vegetation) {
+    if (flower_ready) {
+        flowers_draw(cb, &flower_draw, pp, &vl);
+        vk_perf_bind_filter_forget(&ss_ds);
+        vk_perf_frag_forget(&frag_skip);
+        if (prof) prof_vtx += SDL_GetTicksNS() - prof_t2_;
+    } else if (pr->vegetation) {
         veg_draw(cb,&vd);
         if (prof) prof_vtx += SDL_GetTicksNS() - prof_t2_;
     } else {
@@ -10816,6 +10826,513 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
+}
+
+// d: an image like s (its format and size: made again when they change); copies s's aspect (colour or depth) into it
+static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) {
+    if (d->image && (d->width != s->width || d->height != s->height || d->format != s->format)) {
+        vk_views_forget(d);
+        vk_defer_image(d->image, d->mem);
+        d->image = VK_NULL_HANDLE;
+        d->mem = VK_NULL_HANDLE;
+    }
+    if (!d->image) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = s->format,
+                                .extent = {s->width, s->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL) != VK_SUCCESS) { d->image = VK_NULL_HANDLE; return false; }
+        d->format = s->format; d->width = s->width; d->height = s->height; d->depth = 1; d->layers = 1; d->levels = 1;
+        d->samples = 1; d->aspect = s->aspect; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(vk_cmd(), d->image, d->aspect);
+    }
+    VkImageCopy c = {.srcSubresource = {aspect, 0, 0, 1}, .dstSubresource = {aspect, 0, 0, 1}, .extent = {s->width, s->height, 1}};
+    rec_CmdCopyImage(vk_cmd(), s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    return true;
+}
+
+static TexBackend remaster_depth;
+
+static void remaster_depth_frame(bool water_enabled) {
+    static int enabled = -1;
+    if (water_enabled && enabled < 0) {
+        const char *e = getenv("CEUS_REMASTER_DEPTH");
+        enabled = !e || strcmp(e, "0") != 0;
+    }
+    remaster_depth_active = water_enabled && enabled && remaster_revision();
+    if (!remaster_depth_active && remaster_depth.image) {
+        vk_views_forget(&remaster_depth);
+        vk_defer_image(remaster_depth.image, remaster_depth.mem);
+        remaster_depth = (TexBackend){0};
+    }
+}
+
+// The surface writes depth. Save the opaque scene before the first such draw,
+// even if its replacement pipeline is still compiling. Only the replacement's
+// descriptor changes. The game's smaller image and its other readers stay intact.
+static VkImageView remaster_depth_before(Prog *pr) {
+    if (!st.rt.depth || !pr->fi || pr->fi->ntex <= 3 || pr->fi->tex[3].handle_offset != 0xa8 ||
+        pr->fi->tex[3].type != TEXTYPE_2D || !remaster_fragment(pr->hash[1], pr->fi->msl))
+        return VK_NULL_HANDLE;
+    NvnTexture *small = shader_texture_object(1, &pr->fi->tex[3]);
+    TexBackend *db = st.rt.depth->backend;
+    if (!small || !renderer_format_is_depth(small->format) || !db || !db->image || db->samples != 1 ||
+        !(db->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || db->layers != 1 || db->depth != 1 ||
+        (st.rt.has_dview && (st.rt.dview.setmask & 1) && st.rt.dview.base_level))
+        return VK_NULL_HANDLE;
+
+    static uint64_t frame = UINT64_MAX;
+    static VkImage source;
+    if (frame != remaster_frame_id) {
+        frame = remaster_frame_id;
+        source = VK_NULL_HANDLE;
+        gp_mark(vk_cmd(), "remaster water depth %ux%u", db->width, db->height);
+        vk_end_pass();
+        vk_full_barrier(vk_cmd());
+        // begin_pass supplies the transfer-write to shader-read barrier.
+        if (water_copy(&remaster_depth, db, VK_IMAGE_ASPECT_DEPTH_BIT)) source = db->image;
+        gp_mark(vk_cmd(), "after remaster water depth");
+        static bool logged;
+        if (!logged) {
+            LOG("[remaster] water depth %ux%u -> %ux%u%s\n", small->width, small->height, db->width, db->height,
+                source ? "" : " (allocation failed, using original)");
+            logged = true;
+        }
+    }
+    if (source != db->image) return VK_NULL_HANDLE;
+    return vk_image_view(&remaster_depth, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, (VkComponentMapping){0}, VK_IMAGE_ASPECT_DEPTH_BIT);
+}
+
+// The lighting shader's texture i: its pool entry (as texture_info resolves it), or NULL
+static NvnTexEntry *shader_tex_entry(ShaderInfo *si, int i) {
+    if (!si || i >= si->ntex) return NULL;
+    int slot = ((int)si->tex[i].handle_offset - 0x20) / 8;
+    uint64_t h = (slot >= 0 && slot < 32) ? st.tex[1][slot] : 0;
+    uint32_t tic = h & 0xFFFFF;
+    if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return NULL;
+    NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
+    return e->tex ? e : NULL;
+}
+
+#include "light.inc"
+
+static void light_forget(NvnTexture *t) {
+    if (light.lit == t) light.lit = NULL;
+    if (light.picture == t) light.picture = NULL;
+}
+
+// The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
+// size in the window (its crop is drawn into the viewport).
+static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
+    VkImageView v = raw_view(b);
+    bool smaa = g_settings.antialias == AA_SMAA && g_settings.taa == 0;
+    uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
+    if (ow > 16384) ow = 16384;
+    if (oh > 16384) oh = 16384;
+    uint32_t cw = (uint32_t)lroundf(b->width * fx), ch = (uint32_t)lroundf(b->height * fy);  // (the contents' size)
+    bool fsr = g_settings.upscaler == UPSCALE_FSR1 && (ow > cw + 1 || oh > ch + 1);  // (an upscale only)
+    *upscaled = fsr;
+    // Internal resolution above the window's: the present's one bilinear tap reads at most 2 x 2 source texels per
+    // window pixel - all of them at 2x, 1 in 9 at 3x (its centre: no anti-aliasing at all), 4 in 16 at 4x - so the
+    // higher resolutions looked worse than 2x. A box filter over each window pixel's whole footprint instead.
+    bool down = !fsr && ow && oh && (ow + 1 < cw || oh + 1 < ch);
+    *upscaled = fsr || down;  // (the result fills the window: no contents' scale left for the present)
+    // The Sharpening setting (FSR 1's RCAS, settings.h SHARPEN_*): RCAS's strength in stops (0: strongest; < 0: none). Auto:
+    // AMD's default 0.2 after an FSR upscale only, as before; Low / Medium / High also after the box downscale or on
+    // the image at its own size.
+    static const float stops[SHARPEN_N] = {0.2f, -1, 1.0f, 0.5f, 0.1f};
+    int sm = g_settings.sharpen >= 0 && g_settings.sharpen < SHARPEN_N ? g_settings.sharpen : SHARPEN_AUTO;
+    float sharp = sm == SHARPEN_AUTO && !fsr ? -1 : stops[sm];
+    if (!smaa && !fsr && !down && sharp < 0) return v;
+    extern void vk_frame_suspend(void);
+    extern void vk_frame_resume(void);
+    vk_frame_suspend();
+    if (smaa) {  // SMAA 1x: luma edges -> blending weights -> neighbourhood blending
+        float w = (float)b->width, h = (float)b->height;
+        float m[8] = {1.0f / w, 1.0f / h, w, h};
+        TexBackend *edges = post_image(0, b->width, b->height), *weights = post_image(1, b->width, b->height);
+        TexBackend *out = post_image(2, b->width, b->height);
+        // Dynamic resolution: only the contents' part, and 64 pixels past it (the edge searches reach 2 x 16 pixels, so
+        // the contents' pixels never read past it) - the window step's cost then scales with the factor like the game's
+        post_area_w = cw + 64, post_area_h = ch + 64;
+        // (g_vk.smaa_stencil, integrated GPUs) the weights only where the edge pass found edges (its shader discards
+        // the others), as SMAA's reference integration does with a stencil
+        TexBackend *sten = g_vk.smaa_stencil ? smaa_stencil_image(cb, b->width, b->height) : NULL;
+        VkImageView in[3] = {v};
+        post_pass_ex(cb, "smaa_edge.frag", in, 1, edges, m, true, sten, 1);
+        VkImageView wi[3] = {post_view(edges), smaa_lut(0), smaa_lut(1)};
+        post_pass_ex(cb, "smaa_weight.frag", wi, 3, weights, m, true, sten, 2);
+        VkImageView bi[3] = {v, post_view(weights)};
+        post_pass(cb, "smaa_blend.frag", bi, 2, out, m, false);
+        post_area_w = post_area_h = 0;
+        v = post_view(out);
+    }
+    if (fsr) {
+        float iw = (float)cw, ih = (float)ch;  // (EASU fetches texels of the contents: a larger texture needs no uv scale)
+        TexBackend *e = post_image(3, ow, oh), *r = post_image(4, ow, oh);
+        float pe[8] = {iw / ow, ih / oh, 0.5f * iw / ow - 0.5f, 0.5f * ih / oh - 0.5f, iw, ih};
+        VkImageView ei[3] = {v};
+        post_pass(cb, "easu.frag", ei, 1, e, pe, false);
+        v = post_view(e);
+        if (sharp >= 0) {
+            float pr[8] = {exp2f(-sharp), 0, 0, 0, (float)ow, (float)oh};
+            VkImageView ri_[3] = {v};
+            post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
+            v = post_view(r);
+        }
+    }
+    if (down) {
+        float pd[8] = {(float)cw / ow, (float)ch / oh, (float)cw, (float)ch};  // (the contents: Dynamic resolution)
+        TexBackend *d = post_image(5, ow, oh);
+        VkImageView di[3] = {v};
+        post_pass(cb, "boxdown.frag", di, 1, d, pd, false);
+        v = post_view(d);
+    }
+    if (sharp >= 0 && !fsr) {  // (after the box downscale: at the window's size; else the contents' part of the image)
+        uint32_t sw = down ? ow : cw, sh = down ? oh : ch;
+        TexBackend *r = down ? post_image(4, ow, oh) : post_image(6, b->width, b->height);
+        float pr[8] = {exp2f(-sharp), 0, 0, 0, (float)sw, (float)sh};  // (RCAS reads clamped to the contents)
+        VkImageView ri_[3] = {v};
+        post_area_w = sw, post_area_h = sh;
+        post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
+        post_area_w = post_area_h = 0;
+        v = post_view(r);
+    }
+    vk_full_barrier(cb);
+    vk_frame_resume();
+    {
+        static uint32_t piw, pih, pow_, poh;
+        static int psm = -1, pfs = -1, pdn = -1;
+        static float psh = -2;
+        if (b->width != piw || b->height != pih || ow != pow_ || oh != poh || smaa != psm || fsr != pfs || down != pdn || sharp != psh)
+            LOG("[post] %ux%u%s%s%s -> %ux%u, sharpening %.1f\n", b->width, b->height, smaa ? " smaa" : "", fsr ? " fsr1" : "",
+                down ? " box" : "", ow, oh, sharp);
+        piw = b->width; pih = b->height; pow_ = ow; poh = oh; psm = smaa; pfs = fsr; pdn = down; psh = sharp;
+    }
+    return v;
+}
+
+// Inside the window image's rendering (device.c vk_frame_begin): the game image into (vx, vy, vw, vh).
+void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh, const float pv[8]) {
+    if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    // Dynamic: the image occupies the top-left part of the texture; FSR maps that part to its whole output, otherwise
+    // the present samples the part
+    float fx = b->scalable && b->ax > 0 ? b->sx / b->ax : 1, fy = b->scalable && b->ay > 0 ? b->sy / b->ay : 1;
+    if (g_vk.hdr) {  // (vk_hdr_encode: where the game image is, to find its HUD)
+        hdr_game = b;
+        float g[12] = {vx, vy, vw > 0 ? 1 / vw : 0, vh > 0 ? 1 / vh : 0, pv[4] * fx, pv[5] * fy, pv[6] * fx, pv[7] * fy, pv[0]};
+        memcpy(hdr_place, g, sizeof hdr_place);
+    }
+    bool upscaled = false;
+    VkImageView src = post_process(cb, b, fx, fy, pv[6] > 0 ? vw / pv[6] : vw, pv[7] > 0 ? vh / pv[7] : vh, &upscaled);
+    float pvc[8];
+    memcpy(pvc, pv, sizeof pvc);
+    if (!upscaled) { pvc[4] *= fx; pvc[5] *= fy; pvc[6] *= fx; pvc[7] *= fy; }
+    pv = pvc;
+    VkPipeline p = present_pipeline(g_vk.sc_format);
+    VkDescriptorSet ds = vk_alloc_set(present_set_layout);
+    VkDescriptorImageInfo ii = {vk_default_sampler(true), src, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    rec_UpdateDescriptorSets(1, &w);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_layout, 0, 1, &ds, 0, NULL);
+    VkViewport vp = {vx, vy, vw, vh, 0, 1};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    float pc[12];
+    memcpy(pc, pv, 32);
+    screen_filter_params(pc + 8);
+    rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
+    rec_CmdSetViewport(cb, 0, 1, &full);
+}
+
+// Frame Generation presentation draw (device.c backend_present_now):
+// interpolates between prev and curr with HUD decoupling mask to eliminate ghosting on UI.
+void vk_framegen_draw(VkCommandBuffer cb, TexBackend *prev, TexBackend *curr, float vx, float vy, float vw, float vh, const float pv[8], float blend) {
+    if (!prev || !curr || !prev->image || !curr->image) return;
+    static VkPipelineLayout layout;
+    static VkDescriptorSetLayout dsl;
+    static VkPipeline pipe;
+    static VkFormat pipe_fmt;
+    if (!layout) {
+        VkDescriptorSetLayoutBinding bd[4];
+        for (uint32_t i = 0; i < 4; i++)
+            bd[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = bd};
+        VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dsl));
+        VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
+        VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+                                         .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
+        VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &layout));
+    }
+    if (!pipe || pipe_fmt != g_vk.sc_format) {
+        VkPipelineShaderStageCreateInfo stages[2] = {
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
+             .module = vk_builtin_shader("post.vert"), .pName = "main"},
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+             .module = vk_builtin_shader("framegen.frag"), .pName = "main"}};
+        VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                                                     .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        VkPipelineViewportStateCreateInfo vs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+        VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                                                     .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1};
+        VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                                                   .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineColorBlendAttachmentState cba = {.colorWriteMask = 0xF};
+        VkPipelineColorBlendStateCreateInfo cbs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1,
+                                                   .pAttachments = &cba};
+        VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        uint32_t ndyn = 2;
+        fullscreen_vertex_dyn(dyn, &ndyn, 3);
+        VkPipelineDynamicStateCreateInfo dy = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = ndyn, .pDynamicStates = dyn};
+        VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1,
+                                            .pColorAttachmentFormats = &g_vk.sc_format};
+        VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
+                                           .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
+                                           .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
+                                           .pColorBlendState = &cbs, .pDynamicState = &dy, .layout = layout};
+        VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipe));
+        pipe_fmt = g_vk.sc_format;
+    }
+    TexBackend *s_prev = hdr_snap_of(prev);
+    TexBackend *s_curr = hdr_snap_of(curr);
+    VkImageView prev_v = raw_view(prev), curr_v = raw_view(curr);
+    VkImageView sprev_v = s_prev ? post_view(s_prev) : prev_v;
+    VkImageView scurr_v = s_curr ? post_view(s_curr) : curr_v;
+
+    VkDescriptorSet set = vk_alloc_set(dsl);
+    VkSampler lin = vk_default_sampler(true);
+    VkDescriptorImageInfo ii[4] = {{lin, prev_v, VK_IMAGE_LAYOUT_GENERAL},
+                                   {lin, curr_v, VK_IMAGE_LAYOUT_GENERAL},
+                                   {lin, sprev_v, VK_IMAGE_LAYOUT_GENERAL},
+                                   {lin, scurr_v, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[4];
+    for (uint32_t i = 0; i < 4; i++)
+        wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+                                       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[i]};
+    rec_UpdateDescriptorSets(4, wr);
+
+    float fx = curr->scalable && curr->ax > 0 ? curr->sx / curr->ax : 1;
+    float fy = curr->scalable && curr->ay > 0 ? curr->sy / curr->ay : 1;
+    float pc[16] = {0};
+    pc[0] = vx; pc[1] = vy; pc[2] = vw > 0 ? 1.0f / vw : 0; pc[3] = vh > 0 ? 1.0f / vh : 0;
+    pc[4] = pv[4] * fx; pc[5] = pv[5] * fy; pc[6] = pv[6] * fx; pc[7] = pv[7] * fy;
+    pc[8] = blend; // cfg.x
+    pc[9] = 0; pc[10] = 0; pc[11] = 0;
+    pc[12] = 0; pc[13] = 0;
+    pc[14] = (s_prev && s_curr && fset.hud_decoupling) ? 1.0f : 0.0f; // flags.z (HUD decoupling active)
+    pc[15] = pv[0]; // flags.w (flip)
+
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
+    VkViewport vp = {vx, vy, vw, vh, 0, 1};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    VkRect2D sc = {{0, 0}, g_vk.sc_extent};
+    rec_CmdSetScissor(cb, 0, 1, &sc);
+    rec_CmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64, pc);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    VkViewport full = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
+    rec_CmdSetViewport(cb, 0, 1, &full);
+}
+
+// (hdr_snaps above) t's image now -> its copy: the copy keeps t's format, read raw like t (raw_view)
+static void hdr_snapshot(NvnTexture *t) {
+    if (!t || !t->backend) return;
+    TexBackend *b = t->backend;
+    if (!b->image || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT || b->levels != 1 || b->layers != 1 || b->samples > 1) return;
+    static int next;
+    int k = hdr_snaps[0].shown == t ? 0 : hdr_snaps[1].shown == t ? 1 : !hdr_snaps[0].shown ? 0 : !hdr_snaps[1].shown ? 1 : (next ^= 1);
+    hdr_snaps[k].shown = t;
+    TexBackend *d = &hdr_snaps[k].img;
+    VkFormat f = b->format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : b->format == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : b->format;
+    if (d->image && (d->width != b->width || d->height != b->height || d->format != f)) {
+        vk_views_forget(d);
+        vk_defer_image(d->image, d->mem);
+        d->image = VK_NULL_HANDLE;
+        d->mem = VK_NULL_HANDLE;
+    }
+    if (!d->image) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
+                                .extent = {b->width, b->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL) != VK_SUCCESS) { d->image = VK_NULL_HANDLE; return; }
+        d->format = f; d->width = b->width; d->height = b->height; d->depth = 1; d->layers = 1; d->levels = 1;
+        d->samples = 1; d->aspect = VK_IMAGE_ASPECT_COLOR_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(vk_cmd(), d->image, d->aspect);
+    }
+    vk_end_pass();
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .extent = {b->width, b->height, 1}};
+    rec_CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_full_barrier(cb);
+}
+
+// HDR output (Settings > HDR; device.c vk_frame_end): the window's SDR image (sdr; base: its copy from before the
+// overlay, or none) -> the window's HDR image (dst, g_vk.hdr_format) through hdr.frag. Its push constants: the game
+// image's place in the window and its uv crop (vk_present_draw), paper white / 80, peak / paper white, the knee
+// (CEUS_HDR_KNEE, linear; 0.45), and the flags. Without the game's picture before its HUD (the start screen, no
+// snapshot yet) nothing is brightened: all of it at paper white.
+void vk_hdr_encode(VkCommandBuffer cb, VkImageView sdr, VkImageView base, VkImageView dst) {
+    static VkPipelineLayout layout;
+    static VkDescriptorSetLayout dsl;
+    static VkPipeline pipe;
+    static VkFormat pipe_fmt;
+    if (!layout) {
+        VkDescriptorSetLayoutBinding bd[4];
+        for (uint32_t i = 0; i < 4; i++)
+            bd[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = bd};
+        VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dsl));
+        VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
+        VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+                                         .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
+        VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &layout));
+    }
+    if (!pipe || pipe_fmt != g_vk.hdr_format) {  // (an old one may still be in flight: kept, a few per session at most)
+        VkPipelineShaderStageCreateInfo stages[2] = {
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
+             .module = vk_builtin_shader("post.vert"), .pName = "main"},
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+             .module = vk_builtin_shader("hdr.frag"), .pName = "main"}};
+        VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                                                     .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        VkPipelineViewportStateCreateInfo vs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+        VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                                                     .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1};
+        VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                                                   .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineColorBlendAttachmentState cba = {.colorWriteMask = 0xF};
+        VkPipelineColorBlendStateCreateInfo cbs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1,
+                                                   .pAttachments = &cba};
+        VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        uint32_t ndyn = 2;
+        fullscreen_vertex_dyn(dyn, &ndyn, 3);
+        VkPipelineDynamicStateCreateInfo dy = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = ndyn, .pDynamicStates = dyn};
+        VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1,
+                                            .pColorAttachmentFormats = &g_vk.hdr_format};
+        VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
+                                           .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
+                                           .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
+                                           .pColorBlendState = &cbs, .pDynamicState = &dy, .layout = layout};
+        VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipe));
+        pipe_fmt = g_vk.hdr_format;
+    }
+    TexBackend *game = hdr_game;
+    hdr_game = NULL;  // (this frame's only: the start screen draws no game image)
+    TexBackend *sb = game ? hdr_snap_of(game) : NULL;
+    VkImageView shown_v = sb ? raw_view(game) : VK_NULL_HANDLE, scene_v = shown_v ? post_view(sb) : VK_NULL_HANDLE;
+    static float knee = -1;
+    if (knee < 0) knee = ENV("CEUS_HDR_KNEE") ? (float)atof(ENV("CEUS_HDR_KNEE")) : 0.45f;
+    if (knee < 0 || knee > 0.95f) knee = 0.45f;
+    float paper = (float)g_settings.hdr_paper, peak = (float)g_settings.hdr_peak;
+    float pc[16];
+    memcpy(pc, hdr_place, 8 * sizeof(float));
+    pc[8] = paper / 80, pc[9] = peak > paper ? peak / paper : 1, pc[10] = knee, pc[11] = 0;
+    pc[12] = g_vk.hdr_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, pc[13] = base != VK_NULL_HANDLE, pc[14] = scene_v != VK_NULL_HANDLE;
+    pc[15] = hdr_place[8] > 0.5f;
+    VkDescriptorSet set = vk_alloc_set(dsl);
+    VkSampler lin = vk_default_sampler(true);
+    VkDescriptorImageInfo ii[4] = {{lin, sdr, VK_IMAGE_LAYOUT_GENERAL}, {lin, base ? base : sdr, VK_IMAGE_LAYOUT_GENERAL},
+                                   {lin, scene_v ? shown_v : sdr, VK_IMAGE_LAYOUT_GENERAL},
+                                   {lin, scene_v ? scene_v : sdr, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[4];
+    for (uint32_t i = 0; i < 4; i++)
+        wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+                                       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[i]};
+    rec_UpdateDescriptorSets(4, wr);
+    VkExtent2D ext = g_vk.sc_extent;
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dst,
+                                    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, ext}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    rec_CmdBeginRendering(cb, &ri);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
+    VkViewport vp = {0, 0, (float)ext.width, (float)ext.height, 0, 1};
+    VkRect2D sc = {{0, 0}, ext};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    rec_CmdSetScissor(cb, 0, 1, &sc);
+    rec_CmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64, pc);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    rec_CmdEndRendering(cb);
+}
+
+// Screenshot of a game texture (presented crop applied to build/frame_* shots), via the present shader into RGBA8.
+// Only the part its contents occupy (Dynamic resolution: the top-left part; the rest holds older frames).
+void renderer_save_texture_tex(TexBackend *b, const char *path) {
+    if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    extern const float *vk_shot_crop(void);
+    float crop[4] = {0, 0, 1, 1};
+    if (strstr(path, "frame_")) memcpy(crop, vk_shot_crop(), sizeof crop);
+    float fx = (float)content_extent((int)b->width, b->scalable, b->sx, b->ax) / (float)b->width;
+    float fy = (float)content_extent((int)b->height, b->scalable, b->sy, b->ay) / (float)b->height;
+    crop[0] *= fx; crop[1] *= fy; crop[2] *= fx; crop[3] *= fy;
+    uint32_t w = (uint32_t)(b->width * crop[2]), h = (uint32_t)(b->height * crop[3]);
+    if (!w || !h) return;
+    vk_end_pass();
+    // (an sRGB texture sampled decodes to linear: written back through an sRGB target, the PNG holds its own bytes -
+    // what a texture dump / HD pack wants. RGBA8 sRGB images are read raw already: raw_view.)
+    VkFormat of = vk_format_is_srgb(b->format) && b->format != VK_FORMAT_R8G8B8A8_SRGB && b->format != VK_FORMAT_B8G8R8A8_SRGB
+                ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    VkImage img;
+    VmaAllocation mem;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = of,
+                            .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL));
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    vk_image_init_layout(cb, img, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = img, .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                 .format = of, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkImageView tv;
+    VK_CHECK(vkCreateImageView(g_vk.dev, &vci, NULL, &tv));
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = tv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    rec_CmdBeginRendering(cb, &ri);
+    VkPipeline p = present_pipeline_ex(of, strstr(path, "textures/") != NULL);  // (dumps keep their alpha)
+    VkDescriptorSet ds = vk_alloc_set(present_set_layout);
+    VkDescriptorImageInfo ii = {vk_default_sampler(true), raw_view(b), VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    rec_UpdateDescriptorSets(1, &wr);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_layout, 0, 1, &ds, 0, NULL);
+    VkViewport vp = {0, 0, (float)w, (float)h, 0, 1};
+    VkRect2D sc = {{0, 0}, {w, h}};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    rec_CmdSetScissor(cb, 0, 1, &sc);
+    float pv[12] = {renderer_origin_lower_left() && !strstr(path, "window") ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
+    if (strstr(path, "frame_")) screen_filter_params(pv + 8);  // (shots of the game image: as shown)
+    rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pv);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    rec_CmdEndRendering(cb);
+    vk_full_barrier(cb);
+    VkSpan out = vk_readback((uint64_t)w * h * 4);
+    VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
+    rec_CmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+    renderer_flush();
+    vk_save_png(path, out.ptr, w, h);
+    vkDestroyImageView(g_vk.dev, tv, NULL);
+    vmaDestroyImage(g_vk.vma, img, mem);
 }
 
 // ================================================================== executor (renderer.m exec_list)

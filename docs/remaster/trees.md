@@ -22,6 +22,7 @@ remaster = 1
 remaster_trees = 1
 remaster_flowers = 0
 remaster_tree_density = 100
+remaster_tree_sway = 100
 remaster_debris_amount = 100
 remaster_undergrowth_amount = 100
 remaster_undergrowth_distance = 12
@@ -137,18 +138,22 @@ Weather multiplies wind strength via `remaster_trees_weather_wind(weather)`:
 | Fog, Drought | `0.65x` |
 | Sunny (default) | `1.00x` |
 | Cloudy | `1.25x` |
-| Rain, Snow | `1.75x` |
-| Rainstorm, Snowstorm | `2.60x` |
+| Rain, Snow | `1.40x` |
+| Rainstorm, Snowstorm | `1.75x` |
 
 ### Controls and `trees.ini` tunables
 
-- `CEUS_TREE_SWAY` (float, default `1.0`, clamped `[0.0, 4.0]`): global sway
-  multiplier. Set `CEUS_TREE_SWAY=0` to turn tree sway and extra bush shake
-  completely off.
+- **Tree sway** (`remaster_tree_sway` in **Settings → Remaster**, `0%–300%`,
+  step `10%`, default `100%`, live — no restart): scales tree and branch sway
+  amplitude live (`0%` = off, `100%` = calm solid timber, `200%–300%` = wild
+  exaggerated motion).
+- `CEUS_TREE_SWAY` (float, clamped `[0.0, 4.0]`): optional environment override
+  for the global sway multiplier (takes precedence over `remaster_tree_sway`
+  when set).
 - `CEUS_REMASTER_STILL=1`: freezes animation time, wind phases, and all sway
   uniforms strictly to `0.0` so still captures remain 100% deterministic.
 - `trees.ini` supports a four-float `sway` entry in `[default]` or any area
-  section (default `sway = .48 .14 1.0 1.0`): trunk bend metres at 16 m height,
+  section (default `sway = .30 .18 1.0 1.0`): trunk bend metres at 16 m height,
   branch flex metres, leaf flutter gain, and undergrowth bush shake gain.
   At runtime `remaster_veg_frame` pipes these into `veg.look[31].y` (trunk),
   `veg.look[31].w` (branch), `veg.wind.x` (leaf flutter), and `veg.look[13].x`

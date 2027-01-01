@@ -94,9 +94,9 @@ int main(int argc, char **argv) {
     unsigned red;
     assert(shallow && sscanf(shallow, "shallow = #%2x", &red) == 1);
     NEAR(f.shallow[0], powf(red / 255.f, 2.2f));
-    float width = f.sun[3], strength = f.ambient[3], bed_light = f.look[3];
+    float width = f.sun[3], strength = f.ambient[3];
     assert(width >= 0 && width <= 100 && strength >= 0 && strength <= 1);
-    NEAR(f.shallow[3], .30f);
+    NEAR(f.shallow[3], .22f);
     NEAR(f.look[0], 1.05f);
     NEAR(f.look[2], .89f);
     NEAR(f.look2[1], 5.4f);
@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
     NEAR(f.foam[1], 0);
     NEAR(f.look[0], 2);
     NEAR(f.look[2], .89f);
-    NEAR(f.look[3], bed_light);
+    NEAR(f.look[3], .78f);
     NEAR(f.sun[3], 3.25f);
     NEAR(f.ambient[3], .6f);
     assert(f.look2[2] == (argc == 3 ? 1 : 6) && f.look2[3] == (argc == 3 ? 32 : 64));

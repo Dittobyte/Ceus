@@ -1,5 +1,6 @@
 #include "remaster_trees.h"
 #include "../paths.h"
+#include "../settings.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -39,13 +40,16 @@ int remaster_trees_weather(void) {
 
 float remaster_tree_sway_scale(void) {
     const char *s = getenv("CEUS_TREE_SWAY");
-    if (!s || !*s) return 1.0f;
-    char *end = NULL;
-    float x = strtof(s, &end);
-    if (end == s || !isfinite(x)) return 1.0f;
-    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
-    if (*end) return 1.0f;
-    return fminf(4.0f, fmaxf(0.0f, x));
+    if (s && *s) {
+        char *end = NULL;
+        float x = strtof(s, &end);
+        if (end == s || !isfinite(x)) return 1.0f;
+        while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
+        if (*end) return 1.0f;
+        return fminf(4.0f, fmaxf(0.0f, x));
+    }
+    float pct = (float)settings_remaster_tree_sway() * 0.01f;
+    return fminf(4.0f, fmaxf(0.0f, pct));
 }
 
 typedef struct {

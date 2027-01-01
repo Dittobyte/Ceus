@@ -393,15 +393,15 @@ static void test_rows(bool list) {
             ceus_settings_set(i.id, i.default_value);
         }
     }
-    assert(total == 73);
+    assert(total == 77);
     printf("%d entries\n", total);
     if (list) return;
     // Verify restart flag is on the exact expected set of Ceus rows (excluding cheats).
     const char *want_restart[] = {
-        "ceus.frame_rate", "ceus.shadow_resolution", "ceus.remaster_tree_density", "ceus.remaster_debris_amount",
-        "ceus.xbox_attack_layout", "ceus.language", "ceus.gpu_prepare_shaders", "ceus.gpu_dynamic_vertex",
-        "ceus.gpu_overlap", "ceus.gpu_straight_shaders", "ceus.gpu_xfb_mirror", "ceus.gpu_robust_access",
-        "ceus.gpu_texture_prefetch", "ceus.gpu_pages_outside",
+        "ceus.frame_rate", "ceus.shadow_resolution", "ceus.shadow_soft", "ceus.remaster_tree_density",
+        "ceus.remaster_debris_amount", "ceus.xbox_attack_layout", "ceus.language", "ceus.gpu_prepare_shaders",
+        "ceus.gpu_dynamic_vertex", "ceus.gpu_overlap", "ceus.gpu_straight_shaders", "ceus.gpu_xfb_mirror",
+        "ceus.gpu_robust_access", "ceus.gpu_texture_prefetch", "ceus.gpu_pages_outside",
     };
     int nrestart = 0;
     for (int t = 0; t < N(tabs); t++) {
@@ -422,7 +422,7 @@ static void test_rows(bool list) {
     g_settings.rumble = false, g_settings.mouse_camera = MOUSE_CAM_OFF;
     g_greyed = 0;
     texts_fit(true);
-    assert(g_greyed == 21 + MOUSEB_COUNT + 2);  // (all that have a condition; and two cheats)
+    assert(g_greyed == 24 + MOUSEB_COUNT + 2);  // (all that have a condition; and two cheats)
     g_settings = was;
     const char *painted_rows[] = {
         "ceus.remaster_trees", "ceus.remaster_tree_density",

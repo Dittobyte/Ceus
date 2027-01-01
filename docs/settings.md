@@ -32,6 +32,7 @@ The upscaler is always automatic (AMD FSR 1 / MetalFX on discrete GPUs, bilinear
 | Draw distance | `draw_distance` | Standard (1x) / High (2.5x, default) / Ultra (4x) | Scales entity, Pokémon and tree draw radius. | Live (background scan) | `runtime/services/fs.c`, `runtime/settings_api.c` (`SETTINGS_LATER_DRAW`) |
 | Field of view | `fov` | 45°–90°, step 5 (60° default) | Widens or narrows the 3D camera. | Live | `runtime/hle/widescreen.c` |
 | Shadows **(restart)** | `shadow_resolution` + `shadow_sharpness` | Standard (1x, default) / High (2x) / Ultra (4x) | Shadow map resolution and filter sharpness together. | Restart | `runtime/nvn/vulkan/textures.c` (`tex_shadow_scale`), `runtime/nvn/vulkan/exec.c` |
+| Soft shadows **(restart)** | `shadow_soft` | Off (default) / On | Rotated Vogel disk PCF soft shadow edges and cascade feathering. | Restart | `runtime/nvn/vulkan/shader_replace.c` |
 | Ambient occlusion | `game_ao` | Off (default) / On | Enables the game's own `DynamicAOEnable` shadows in corners and contact points. | Live | `runtime/hle/light_values.c` |
 | Smoothing | `antialias` + `temporal_aa` | Off (game's, default) / SMAA / FSR | Edge smoothing. Off uses the game's own; SMAA runs 3-pass SMAA; FSR runs AMD FSR 2 and turns SMAA off. | Live | `runtime/nvn/vulkan/exec.c` (`post_process`, `fsr2_copy`) |
 | Sharpening | `sharpening` | Auto (default) / Off / Low / Medium / High | AMD FSR 1 RCAS sharpening pass. Auto runs only when scaling up. | Live | `runtime/nvn/vulkan/exec.c` (`post_process`) |
@@ -47,11 +48,14 @@ Sub-rows are greyed out while **Graphics remaster** (or their parent part) is of
 | --- | --- | --- | --- | --- | --- |
 | Graphics remaster | `remaster` | Off (default) / On | Master switch for all remaster features below. | Live | `runtime/settings.c` (`settings_remaster_publish`), `runtime/remaster/remaster_scene.c` |
 | Light | `remaster_light` | Original (default) / Painted | Clearer sky, cooler shade and softer distance. | Live | `runtime/nvn/vulkan/light.inc`, `runtime/hle/light_values.c` |
+| Sun shafts | `remaster_sun_shafts` | Off (default) / On | Adds soft volumetric sunbeams through trees and hills. | Live | `runtime/nvn/vulkan/light.inc` |
 | Water | `remaster_water` | Original / Painted (default) | Painted water surface with shore foam and movement rings. | Live | `runtime/remaster/remaster_scene.c`, `runtime/nvn/vulkan/exec.c` |
 | Water vibrance | `remaster_water_vibrance` | 0%–200%, step 5 (70% default) | Water color intensity. | Live | `runtime/remaster/remaster_config.c` |
 | Trees | `remaster_trees` | Original / Painted (default) | Painted scenery tree and shrub meshes. | Live | `runtime/nvn/vulkan/exec.c`, `runtime/nvn/vulkan/vegetation.inc` |
 | Tree density **(restart)** | `remaster_tree_density` | 100%–160%, step 1 (100% default) | Adds solid trees to area placement tables. | Restart | `runtime/remaster/remaster_tree_generate.c` |
+| Tree sway | `remaster_tree_sway` | 0%–300%, step 10 (100% default) | Scales tree and branch wind sway (0% off, 100% calm timber, 200%–300% exaggerated). | Live | `runtime/remaster/remaster_trees.c` |
 | Logs and rocks **(restart)** | `remaster_debris_amount` | 0%–200%, step 5 (100% default) | Adds fallen logs and rocks near trees (small pieces live, solid ones on restart). | Restart | `runtime/nvn/vulkan/debris.inc`, `runtime/remaster/remaster_tree_generate.c` |
+| Flowers | `remaster_flowers` | Original (default) / Painted | Painted meadow and garden flower meshes. | Live | `runtime/nvn/vulkan/flowers.inc`, `runtime/remaster/remaster_flowers.c` |
 | Grass | `remaster_grass` | Original / Painted (default) | Painted grass blades and ground tint. | Live | `runtime/remaster/remaster.c`, `runtime/nvn/vulkan/exec.c` |
 | Wind | `remaster_grass_wind` | 0x–2x, step 0.05 (0.3x default) | How much grass bends in the wind. | Live | `runtime/remaster/remaster_grass_config.c` |
 | Gust size | `remaster_grass_gust` | 300–2000 cm, step 50 (1750 cm default) | Width of each wind gust. | Live | `runtime/remaster/remaster_grass_config.c` |

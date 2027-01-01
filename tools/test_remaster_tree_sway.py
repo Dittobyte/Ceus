@@ -36,6 +36,9 @@ void remaster_grass_chest(float body[4], float *riding) {
     if (riding) *riding = 0.0f;
 }
 
+static int mock_tree_sway_pct = 100;
+int settings_remaster_tree_sway(void) { return mock_tree_sway_pct; }
+
 static bool approx(float a, float b, float eps) {
     return fabsf(a - b) <= eps;
 }
@@ -66,9 +69,15 @@ int main(int argc, char **argv) {
     remaster_trees_set_weather(0);
     assert(remaster_trees_weather() == 1);
 
-    // 3. CEUS_TREE_SWAY env var parsing & clamping.
+    // 3. Live settings slider + CEUS_TREE_SWAY env var override & clamping.
     set_env("CEUS_TREE_SWAY", NULL);
+    mock_tree_sway_pct = 100;
     assert(approx(remaster_tree_sway_scale(), 1.0f, 1e-5f));
+    mock_tree_sway_pct = 0;
+    assert(approx(remaster_tree_sway_scale(), 0.0f, 1e-5f));
+    mock_tree_sway_pct = 250;
+    assert(approx(remaster_tree_sway_scale(), 2.5f, 1e-5f));
+    mock_tree_sway_pct = 100;
     set_env("CEUS_TREE_SWAY", "0");
     assert(approx(remaster_tree_sway_scale(), 0.0f, 1e-5f));
     set_env("CEUS_TREE_SWAY", "1.5");

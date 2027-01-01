@@ -641,7 +641,7 @@ void main() {
                           + pb.normal.xz * .11 + n.xz * (min(depth, .6) * .08);
                 float crisp = riverCaustics(cPos, t, frame.look2.y);
                 float domeMod = (.45 + .70 * ndl) * (.40 + .60 * pb.ao);
-                pebbleGlow = w.sun * (frame.look.w * crisp * domeMod * cMask);
+                pebbleGlow = w.sun * (0.85 * frame.look.w * crisp * domeMod * cMask);
             }
             vec3 baseGlow = (pWeight < .999 && glowMask > 0.) ? bedGlow(w, toEye, depth, t, px) * glowMask : vec3(0.);
             glow = mix(baseGlow, pebbleGlow, pWeight);

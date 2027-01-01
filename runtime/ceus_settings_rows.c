@@ -436,11 +436,19 @@ static void remaster(void) {
         INT(remaster_tree_density), .enabled = trees_enabled, .default_value = 100, .flags = CEUS_SETTING_RESTART,
         .on_change = on_remaster, .description = TR("Adds trees to open land. Each area has a limit.",
                                                     "Adiciona árvores. Cada área tem um limite."));
+    ADD(.id = "ceus.remaster_tree_sway", .tab = "remaster", .label = TR("Tree sway", "Balanço das árvores"),
+        .type = CEUS_SETTING_SLIDER, .min = 0, .max = 300, .step = 10, .format = "%d%%", .default_value = 100,
+        INT(remaster_tree_sway), .enabled = trees_enabled, .on_change = on_remaster,
+        .description = TR("Sets how much trees sway in the wind. 0% turns sway off.",
+                          "Ajusta quanto as árvores balançam ao vento. 0% desativa."));
     ADD(.id = "ceus.remaster_debris_amount", .tab = "remaster", .label = TR("Logs and rocks", "Troncos e pedras"),
         .type = CEUS_SETTING_SLIDER, .min = 0, .max = 200, .step = 5, .format = "%d%%", .default_value = 100,
         INT(remaster_debris_amount), .enabled = trees_enabled, .flags = CEUS_SETTING_RESTART, .on_change = on_remaster,
         .description = TR("Adds fallen logs and rocks near trees.",
                           "Adiciona troncos caídos e pedras perto das árvores."));
+    ADD(.id = "ceus.remaster_flowers", .tab = "remaster", .label = TR("Flowers", "Flores"), CHOICES(painted),
+        BOOL(remaster_flowers), .on_change = on_remaster, .default_value = 0, .enabled = remaster_enabled,
+        .description = TR("Use painted meadow and garden flowers.", "Usa flores pintadas nos campos e jardins."));
 
     ADD(.id = "ceus.remaster_grass", .tab = "remaster", .label = TR("Grass", "Grama"), CHOICES(painted),
         BOOL(remaster_grass), .on_change = on_remaster,

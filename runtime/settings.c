@@ -75,6 +75,7 @@ Settings g_settings = {
     .remaster_trees = true,
     .remaster_ground = true,
     .remaster_tree_density = 100,
+    .remaster_tree_sway = 100,
     .remaster_debris_amount = 100,
     .remaster_undergrowth_amount = 100,
     .remaster_undergrowth_distance = 12,
@@ -398,6 +399,7 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_undergrowth_amount")) s->remaster_undergrowth_amount = slider_value(val, 100, 0, 200, 5);
         else if (!strcmp(key, "remaster_undergrowth_distance")) s->remaster_undergrowth_distance = slider_value(val, 12, 2, 20, 1);
         else if (!strcmp(key, "remaster_tree_density")) s->remaster_tree_density = slider_value(val, 100, 100, REMASTER_TREE_DENSITY_MAX, 1);
+        else if (!strcmp(key, "remaster_tree_sway")) s->remaster_tree_sway = slider_value(val, 100, 0, 300, 10);
         else if (!strcmp(key, "remaster_falling_leaves")) s->remaster_falling_leaves = atoi(val) != 0;
         else if (!strcmp(key, "remaster_particles")) s->remaster_particles = slider_value(val, 100, 0, 200, 5);
         else if (!strcmp(key, "remaster_light")) s->remaster_light = atoi(val) != 0;
@@ -415,6 +417,7 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_grass_ground")) s->painted_grass.ground = slider_value(val, s->painted_grass.ground, 0, 1, 1) != 0;
         else if (!strcmp(key, "aniso16")) s->aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "tex_hd")) s->tex_hd = atoi(val) != 0;
+        else if (!strcmp(key, "shadow_soft")) s->shadow_soft = atoi(val) != 0;
         else if (!strcmp(key, "shadow_resolution")) {
             if (!strcmp(val, "auto")) {
                 s->shadow_res_auto = true;
@@ -516,6 +519,7 @@ static _Atomic int water_vibrance = 70;
 static _Atomic bool grass_enabled, grass_universal_enabled;
 static _Atomic bool trees_enabled, flowers_enabled, ground_enabled;
 static _Atomic int tree_density = 100;
+static _Atomic int tree_sway = 100;
 static _Atomic int debris_amount;
 static _Atomic int undergrowth_amount, undergrowth_distance = 12;
 static _Atomic int leaf_amount, particles_amount;
@@ -542,6 +546,7 @@ void settings_remaster_publish(void) {
     flowers_enabled = g_settings.remaster && g_settings.remaster_flowers;
     ground_enabled = g_settings.remaster && g_settings.remaster_ground;
     tree_density = trees_enabled ? g_settings.remaster_tree_density : 100;
+    tree_sway = g_settings.remaster_tree_sway;
     undergrowth_distance = g_settings.remaster_undergrowth_distance;
     debris_amount = trees_enabled ? g_settings.remaster_debris_amount : 0;
     undergrowth_amount = trees_enabled && grass_enabled ? g_settings.remaster_undergrowth_amount : 0;
@@ -560,6 +565,7 @@ bool settings_remaster_trees(void) { return trees_enabled; }
 bool settings_remaster_flowers(void) { return flowers_enabled; }
 bool settings_remaster_ground(void) { return ground_enabled; }
 int remaster_tree_density(void) { return tree_density; }
+int settings_remaster_tree_sway(void) { return tree_sway; }
 int remaster_debris_amount(void) { return debris_amount; }
 int remaster_undergrowth_amount(void) { return undergrowth_amount; }
 int remaster_undergrowth_distance(void) { return undergrowth_distance; }
@@ -659,6 +665,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "remaster_flowers = %d\n", g_settings.remaster_flowers);
     fprintf(f, "remaster_ground = %d\n", g_settings.remaster_ground);
     fprintf(f, "remaster_tree_density = %d\n", g_settings.remaster_tree_density);
+    fprintf(f, "remaster_tree_sway = %d\n", g_settings.remaster_tree_sway);
     fprintf(f, "remaster_debris_amount = %d\n", g_settings.remaster_debris_amount);
     fprintf(f, "remaster_undergrowth_amount = %d\n", g_settings.remaster_undergrowth_amount);
     fprintf(f, "remaster_undergrowth_distance = %d\n", g_settings.remaster_undergrowth_distance);
@@ -688,6 +695,7 @@ static void write_settings(FILE *f) {
     }
     fprintf(f, "tex_hd = %d\n", g_settings.tex_hd);
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
+    fprintf(f, "shadow_soft = %d\n", g_settings.shadow_soft);
     fprintf(f, "shadow_sharpness = %d\n", g_settings.shadow_sharp);
     fprintf(f, "shadow_tall_casters = %d\n", g_settings.shadow_tall_casters);
     if (g_settings.shadow_distance >= 1.0f) fprintf(f, "shadow_distance = %.2f\n", g_settings.shadow_distance);

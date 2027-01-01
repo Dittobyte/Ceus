@@ -41,6 +41,7 @@ bool settings_remaster_flowers(void) { return true; }
 bool settings_remaster_ground(void) { return true; }
 int settings_remaster_particles(void) { return 100; }
 bool settings_remaster_light(void) { return true; }
+bool settings_remaster_sun_shafts(void) { return true; }
 int settings_water_vibrance(void) { return 100; }
 GrassSettings settings_grass(void) {
     return (GrassSettings){.colour = 0, .vibrance = 100, .wind = 0.3f, .speed = 72.f,

@@ -425,7 +425,7 @@ PebbleBed riverbedPebbles(vec2 bedXZ, int area, float px, float oceanSand) {
     return outBed;
 }
 
-// Sharpened dancing underwater caustic filaments (frozen cleanly at t = 0 under CEUS_REMASTER_STILL=1).
+// Subtle dappled underwater caustic shimmer (frozen cleanly at t = 0 under CEUS_REMASTER_STILL=1).
 float riverCaustics(vec2 p, float t, float size) {
     vec2 u = vec2(p.x - .34 * p.y, p.y + .29 * p.x) * (19.5 / size) + vec2(.055, -.062) * t;
     float patchLight = wash(p * .79 + vec2(.063, .049) * t);
@@ -434,9 +434,9 @@ float riverCaustics(vec2 p, float t, float size) {
     vec2 d = cells(u);
     float edge = d.y - d.x;
     float knot = smoothstep(.42, .72, d.x);
-    float filament = exp2(-150. * edge * edge);
+    float filament = exp2(-110. * edge * edge);
     float halo = exp2(-42. * edge * edge);
-    return smoothstep(.18, .68, patchLight) * ((.88 + .72 * knot) * filament + .20 * halo + .28 * knot * halo);
+    return smoothstep(.18, .68, patchLight) * ((.42 + .32 * knot) * filament + .14 * halo + .12 * knot * halo);
 }
 #endif
 

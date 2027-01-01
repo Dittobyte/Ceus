@@ -69,6 +69,7 @@ typedef struct {
     bool remaster, remaster_water, remaster_grass, remaster_grass_universal;
     bool remaster_trees, remaster_flowers, remaster_ground;
     int remaster_tree_density;
+    int remaster_tree_sway;
     int remaster_debris_amount;
     int remaster_undergrowth_amount, remaster_undergrowth_distance;
     bool remaster_falling_leaves;
@@ -201,6 +202,7 @@ bool settings_remaster_trees(void);
 bool settings_remaster_flowers(void);
 bool settings_remaster_ground(void);
 int remaster_tree_density(void);
+int settings_remaster_tree_sway(void);
 int remaster_debris_amount(void);
 int remaster_undergrowth_amount(void);
 int remaster_undergrowth_distance(void);
