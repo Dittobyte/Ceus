@@ -288,6 +288,7 @@ static void set_shadows(double v, void *u) {
     int idx = (int)v;
     if (idx >= 0 && idx < LEN(k_shadows)) {
         g_settings.shadow_res = g_settings.shadow_sharp = k_shadows[idx];
+        g_settings.shadow_res_auto = g_settings.shadow_sharp_auto = false;
         if (g_shadow_custom >= 0) {
             g_shadow_custom = -1;
             const char *labels[4];
@@ -296,6 +297,7 @@ static void set_shadows(double v, void *u) {
         }
     } else if (g_shadow_custom >= 0) {
         g_settings.shadow_res = g_shadow_custom;
+        g_settings.shadow_res_auto = false;
     }
     save_later();
 }

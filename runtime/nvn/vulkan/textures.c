@@ -225,9 +225,11 @@ static bool tex_scalable(const NvnTexture *t) {
 // passes 3.1-3.4 -> 3.7 ms a frame. 1 (the game's size) by default.
 static float tex_shadow_scale(const NvnTexture *t) {
     static int k = -1;
+    static const char *src = "setting";
     if (k < 0) {
         const char *e = getenv("CEUS_SHADOW_SCALE");
-        k = e ? atoi(e) : g_settings.shadow_res;
+        if (e && *e) { k = atoi(e); src = "env"; }
+        else { k = g_settings.shadow_res; src = g_settings.shadow_res_auto ? "auto" : "setting"; }
         if (k < 1) k = 1;
         if (k > 4) k = 4;
     }
@@ -235,8 +237,9 @@ static float tex_shadow_scale(const NvnTexture *t) {
     bool array = t->target == 4 && t->depth >= 2 && t->depth <= 4;
     if (!array && !(t->target == 1 && renderer_format_is_depth(t->format))) return 1;
     static int nlog;
-    if (nlog++ < 4) LOG("[vk] shadow map %s %ux%u (%u layers) drawn at %ux%u\n", renderer_format_is_depth(t->format) ? "depth" : "colour", t->width, t->height, t->target == 4 ? t->depth : 1,
-                        t->width * k, t->height * k);
+    if (nlog++ < 4) LOG("[vk] shadow map %s %ux%u (%u layers) drawn at %ux%u (%dx, %s)\n",
+                        renderer_format_is_depth(t->format) ? "depth" : "colour", t->width, t->height,
+                        t->target == 4 ? t->depth : 1, t->width * k, t->height * k, k, src);
     return (float)k;
 }
 
