@@ -7,7 +7,7 @@ _Static_assert(sizeof(RemasterFrame) == 26 * 16, "RemasterFrame must match std14
 
 static atomic_bool booted;
 
-_Static_assert(sizeof(RemasterGrass) == 44 * 16, "RemasterGrass must match std140");
+_Static_assert(sizeof(RemasterGrass) == 78 * 16, "RemasterGrass must match std140");
 
 void remaster_grass_boot(void) {
     // Always arm scene hooks so toggling remaster / light / water / trees / grass / ground / particles works live.

@@ -53,7 +53,7 @@ struct State {
     Addition next[SLOTS];
     uint32_t seed;
     uint8_t blocked[PIX], land[PIX], aux[PIX], trail[PIX];
-    uint16_t cover[PIX], path[PIX];
+    uint16_t cover[PIX], path[PIX], grass_only[PIX], short_density[PIX];
     uint8_t short_grass[PIX], hiding[PIX], protected_ground[PIX];
 };
 static void check(State *s, bool ok, int line) {
@@ -426,7 +426,8 @@ static void ground(State *s, File d) {
         size_t t = at(f, layers, i);
         const char *kind = name(f, t, 0);
         uint16_t *map = NULL;
-        if (strstr(kind, "grass") || strstr(kind, "leaves") || strstr(kind, "snow"))
+        bool is_grass = strstr(kind, "grass") != NULL;
+        if (is_grass || strstr(kind, "leaves") || strstr(kind, "snow"))
             map = s->cover;
         else if (strstr(kind, "gravel") || strstr(kind, "soil") || strstr(kind, "sand") ||
                  strstr(kind, "beach") || strstr(kind, "mud") || strstr(kind, "ice"))
@@ -436,8 +437,11 @@ static void ground(State *s, File d) {
         p = obj(f, t, 1);
         REQUIRE(s, p && rd(f, p) == PIX);
         const uint8_t *b = span(f, p + 4, PIX);
-        for (int j = 0; j < PIX; j++)
-            map[j] += b[j ^ ((N - 1) * N)];
+        for (int j = 0; j < PIX; j++) {
+            uint8_t v = b[j ^ ((N - 1) * N)];
+            map[j] += v;
+            if (is_grass) s->grass_only[j] += v;
+        }
     }
     p = obj(f, obj(f, f.root, 9), 0);
     REQUIRE(s, p && rd(f, p) == PIX);
@@ -476,8 +480,15 @@ static void ground(State *s, File d) {
             for (int z = 0; z < N; z++)
                 for (int x = 0; x < N; x++) {
                     const uint8_t *q = b + z * N * 16 + x * 8 + k;
-                    if (q[0] || q[4] || q[N * 8] || q[N * 8 + 4])
+                    unsigned sum = (unsigned)q[0] + q[4] + q[N * 8] + q[N * 8 + 4];
+                    if (sum) {
                         (low ? s->short_grass : s->aux)[z * N + x] = 1;
+                        if (low) {
+                            unsigned dval = (sum + 2u) / 4u;
+                            if (dval > s->short_density[z * N + x])
+                                s->short_density[z * N + x] = (uint16_t)dval;
+                        }
+                    }
                 }
         }
         pop(s);

@@ -8725,8 +8725,9 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         uint32_t bit = species && !diagnostic ? 1u << mesh_slot(species) : 0;
         NvnTexture *z = st.rt.depth;
-        if (bit && z && pass_depth == VK_FORMAT_D32_SFLOAT && z->target == 4 && z->depth >= 2 && z->depth <= 4 &&
-            z->width == z->height) {
+        bool shadow_pass = z && pass_depth == VK_FORMAT_D32_SFLOAT && z->target == 4 && z->depth >= 2 && z->depth <= 4 &&
+                           z->width == z->height;
+        if (bit && shadow_pass) {
             // The scene prepass writes the main depth, never a shadow array.
             if (mesh_ready & bit) return;
             species = NULL;
@@ -9108,6 +9109,7 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     if (prof) prof_sets += SDL_GetTicksNS() - prof_t1_;
     VkDescriptorSet sets[2] = {vset, fset_ds};
+    if (lawn_pipe) { lawn_draw(cb, lawn_pipe, pp, &vl, cm, tp, pre); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
     if (debris_pipe) { debris_draw(cb,debris_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
     if (understory_pipe) { understory_draw(cb,understory_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
     if (vk_perf_bind_filter_need(&ss_ds, bind_filter_mode(), (uint64_t)(uintptr_t)pr->layout,
