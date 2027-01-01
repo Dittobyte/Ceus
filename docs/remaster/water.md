@@ -8,6 +8,8 @@ In Graphics, enable **Graphics remaster** and set **Water** to **Painted**. The 
 
 The shader changes how the surface looks. It keeps the mesh, waves, depth test and gameplay. Waterfalls keep their original shading. Splash particles and distant scenery can also use separate effects.
 
+Along Prelude Beach and the coasts of the Obsidian Fieldlands and Cobalt Coastlands, waves of foam roll toward shore. Their color follows Water vibrance. The outer lines fade over deeper water and when you look along the surface. The swell is part of layer 2 and has no separate switch. Rivers, ponds, lakes and swamps keep their usual painted water.
+
 In `ceus.ini`, the two switches are `remaster` (default 0) and `remaster_water` (default 1). Both must be 1 for painted water. Set `remaster_water = 0` to keep the other remaster options active and use the original water.
 
 **Water vibrance** adjusts the saturation of the shallow and deep colours in 5% steps from 0% to 200%. The default is 70%. 100% shows the area colours unchanged. At 0% the water tint turns grey, but the bed, sky and reflections still contribute their own colours. The setting is saved as `remaster_water_vibrance = 70` in `ceus.ini`.
@@ -143,4 +145,4 @@ In a separate 1080p test with full depth, the two water draws averaged 0.565 ms 
 
 During a slow 30 FPS turn, the estimated frame-to-frame jitter in the worst measured foam patch fell from 2.53 to 0.31 pixels RMS. The two patches of light on the bed measured 0.09 and 0.12 pixels after the fix. Fast turns and thin banks can still show some movement. The estimates include changes in the shape of moving foam.
 
-All 11 shader variants passed offline Vulkan 1.3 compilation and SPIR-V validation at both quality levels. The game captures cover daytime at Prelude Beach, including a rain override. Evening and night lighting remain untested. The time override changed the direction of shadows but the scene stayed bright. Other water types and areas, including flowing rivers, have not been checked in the game. The current direction and reflection fallback were checked with synthetic inputs.
+All 11 shader variants passed offline Vulkan 1.3 compilation and SPIR-V validation at both quality levels. Game captures covered Prelude Beach, the Fieldlands coast and river mouth, and the Coastlands shore and lagoon. Rain was visible during the weather override. Setting the clock to night changed the shadows but left the scene bright. The current direction and reflection fallback were checked with synthetic inputs.

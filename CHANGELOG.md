@@ -3,7 +3,7 @@
 ## [v0.31.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.0)
 
 - **Graphics remaster:** painted water and painted grass in place of the original. It is off by default. Turn it on with **Settings → Graphics → Graphics remaster**, in the game or in Dittobyte Launcher.
-- **Water:** new colours, light patterns on the bed, and foam that follows the shore. **Water vibrance** sets how strong the colours are.
+- **Water:** new colors, light patterns on the bed, and waves of foam that roll in along the coast. **Water vibrance** sets how strong the colors are.
 - **Grass:** new blades, matching ground and gusts of wind. Choose Fresh, Meadow, Late summer or Dry. Change grass vibrance, height, distance and wind.
 - Open **Settings > Graphics** in the game to adjust water and grass separately. The launcher has the main switch. New values show as soon as you close the menu, without a restart.
 
@@ -23,7 +23,7 @@
 
 ![Water and grass settings in the game's Graphics tab](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-settings.jpg)
 
-The options are greyed out while **Graphics remaster** is off. Hiding grass keeps its height, so you can still see where you can hide. Foam and rings around characters may need a restart after you turn the water on. If something looks wrong, switch the effect back to **Original** and [report it](https://github.com/Dittobyte/Ceus/issues).
+The options are grayed out while **Graphics remaster** is off. Hiding grass keeps its height, so you can still see where you can hide. Foam and rings around characters may need a restart after you turn the water on. If something looks wrong, switch the effect back to **Original** and [report it](https://github.com/Dittobyte/Ceus/issues).
 
 ### For modders
 

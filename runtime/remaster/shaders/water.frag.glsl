@@ -171,6 +171,93 @@ WaterPixel waterPixel(vec2 screen, float surfaceZ) {
     return v;
 }
 
+#if REMASTER_VARIANT == 254 || REMASTER_VARIANT == 248 || REMASTER_VARIANT == 112
+#define HAS_OCEAN
+// Only the three open sea draws. Keep estuaries, canals and pools out even
+// where their heights meet the sea. The last variant is shared with rivers.
+float seaWeight(out vec2 wind) {
+#if REMASTER_VARIANT == 254
+    wind = vec2(.944,-.330);
+    if (frame.time.z != 6.) return 0.;
+    return 1.-smoothstep(1.,2.,abs(world.y-59.59));
+#elif REMASTER_VARIANT == 248
+    wind = vec2(.265,-.964);
+    if (frame.time.z != 1.) return 0.;
+    return 1.-smoothstep(2.,4.,abs(world.y-26.5));
+#else
+    wind = vec2(-.975,.222);
+    if (frame.time.z != 3. || abs(material[27].z-1.)>.02 ||
+        abs(material[28].z-100.)>.1) return 0.;
+    return 1.-smoothstep(.75,2.,abs(world.y-25.));
+#endif
+}
+
+// At grazing angles a short depth step behind a rock can project over
+// several metres. Lose the foam gradually, leaving the surface lighting.
+// The coloured bed already rejects shallow hits against deep neighbours.
+float breakerVisibility(float up, float depth, float pigment) {
+    float angle = smoothstep(.105,.34,up);
+    float edge = smoothstep(.17,.52,pigment-depth);
+    return angle*(1.-edge);
+}
+
+// 's' runs into land and 'u' along the crest. The periods fit a
+// whole number of turns into the 8192-second clock.
+void seaPaint(inout vec4 paint, Water w, vec2 p, float px, float depth, float contact, float visibility) {
+    vec2 wind;
+    float weight = seaWeight(wind)*(1.-smoothstep(.18,.64,px));
+    if (weight <= 0. || depth <= .10) return;
+    const float spacing = 12.;
+    float s = dot(p,wind);
+    float u = dot(p,vec2(-wind.y,wind.x));
+    float clock = frame.time.x;
+    float time = 6.2831853 * fract(clock / 32.);
+    float turn = fract(clock / 8.);
+    float bend = sin(.462*u-.23*s+time*2.);
+    float chop = sin(1.42*u+.29*s-time*5.+1.82*bend);
+    float tear = sin(.784*u+.62*s-time*3.+chop*.63);
+    float crest = smoothstep(-.55,.83,sin(.39*u+.59*s-time*3.)+.51*tear);
+    float set = .72+.28*sin(time+.19*u-.09*s);
+    // A rolling, shaded stroke. A second, shorter swell deforms the
+    // first so that bands of the same length do not cross the whole bay.
+    float warp = .65*sin(.22*u+.31*s-time)+.21*bend+.063*chop;
+    float wave = (s+warp)/spacing-turn;
+    float q = (fract(wave+.5)-.5)*spacing;
+    float peak = exp2(-q*q*1.08);
+    float slope = sin(6.2831853*wave);
+    float v = .46+.54*crest;
+    float fade = smoothstep(.16,.66,depth);
+    float soft = .032+.78*px;
+    float width = .018+.077*crest*set;
+    float rim = 1.-smoothstep(width-soft,width+soft,abs(q));
+    float tip = 1.-smoothstep(.01-soft,.01+soft,abs(q+.22+.072*tear));
+    float spray = (.37*rim+.16*tip*smoothstep(-.1,.6,-chop))*crest*set*(1.-smoothstep(.45,1.12,depth))
+          * (1.-smoothstep(.057,.23,px))*fade;
+    float face = (.155*peak-.072*slope)*v*fade;
+    // Use the vertical water column for one incoming brush stroke.
+    // Keep the thin existing bank lines and silhouettes independent.
+    float d = depth*3.1-.69*s+.104*bend+.056*tear+.025*chop;
+    float run = (fract(d/(spacing*.34)+turn*2.+.5)-.5)*(spacing*.34);
+    float bank = smoothstep(.10,.23,depth)*(1.-smoothstep(.42,1.21,depth));
+    bank *= (1.-smoothstep(.034,.14,px))*smoothstep(.12,.25,contact);
+    float edge = .017+px*1.25;
+    float widthBank = .035+.072*crest;
+    float foam = 1.-smoothstep(widthBank-edge,widthBank+edge,abs(run));
+    float lace = 1.-smoothstep(.027-edge,.027+edge,abs(run-.37-.11*chop));
+    float white = (foam+.45*lace*smoothstep(-.34,.52,tear))*(.24+.76*crest);
+    spray = max(spray,.7896*white*bank*set);
+    face += .11*exp2(-run*run*1.6)*bank*set;
+    vec3 lighting = .62*w.sun+.75*w.ambient;
+    vec3 pale = w.foam*(.58*lighting+.17);
+    paint.rgb *= 1.+weight*face;
+    paint.rgb += weight*max(face,0.)*.24*w.shallow*lighting;
+    // Let the last white line dissolve into the blue.
+    float a = weight*spray*visibility*(1.-.46*smoothstep(.52,.95,depth));
+    paint.rgb = mix(paint.rgb,pale,a);
+    paint.a = mix(paint.a,1.,a);
+}
+#endif
+
 // Measure all four depths from the water plane at their own texel centres.
 float bedDepth(WaterPixel v, float px, out float gap, out float steep, out vec2 wave) {
     vec2 invSize = 1./vec2(textureSize(sceneDepth,0));
@@ -253,6 +340,21 @@ float bedDepth(WaterPixel v, float px, out float gap, out float steep, out vec2 
         float noisy = wave.y*smoothstep(.004,.015,abs(depth-mean)+.02*steep);
         gap = mix(gap,wideGap,noisy);
         steep = mix(steep,cliff,wave.y);
+#ifdef HAS_OCEAN
+        // Dividing by a varying sand slope can turn a long crest into
+        // a closed loop over a shallow hollow. Use one beach grade for
+        // the moving lines. Keep the measured distance for contacts.
+        vec2 wind;
+        float coast = seaWeight(wind);
+        if (coast > 0.) {
+            float det = a.x*b.y - a.y*b.x;
+            vec2 change = vec2(gradient.x*b.y-gradient.y*a.y,
+                               gradient.y*a.x-gradient.x*b.x);
+            float rise = -dot(change,wind)*sign(det)/max(abs(det),1e-8);
+            wave.x = mix(wave.x,max(sand,0.)/.16,coast);
+            wave.y *= mix(1.,smoothstep(.016,.069,rise),coast);
+        }
+#endif
     }
     return max(depth, 0.);
 }
@@ -464,6 +566,9 @@ void main() {
     }
     if (LAYER(2)) bedVisible *= smoothstep(1.5,2.2,min(gap,contact)/w.foamWidth);
     vec4 painted = paintWater(w, p, eye, pigment, gap, contact, ring, mirrored, t, px, shoreFade, outer);
+#ifdef HAS_OCEAN
+    if (LAYER(2)) seaPaint(painted,w,p,px,depth,contact,breakerVisibility(eye.y,depth,pigment));
+#endif
     // Ease open water back into the material's far tint before the vista.
     float farSea = smoothstep(120., 450., length(toEye.xz)) * .25;
     vec3 sea = surface[44].rgb * surface[7].rgb * (.62*w.sun + .75*w.ambient);
