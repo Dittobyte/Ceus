@@ -332,6 +332,14 @@ static void graphics(void) {
         .type = CEUS_SETTING_SLIDER, .min = 50, .max = 500, .step = 5, .format = "%d%%", .default_value = 225,
         INT(painted_grass.height), .enabled = grass_enabled, .on_change = on_remaster,
         .description = TR("Changes only the height of short grass.", "Altera apenas a altura da grama baixa."));
+    const char *colours[] = {TR("Fresh", "Fresca"), TR("Meadow", "Prado"), TR("Late summer", "Fim do verão"), TR("Dry", "Seca")};
+    ADD(.id = "ceus.remaster_grass_colour", .tab = "graphics", .label = TR("Grass color", "Cor da grama"),
+        CHOICES(colours), INT(painted_grass.colour), .default_value = 1, .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Selects a palette for grass and painted ground.", "Escolhe as cores da grama e do chão pintado."));
+    ADD(.id = "ceus.remaster_grass_vibrance", .tab = "graphics", .label = TR("Grass vibrance", "Vivacidade da grama"),
+        .type = CEUS_SETTING_SLIDER, .min = 0, .max = 200, .step = 5, .format = "%d%%", .default_value = 100,
+        INT(painted_grass.vibrance), .enabled = grass_enabled, .on_change = on_remaster,
+        .description = TR("Sets the color intensity of grass and painted ground.", "Ajusta a intensidade da cor da grama e do chão pintado."));
     ADD(.id = "ceus.remaster_grass_ground", .tab = "graphics", .label = TR("Painted ground", "Chão pintado"),
         TOGGLE, BOOL(painted_grass.ground), .default_value = 1, .enabled = grass_enabled, .on_change = on_remaster,
         .description = TR("Matches the ground to the painted grass.", "Combina o chão com a grama pintada."));

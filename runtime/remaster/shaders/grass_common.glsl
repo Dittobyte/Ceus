@@ -8,7 +8,7 @@ uniform RemasterGrass {
     vec4 time, eye, wind, shape;
     vec4 shade, sunny, blade_shade;
     vec4 tall_shade, tall_sunny, tall_blade;
-    vec4 body[16], trail[16], debug;
+    vec4 body[16], trail[16], variation, debug;
 } grass;
 
 #define LAYER(n) ((int(grass.debug.y) & (1 << (n))) != 0)
@@ -46,9 +46,24 @@ float cloud(vec2 p){
 // 1. GROUND COLOUR. The ground AND the blades call this with the same position.
 vec3 fieldColour(vec3 dark, vec3 light, vec2 p){
     if (!LAYER(1)) return mix(dark, light, .5);
-    float k = mix(cloud(p/480.), cloud(p/62.+7.), .35);   // patches, then clumps
-    k += (cloud(p/1250.+3.)-.434)*1.04;                   // very large areas
-    return mix(dark, light, clamp(k, 0., 1.));
+    float broad = cloud(p/1250.+3.);
+    float clump = cloud(p/480.);
+    float fine = cloud(p/62.+7.);
+    float k = mix(clump, fine, .35) + (broad-.434)*1.04;
+    vec3 c = mix(dark, light, clamp(k, 0., 1.));
+    // Use the difference between two scales to separate hue from brightness.
+    // Warp the smaller patches so their edges do not follow the noise grid.
+    vec2 warp = .5*vec2(clump, -broad) + fine*vec2(.17, -.18);
+    float patchTone = cloud(p/190. + warp + 9.);
+    float shift = dot(grass.variation.xy, vec2(clump-broad, patchTone-.5));
+    // Trade red for green at nearly constant luminance. Keep frost and soil.
+    float green = clamp((light.g-max(light.r,light.b))*32., 0., 1.);
+    // Leave the warm end intact. Keep the cooler end close to its own
+    // palette and soften its saturation, especially in the dry presets.
+    float cool = clamp(-shift * 2.5, 0., 1.) * green;
+    float tint = clamp(max(shift, .48*shift), -.23, .48)*green*max(0., c.g-c.b);
+    c = max(vec3(0.), c + tint*vec3(1.,-.29,.16));
+    return mix(c, vec3(dot(c, vec3(.2126,.7152,.0722))), .11*cool);
 }
 // leafTile = the grey ground picture, repeated every 400 cm.
 vec3 groundColour(Meadow m, vec2 p, float leafTile){

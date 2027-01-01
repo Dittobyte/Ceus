@@ -819,6 +819,14 @@ static void script_held(const Ev *ev, int n, uint64_t frame, uint64_t *b, int32_
 static _Atomic uint64_t live_shots[LIVE_SHOTS];  // frames to picture (0: free); set here, taken by the render thread
 static _Atomic int live_shots_queued;
 
+// The capture clock looks ahead without consuming the renderer's request.
+bool input_live_shot_pending(uint64_t frame) {
+    if (!atomic_load(&live_shots_queued)) return false;
+    for (int i = 0; i < LIVE_SHOTS; i++)
+        if (atomic_load(&live_shots[i]) == frame) return true;
+    return false;
+}
+
 bool input_live_shot(uint64_t frame) {  // (renderer: is a picture of this frame wanted?)
     if (!atomic_load(&live_shots_queued)) return false;
     bool due = false;

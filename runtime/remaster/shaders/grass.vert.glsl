@@ -205,6 +205,14 @@ void main() {
         height = min(cap, height * scale * (1.08 - .47 * rim) * grass.shade.w);
         m.lowCut *= min(scale, 1.);
     }
+    // Use one camera distance for the whole tuft, in both depth and colour.
+    // Bring each blade back to its own foot as the lens passes through.
+    float nearScale = smoothstep(.8, 2.25, d);
+    if (d < 2.25) {
+        vec2 foot = tuft[vertex & ~3].xz * (tall ? 1. : 1.4);
+        blade.xz = mix(foot, blade.xz, nearScale);
+        height *= nearScale;
+    }
     vec2 flatPos = root + rotation * blade.xz * (.01 * width);
     float above = blade.y * height;
     vec3 p = vec3(flatPos.x, surface(flatPos) + above * .01, flatPos.y);
@@ -216,6 +224,7 @@ void main() {
         vec3 motion = moveBlade(m, p.xz * 100., seed, above, tip, d * 100.,
                                 grass.time.x, push, weight, glint);
         motion.xy *= mix(reach, 1., min(weight, 1.));
+        if (d < 2.25) motion *= nearScale;
         p += motion.xzy * .01;
     }
     p.y -= max(.88, .52 * height) * fade * max(tip, .05);
@@ -233,12 +242,15 @@ void main() {
     // Keep the tips warm but leave the brightest strokes to passing gusts.
     float farField = smoothstep(9., 23., d);
     float tint = mix(tip, .42, .18 + .33 * farField);
-    colour = bladeColour(m, p.xz * 100., tint, glint * mix(.94, .55, farField));
+    colour = bladeColour(m, flatPos * 100., tint, glint * mix(.94, .55, farField));
     if (LAYER(4)) {
         // Group the highlights. Keep the very brightest tips below the
         // game's exposure limit, especially against a sunlit hillside.
         float high = LAYER(5) ? standOf(seed) : .5;
         float bank = (high - .5) * mix(.20, .42, farField);
+        float hue = (hash(seed + 9.) - .5) * grass.variation.z * (1. - farField);
+        float green = max(0., colour.g-max(colour.r,colour.b));
+        colour += green * max(hue, .5 * hue) * vec3(1.35, .12, -.18);
         colour *= 1. + bank * smoothstep(0., .45, tip);
         colour *= mix(vec3(1.), vec3(.83, .92, .98), tint);
         colour *= 1. - .075 * max(glint, 0.) * tip;

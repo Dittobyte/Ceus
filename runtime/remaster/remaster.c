@@ -7,7 +7,7 @@ _Static_assert(sizeof(RemasterFrame) == 26 * 16, "RemasterFrame must match std14
 
 static atomic_bool booted;
 
-_Static_assert(sizeof(RemasterGrass) == 43 * 16, "RemasterGrass must match std140");
+_Static_assert(sizeof(RemasterGrass) == 44 * 16, "RemasterGrass must match std140");
 
 void remaster_grass_boot(void) {
     if (remaster_on("water") || remaster_on("grass")) remaster_scene_boot();

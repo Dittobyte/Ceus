@@ -6,9 +6,10 @@ title: Painted grass
 
 ## Player controls
 
-In Graphics, turn on **Graphics remaster** and set **Grass** to **Painted**.
-The six controls below Grass take effect during play. In the launcher, set
-them before starting the game. Use numbers without units in the file.
+In the game, open **Settings > Graphics**. Turn on **Graphics remaster**
+and choose **Grass > Painted**. The eight controls below Grass take effect
+during play. The launcher has only the main switch. It keeps your in-game
+choices when saving. Use numbers without units in the file.
 
 | Setting | Key in `ceus.ini` | Default | Range and step | Effect |
 | --- | --- | --- | --- | --- |
@@ -17,11 +18,14 @@ them before starting the game. Use numbers without units in the file.
 | Gust speed | `remaster_grass_speed` | 72 cm/s | 0–300 by 2 | Sets how fast gusts cross the grass. |
 | Grass distance | `remaster_grass_distance` | 32 m | 8–36 by 1 | Sets where blades finish fading. |
 | Grass height | `remaster_grass_height` | 225% | 50–500 by 5 | Scales short grass while leaving hiding grass alone. |
+| Grass color | `remaster_grass_colour` | Meadow | `fresh`, `meadow`, `late_summer`, `dry` | Sets the palette for blades and painted ground. |
+| Grass vibrance | `remaster_grass_vibrance` | 100% | 0–200 by 5 | Sets the color intensity of the selected palette. |
 | Painted ground | `remaster_grass_ground` | 1 | 0 or 1 | Turn this off to keep the original ground under painted blades. |
 
 Fade starts at 67% of the chosen distance. At 32 m that is 21.44 m.
-The game can hide a tile sooner. Short grass is capped at 54 cm before
-bending. This keeps it below the roughly 92 cm tall hiding grass. Changing
+The game can hide a tile sooner. Through 200%, the short grass height limit is 54 cm before
+bending. Above 200%, this limit increases with the slider. Hiding grass
+keeps its own height and cooler colour. Changing
 gust speed affects the next step of the wind without replaying elapsed time.
 
 The area file specifies wind and fade values at the default slider positions.
@@ -29,6 +33,15 @@ The game multiplies each by the player value divided by its default. For
 example, at a distance of 16 m both fade distances are halved. The spare
 components of the colour vectors carry the short height scale in `shade.w`,
 the original-ground switch in `sunny.w` and wind phase in `blade_shade.w`.
+
+Each colour preset adjusts the warmth and saturation of green pigments
+while keeping their luminance. The area palette still controls frost and soil.
+The `variation` values in `grass.ini` control large patches, smaller groups and
+individual tufts. Blades sample the same patches as the ground before bending,
+so the pattern stays in place as the wind moves the tips. Tuft variation
+fades between 9 and 23 metres. Cooler patches use a smaller hue shift and
+up to 11% less saturation than the rest of their palette. At zero vibrance
+all three strengths are zero.
 
 ## Shader selection and mesh replacement
 
@@ -136,6 +149,9 @@ Hiding grass uses a cooler palette and the original plant's height. Its
 two outer tufts use 98% of the centre scale. Each shorter blade gains
 55% of the difference between its tip and the tallest tip in the mesh.
 This fills the band of cover around the player without adding vertices.
+Within 2.25 metres of the camera, both kinds of grass gradually shorten and
+narrow until the blades fold into their roots at 0.8 metres. This uses
+the distance to the tuft, so turning in place leaves its size unchanged.
 The lower fold receives less light. A fixed factor per blade keeps some
 strokes darker as the wind moves them. The height slider changes only
 short grass. None of these adjustments change where the player can hide.
@@ -303,9 +319,9 @@ These checks do not measure in-game lighting, performance or actual map coverage
 
 ## Settings and testing
 
-In **Graphics > Remaster**, turn on the master switch and choose **Grass > Painted**.
+In the game under **Settings > Graphics**, turn on the master switch and choose **Grass > Painted**.
 Choose **Original** to keep the original grass while leaving the water choice alone.
-The launcher has the same controls under **Graphics remaster**. In `ceus.ini`,
+In `ceus.ini`,
 `remaster_grass = 1` is the default. It takes effect only with `remaster = 1`.
 The master defaults to 0. Turning it off preserves both choices.
 
@@ -329,37 +345,44 @@ path stayed clear in all three views. In the running test the camera
 switched to a story scene near (459.507, 60.435, 636.991). Stop before
 that point when checking the grass for sudden changes.
 
-### Beach measurements
+### Hiding grass measurements
 
-At 1920 by 1080 on a Radeon RX 9060 XT, the test used the log viewpoint
-above, water off, 200% blade height and the painted ground enabled. The
-original runs switched only grass off. Each row covers one run after loading.
-GPU time covers the whole game frame. The memory figures are process working
-sets, not video memory.
+The test used a dense patch in the Obsidian Fieldlands at (274, 54.484, 189)
+in clear weather at 12:30. The game ran at 1920 by 1080 on a Radeon RX 9060 XT
+with painted water off, Meadow colours, 225% short grass height, 0.3x wind
+and painted ground on. Each original run switched only Grass to Original.
 
-| FPS | Grass | GPU ms/frame | Mean frame gap (ms) | 95th percentile (ms) | Median working set (MiB) | Largest gap in first second of grass (ms) |
+| FPS | Grass | GPU ms/frame | Mean frame gap (ms) | 95th percentile (ms) | Working set (MiB) | Largest gap in first second of grass (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 30 | Original | 3.48 | 33.332 | 34 | 4304.3 | 35 |
-| 30 | Painted | 4.15 | 33.332 | 34 | 4302.3 | 35 |
-| 60 | Original | 3.44 | 16.668 | 17 | 4277.4 | 18 |
-| 60 | Painted | 3.70 | 16.668 | 17 | 4280.2 | 27 |
+| 30 | Original | 4.10 | 33.332 | 34 | 4443 | 36 |
+| 30 | Painted | 4.50 | 33.336 | 34 | 4509 | 35 |
+| 60 | Original | 3.69 | 16.666 | 17 | 4408 | 20 |
+| 60 | Painted | 3.94 | 16.668 | 17 | 4409 | 21 |
 
-Each run included four full GPU reporting intervals and 280 or 560 steady
-frame gaps. At 60 FPS the profiler counted zero window frames, so divide
-each reported GPU total by the 120 game frames between reports. The 30 FPS
-painted run logged a shader source reload in the last interval. The first
-second starts at the first grass pipeline visit. Other loading work can
-also cause gaps. These are short grass measurements. They do not establish
-the cost of dense hiding grass.
+Each row covers four full GPU reporting intervals and 280 or 560 frame gaps
+before capture. At 60 FPS the hidden window recorded zero window frames, so
+we divided the GPU total by the 120 game frames between reports. The first
+second starts at the first grass pipeline in the log. It includes loading
+work and does not isolate shader compilation. The working set covers the
+whole process. For painted grass at 60 FPS we took the median of four
+working set samples in a separate run at the same position. The other rows
+use a single sample 60 frames before capture. These short runs cannot
+establish a memory cost for grass alone.
 
-In the 60 FPS runs, frames 1802 and 1803 had the same camera and player
-positions. The mean absolute RGB change across the pair was 2.08 on a
-0 to 255 scale with original grass and 0.65 with painted grass. In a
-420 by 90 grass patch at (175, 640), the changes were 8.89 and 0.94.
-This checks one pair with a stationary camera.
+### Wind during capture
 
-At wind 0.30 the nearest yellow flower moved a median of 0.64 pixels per
-frame over six seconds, down from 2.14 before the wind adjustment.
-At zero wind the median movement was zero over two seconds. In two
-uncompressed images 20 frames apart, the yellow centre stayed fixed and
-both sampled patches of short grass matched exactly.
+With the [capture clock](shots.md#wind-timing-in-recordings), 420 frames
+advanced the wind by seven seconds at 60 FPS. In normal play, 600 updates
+at 30 FPS and 1,200 at 60 FPS each advanced it by 20 seconds to the nearest
+millisecond. These measurements use the wind update's elapsed time.
+
+At the fallen log, frames 1802 and 1803 had the same camera and player
+positions. In these uncompressed 1080p images the mean absolute RGB
+change on a 0 to 255 scale was 0.236 with original grass and 0.345 with
+painted grass. In a 420 by 90 grass patch at (175, 640), the changes were
+1.171 and 0.966. This measures one stationary pair.
+
+Over the first 120 frames at 60 FPS, the centre of the nearest yellow
+flower moved a median of 0.211 pixels per frame with original grass and
+0.080 with painted grass at wind 0.30. We tracked the yellow pixels in
+a 96 by 78 patch at (830, 908). Wind phase can differ between runs.

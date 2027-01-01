@@ -43,7 +43,7 @@ extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto"
 
 typedef struct {
     double wind;
-    int gust, speed, distance, height;
+    int gust, speed, distance, height, vibrance, colour;
     bool ground;
 } GrassSettings;
 

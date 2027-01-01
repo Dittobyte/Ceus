@@ -45,6 +45,24 @@ Write one [console command](../testing/commands.md) per line. Use virtual pad in
 
 The runner presses A during boot until it can read a field position. It requests weather 2 and 12:30 once. Story locks can override these. The clock keeps advancing and the world random seed is uncontrolled. Compare the JSON sidecars and framing before attributing differences to a shader. A still player does not guarantee a settled camera. Calibrate stick directions and durations for the test settings.
 
+### Wind timing in recordings
+
+Saving a PNG can take longer than one display interval. The wind normally
+uses elapsed time, so playing those images back at 30 or 60 FPS can make
+leaves, flowers and grass shake too fast. The capture tool sets
+`CEUS_CAPTURE_WIND=1` for `--clip`, routes with a `burst`, and live follow
+sessions that can accept bursts. On supported builds the hook takes one
+wind step per requested frame at the configured game rate. Keep the ini
+and encoder FPS equal. Outside scheduled or live shots the wind follows
+real time. This option changes neither the game clock nor wind strength.
+
+To check a recording, set `CEUS_WIND_LOG=1` in the test process. Each
+`[wind]` line gives the upcoming frame, whether the step was fixed, the
+renderer clock in seconds and the wind delta. Compare the delta sum with
+elapsed seconds outside capture and with frame count divided by FPS during
+capture. A still or a movie recorded with an older build cannot establish
+wind speed. See [Frame rate](../frame-rate.md#recording-wind).
+
 ## Compare
 
 ```powershell

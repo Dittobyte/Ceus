@@ -44,6 +44,9 @@ def session(args):
         with TemporaryDirectory(dir=args.out) as temp:
             live = Path(temp).resolve() / "input"
             env = {"CEUS_DEV": "1", "CEUS_VK_PROF": "1", "CEUS_INPUT_LIVE": str(live)}
+            if getattr(args, "clip", None) or getattr(args, "bursts", False):
+                env["CEUS_CAPTURE_WIND"] = "1"
+                env["CEUS_SMOOTH60_NO_DROP"] = "1"
             if getattr(args, "embedded", False):
                 if args.remaster:
                     raise ValueError("--embedded conflicts with --remaster")
@@ -70,8 +73,6 @@ def session(args):
                 start, count, fps = args.clip
                 if start < 1 or count < 2 or count > 600 or fps not in (30, 60):
                     raise ValueError("Use a positive start, 2 to 600 frames and 30 or 60 FPS")
-                if fps == 60:
-                    env["CEUS_SMOOTH60_NO_DROP"] = "1"
                 if any(start <= n < start + count for n in requested) or "first" in fixed:
                     raise ValueError("Keep stills outside the clip and reserve first.png for record")
                 requested.update(range(start, start + count))
@@ -234,6 +235,8 @@ def run(args):
     if not args.save.is_dir() or not args.ini.is_file() or not args.exe.is_file():
         raise ValueError("Check --exe, --save and --ini")
     args.out.mkdir(parents=True, exist_ok=True)
+    args.bursts = getattr(args, "follow", False) or any(
+        line.split()[:1] == ["burst"] for line in args.route.read_text(encoding="utf-8-sig").splitlines())
     with session(args) as (game, bridge, live):
         for _ in range(90):
             try:

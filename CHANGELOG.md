@@ -4,8 +4,8 @@
 
 - **Graphics remaster:** painted water and painted grass in place of the original. It is off by default. Turn it on with **Settings → Graphics → Graphics remaster**, in the game or in Dittobyte Launcher.
 - **Water:** new colours, light patterns on the bed, and foam that follows the shore. **Water vibrance** sets how strong the colours are.
-- **Grass:** new blades, matching ground and gusts of wind. Set the height from 50 to 500 %, how far away it is drawn, and the wind.
-- Water and grass can be switched separately. New values show as soon as you close the menu, without a restart.
+- **Grass:** new blades, matching ground and gusts of wind. Choose Fresh, Meadow, Late summer or Dry. Change grass vibrance, height, distance and wind.
+- Open **Settings > Graphics** in the game to adjust water and grass separately. The launcher has the main switch. New values show as soon as you close the menu, without a restart.
 
 ### Water
 

@@ -36,6 +36,8 @@ static void present(uint64_t work, uint64_t late, uint64_t expected) {
 }
 
 int main(int argc, char **argv) {
+    extern void test_capture_wind(void);
+    test_capture_wind();
     assert(argc == 2);
     const int interval = atoi(argv[1]);
     const uint64_t step = 33333334ull;

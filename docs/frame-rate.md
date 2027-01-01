@@ -101,6 +101,23 @@ CEUS_HIDDEN=1 CEUS_NO_AUDIO=1 CEUS_NO_USER_INPUT=1 \
 
 For a 30 FPS baseline with the same CSV columns, set `CEUS_SMOOTH60=0` instead of `1`.
 
+### Recording wind
+
+`CEUS_CAPTURE_WIND=1` enables a developer hook for scheduled screenshots
+and live shot requests on supported x86-64 Windows and Linux builds.
+A requested frame uses 1/30 or 1/60 second according to the active mode.
+The hook adjusts wind's previous timestamp and leaves the shared renderer
+clock alone. The update stores the real timestamp for the next frame.
+This avoids accumulating a time debt during slow PNG writes. Frames
+after the last shot use elapsed time again, including any remaining
+write latency. The hook does not change other animations or force a
+frame rate.
+
+`CEUS_WIND_LOG=1` enables the same hook for measurement. Used alone it
+only logs the real update. Both switches default to off. Normal play
+installs no wind hook. Run `python tools/test_pace.py` for the synthetic
+clock checks. See [recording instructions](remaster/shots.md#wind-timing-in-recordings).
+
 ## CSV columns (`CEUS_SMOOTH60_CSV`)
 
 The file begins with a header line and emits one row per presented frame from `pace_present()`, using a short FIFO snapshotted at the end of the render job so each row matches the exact frame number written to screenshot filenames.
@@ -178,7 +195,7 @@ Fallback transitions log explicitly:
 `runtime/frame_rate.c` follows an **all-or-nothing** contract:
 
 1. **Install before the job-graph hook:** `frame_rate_boot()` installs every required 60-mode hook before hooking the job-graph entry point that alternates T and I frames. Chain every new required hook into the same `ok = ok && game_hook(...)` sequence. If any single hook fails, `frame_rate_boot()` logs the failure and clears `g_mode` to `0` so the game runs cleanly at 30 FPS rather than half-installed.
-2. **Zero impact in 30 mode:** never install gameplay-altering hooks when `mode60` is false (diagnostic hooks install only when `CEUS_SMOOTH60_LOG=1` or `CEUS_SMOOTH60_CSV` is set).
+2. **Zero impact in 30 mode:** never install gameplay-altering hooks when `mode60` is false (diagnostic hooks install only when `CEUS_SMOOTH60_LOG=1` or `CEUS_SMOOTH60_CSV` is set, or when the recording tools above request them).
 3. **Reset cleanly on in-place reboot:** clear any cached guest pointers, handles, or host-side history tables inside `RT_ON_RESET(frame_rate_reset)`. Never dereference guest pointers during reset because the guest heap is already being torn down.
 4. **Restore mutated guest state:** if a hook modifies guest memory for frame T, restore the exact unmixed tick value before the next frame runs (or guard against stale pointers with destructor hooks / live checks).
 5. **Keep `GAMELIB_ID` untouched:** implement 60 FPS changes strictly via runtime hooks—never edit the code generator, `cpu.h`, `simd*.h`, `gamelib.h`, or `hle_symbols.txt`, which would force players to recompile the game.

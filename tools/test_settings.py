@@ -102,6 +102,17 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), 'grass'], cwd=directory, env=env, capture_output=True, check=True, timeout=15)
         assert f'remaster_water_vibrance = {expected}' in ini.read_text().splitlines()
         count += 1
+    for raw, colour, vibrance in [
+        ('', 'meadow', 100), ('fresh', 'fresh', 0), ('late_summer', 'late_summer', 200),
+        ('dry', 'dry', 95), ('unknown', 'meadow', 100),
+    ]:
+        value = {0: -5, 200: 250, 95: 96, 100: 'bad'}[vibrance]
+        ini.write_text(f'remaster_grass_colour = {raw}\nremaster_grass_vibrance = {value}\n')
+        subprocess.run([str(exe), 'grass'], cwd=directory, env=env, capture_output=True, check=True, timeout=15)
+        saved = ini.read_text().splitlines()
+        assert f'remaster_grass_colour = {colour}' in saved
+        assert f'remaster_grass_vibrance = {vibrance}' in saved
+        count += 1
     keys = ('wind', 'gust', 'speed', 'distance', 'height', 'ground')
     for raw, expected in [
         ([], ['0.3', '1750', '72', '32', '225', '1']),

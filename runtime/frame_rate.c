@@ -74,6 +74,7 @@
 
 #define VT_CLOCK         0x4171538ull  // clock vtable (slots at +8+16*slot, delta_ns at +16+16*slot)
 #define G_MAP_JUMP_FLAG  0x42ef5e4ull  // g_map_jump_active (byte)
+#define FN_WIND_UPDATE   0x2a0ca7cull
 #define G_RENDERER       0x42ef568ull  // g_renderer (gpu time at +0x158)
 #define G_VIEW_MANAGER   0x42ef5a8ull  // g_view_manager (active views at +0x60, handle map at +0x100)
 #define STR_WATER_TIME   0x3982a28ull  // "WaterCurrentTime"
@@ -133,6 +134,37 @@ uint64_t frame_rate_period_ns(void) {
     if (!frame_rate_is_60()) return CEUS_FRAME_NS;
     return atomic_load_explicit(&g_low_fps_hold, memory_order_acquire) ? TICK_NS : VSYNC_NS;
 }
+
+// CEUS_SHOT_AT is sorted. Leave the renderer's own cursor untouched.
+static bool wind_shot_due(const char **next, uint64_t frame) {
+    while (*next && **next) {
+        char *end;
+        uint64_t at = strtoull(*next, &end, 10);
+        if (end == *next || (*end && *end != ',')) break;
+        if (at >= frame) return at == frame;
+        *next = *end ? end + 1 : end;
+    }
+    return false;
+}
+
+static double wind_previous(double now, double previous, bool capture, bool mode60) {
+    return capture ? now - 1. / (mode60 ? 60. : 30.) : previous;
+}
+
+#ifdef FRAME_RATE_TEST
+void test_capture_wind(void) {
+    const char *next = "3,4,5,90";
+    for (int i = 1; i <= 91; i++) {
+        bool capture = wind_shot_due(&next, i);
+        if (capture != ((i >= 3 && i <= 5) || i == 90)) abort();
+        for (int fps = 30; fps <= 60; fps += 30) {
+            double now = 1000. + .229 * i, last = now - .229;
+            double prev = wind_previous(now, last, capture, fps == 60);
+            if (capture ? fabs(now - prev - 1. / fps) > 1e-10 : prev != last) abort();
+        }
+    }
+}
+#endif
 
 // Phase state (written only on the game main-loop thread inside hook_job_graph; atomics read by worker threads).
 static _Atomic bool g_in_inter;
@@ -1495,6 +1527,45 @@ static void hook_noise_update(Cpu *c) {
     st_f32(obj + 0xf8, ret);
 }
 
+// Developer recordings only. Wind subtracts its own previous time from the
+// renderer's nanosecond clock. Offset the private operand for this call only.
+// The game writes the real timestamp back, so there is no catch-up on exit.
+static GuestFn g_orig_wind;
+static bool g_capture_wind, g_wind_log;
+static const char *g_wind_shots;
+
+static void hook_capture_wind(Cpu *c) {
+    extern uint64_t renderer_present_count(void);
+    extern bool input_live_shot_pending(uint64_t frame);
+    uint64_t frame = renderer_present_count() + 1;
+    bool capture = g_capture_wind &&
+        (wind_shot_due(&g_wind_shots, frame) || input_live_shot_pending(frame));
+    if ((!capture && !g_wind_log) || !c->x[0]) {
+        __attribute__((musttail)) return g_orig_wind(c);
+    }
+    uint64_t renderer = LD64(MAIN_BASE + G_RENDERER);
+    uint64_t clock = renderer ? LD64(renderer + 0x98) : 0;
+    if (!clock) { __attribute__((musttail)) return g_orig_wind(c); }
+    uint64_t addr = c->x[0] + 0x3c8;
+    uint64_t before = LD64(addr), bits;
+    double last;
+    memcpy(&last, &before, sizeof last);
+    double now = (double)(int64_t)LD64(clock + 0x148) / 1000000. / 1000.;
+    double prev = wind_previous(now, last, capture, frame_rate_is_60());
+    memcpy(&bits, &prev, sizeof bits);
+    if (capture) ST64(addr, bits);
+    g_orig_wind(c);
+    uint64_t result = LD64(addr);
+    if (capture && result == bits) ST64(addr, before);  // early return
+    if (g_wind_log) {
+        double after;
+        memcpy(&after, &result, sizeof after);
+        double dt = after - prev;
+        LOG("[wind] frame %llu capture %d clock %.9f dt %.9f\n",
+            (unsigned long long)frame, capture, now, !result || dt > 1. ? 0. : dt);
+    }
+}
+
 // Game dynamic resolution (cc35a4): always show 2x GPU time in 60 mode (even after a dropped frame I)
 // so its 33.33 ms budget acts as 16.67 ms and doesn't oscillate when a slow GPU drops frame I.
 static GuestFn g_orig_dynres_step;
@@ -1775,7 +1846,11 @@ void frame_rate_boot(void) {
     bool log_on = atomic_load_explicit(&g_log, memory_order_relaxed) != 0;
     const char *csv_path = getenv("CEUS_SMOOTH60_CSV");
     bool csv_on = csv_path && *csv_path;
-    if (!mode60 && !log_on && !csv_on) return;  // untouched default 30 mode: no hooks, no extra logs
+    const char *capture = getenv("CEUS_CAPTURE_WIND"), *wind_log = getenv("CEUS_WIND_LOG");
+    g_capture_wind = capture && !strcmp(capture, "1");
+    g_wind_log = wind_log && !strcmp(wind_log, "1");
+    g_wind_shots = getenv("CEUS_SHOT_AT");
+    if (!mode60 && !log_on && !csv_on && !g_capture_wind && !g_wind_log) return;  // untouched default 30 mode: no hooks, no extra logs
     const GameLibTables *g = gamelib_tables();
     if (!g || !strstr(g->id, BUILD_111)) {
         if (mode60) {
@@ -1784,6 +1859,9 @@ void frame_rate_boot(void) {
         }
         return;
     }
+    if ((g_capture_wind || g_wind_log) && frame_rate_hooks_supported() &&
+        !game_hook(MAIN_BASE + FN_WIND_UPDATE, hook_capture_wind, &g_orig_wind, "capture_wind"))
+        LOG("[wind] capture hook unavailable\n");
     if (mode60) {
         // Install all required smooth-60 hooks first; if any fails, stay cleanly at 30 fps (never half-installed).
         bool ok = true;
