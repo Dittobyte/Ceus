@@ -18,8 +18,8 @@ choices when saving. Use numbers without units in the file.
 | Gust speed | `remaster_grass_speed` | 72 cm/s | 0–300 by 2 | Sets how fast gusts cross the grass. |
 | Grass distance | `remaster_grass_distance` | 32 m | 8–36 by 1 | Sets where blades finish fading. |
 | Grass height | `remaster_grass_height` | 225% | 50–500 by 5 | Scales short grass while leaving hiding grass alone. |
-| Grass colour | `remaster_grass_colour` | Meadow | `fresh`, `meadow`, `late_summer`, `dry` | Sets the palette for blades and painted ground. |
-| Grass vibrance | `remaster_grass_vibrance` | 100% | 0–200 by 5 | Sets the colour intensity of the selected palette. |
+| Grass color | `remaster_grass_colour` | Meadow | `fresh`, `meadow`, `late_summer`, `dry` | Sets the palette for blades and painted ground. |
+| Grass vibrance | `remaster_grass_vibrance` | 100% | 0–200 by 5 | Sets the color intensity of the selected palette. |
 | Painted ground | `remaster_grass_ground` | 1 | 0 or 1 | Turn this off to keep the original ground under painted blades. |
 
 Fade starts at 67% of the chosen distance. At 32 m that is 21.44 m.
