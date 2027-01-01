@@ -13,6 +13,7 @@
 - [Changing the game's files](mods/changing-files.md) — editing game settings and text with `changes/` TOML files, whole-file overrides, and patches
 - [Code mods](mods/code-mods.md) — writing native code mods with function hooks, memory access, and events
 - [Settings for mods](settings-api.md) — adding tabs and controls to the in-game settings screen (`runtime/settings_api.h`)
+- [Key binds for mods](mods/key-binds.md) — adding rebindable keyboard, mouse, and controller inputs with `CEUS_SETTING_KEY`
 - [File ownership and atomic state](mods/ownership.md) — mod file ownership inspection, `CEUS_MODS_OWNERSHIP`, per-mod active/merged/shadowed stats, and atomic mod state writes
 
 ## For developers

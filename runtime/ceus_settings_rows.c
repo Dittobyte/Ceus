@@ -4,7 +4,7 @@
 // available right now.", "Restart the game to use this."): tools/test_settings_api.py checks every one in both languages.
 // "Restore Defaults" gives what a new player starts with: the values of the release's ceus-default.ini
 // (runtime/paths.c copies it for them), and .default_value for all of them only when that file isn't there.
-// Key and button bindings are not here (the F1 menu has them).
+// Switch button and stick bindings live on the Controls tab (CEUS_SETTING_KEY) and stay in ceus.ini.
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -547,6 +547,52 @@ static bool mouse_plays(void *u) { return g_settings.mouse_camera == MOUSE_CAM_C
 static bool mouse_changed(void *u) { return !bind_mouse_is_default(); }
 static void on_mouse_reset(const char *id, double v, void *u) { bind_mouse_reset(); save_later(); }
 
+static void get_bind_key(char *key_out, int key_cap, char *pad_out, int pad_cap, void *u) {
+    int slot = (int)(intptr_t)u;
+    if (key_out && key_cap > 0) {
+        key_out[0] = 0;
+        const char *kb = ceus_settings_key_from_scancode(g_bind_key[slot]);
+        int n = kb && *kb ? snprintf(key_out, (size_t)key_cap, "%s", kb) : 0;
+        if (slot < BIND_PAD_COUNT) {
+            for (int m = 0; m < MOUSEB_COUNT; m++) {
+                if (g_bind_mouse[m] != slot) continue;
+                const char *mn = ceus_settings_key_from_mouse(m);
+                if (mn && *mn && n < key_cap - 1)
+                    n += snprintf(key_out + n, (size_t)(key_cap - n), "%s%s", n > 0 ? " + " : "", mn);
+            }
+        }
+    }
+    if (pad_out && pad_cap > 0) {
+        pad_out[0] = 0;
+        if (slot < BIND_PAD_COUNT) {
+            const char *pn = ceus_settings_key_from_pad(g_bind_pad[slot]);
+            if (pn && *pn) snprintf(pad_out, (size_t)pad_cap, "%s", pn);
+        }
+    }
+}
+
+static void set_bind_key(const char *key, const char *pad, void *u) {
+    int slot = (int)(intptr_t)u;
+    if (key) {
+        int mb = ceus_settings_key_to_mouse(key);
+        if (mb >= 0 && slot < BIND_PAD_COUNT) {
+            g_bind_mouse[mb] = (int16_t)slot;
+        } else if (!*key) {
+            g_bind_key[slot] = 0;
+        } else {
+            int sc = ceus_settings_key_to_scancode(key);
+            if (sc > 0) g_bind_key[slot] = (int16_t)sc;
+        }
+        save_later();
+    }
+    if (pad && slot < BIND_PAD_COUNT) {
+        int pb = *pad ? ceus_settings_key_to_pad(pad) : -1;
+        g_bind_pad[slot] = (int16_t)pb;
+        save_later();
+        settings_later(SETTINGS_LATER_PROMPTS);
+    }
+}
+
 static void controls(void) {
     ADD(.id = "ceus.rumble", .tab = "controls", .label = TR("Rumble", "Vibração"), TOGGLE, BOOL(rumble), .default_value = 1,
         .description = TR("Controller vibration.", "A vibração do controle."));
@@ -608,6 +654,45 @@ static void controls(void) {
     ADD(.id = "ceus.mouse_reset", .tab = "controls", .label = TR("Reset mouse buttons", "Voltar os botões do mouse ao padrão"),
         .type = CEUS_SETTING_ACTION, .on_change = on_mouse_reset, .visible = mouse_changed,
         .description = TR("Left presses ZR, right presses ZL, the others nothing.", "O esquerdo aperta ZR, o direito ZL, os outros nada."));
+
+    const struct { int slot; const char *id, *label; } binds[BIND_KEY_COUNT] = {
+        {BIND_A, "ceus.bind.a", TR("Button A", "Botão A")},
+        {BIND_B, "ceus.bind.b", TR("Button B", "Botão B")},
+        {BIND_X, "ceus.bind.x", TR("Button X", "Botão X")},
+        {BIND_Y, "ceus.bind.y", TR("Button Y", "Botão Y")},
+        {BIND_LSTICK, "ceus.bind.lstick", TR("Left stick press", "Apertar analógico esq.")},
+        {BIND_RSTICK, "ceus.bind.rstick", TR("Right stick press", "Apertar analógico dir.")},
+        {BIND_L, "ceus.bind.l", TR("Button L", "Botão L")},
+        {BIND_R, "ceus.bind.r", TR("Button R", "Botão R")},
+        {BIND_ZL, "ceus.bind.zl", TR("Button ZL", "Botão ZL")},
+        {BIND_ZR, "ceus.bind.zr", TR("Button ZR", "Botão ZR")},
+        {BIND_PLUS, "ceus.bind.plus", TR("Plus (+)", "Mais (+)")},
+        {BIND_MINUS, "ceus.bind.minus", TR("Minus (-)", "Menos (-)")},
+        {BIND_LEFT, "ceus.bind.left", TR("D-pad Left", "Direcional esquerda")},
+        {BIND_UP, "ceus.bind.up", TR("D-pad Up", "Direcional cima")},
+        {BIND_RIGHT, "ceus.bind.right", TR("D-pad Right", "Direcional direita")},
+        {BIND_DOWN, "ceus.bind.down", TR("D-pad Down", "Direcional baixo")},
+        {BIND_LS_UP, "ceus.bind.ls_up", TR("Left stick Up", "Analógico esq. cima")},
+        {BIND_LS_DOWN, "ceus.bind.ls_down", TR("Left stick Down", "Analógico esq. baixo")},
+        {BIND_LS_LEFT, "ceus.bind.ls_left", TR("Left stick Left", "Analógico esq. esq.")},
+        {BIND_LS_RIGHT, "ceus.bind.ls_right", TR("Left stick Right", "Analógico esq. dir.")},
+        {BIND_RS_UP, "ceus.bind.rs_up", TR("Right stick Up", "Analógico dir. cima")},
+        {BIND_RS_DOWN, "ceus.bind.rs_down", TR("Right stick Down", "Analógico dir. baixo")},
+        {BIND_RS_LEFT, "ceus.bind.rs_left", TR("Right stick Left", "Analógico dir. esq.")},
+        {BIND_RS_RIGHT, "ceus.bind.rs_right", TR("Right stick Right", "Analógico dir. dir.")},
+    };
+    for (int i = 0; i < BIND_KEY_COUNT; i++) {
+        int slot = binds[i].slot;
+        bool pad_ok = slot < BIND_PAD_COUNT;
+        ADD_ELSEWHERE(.id = binds[i].id, .tab = "controls", .label = binds[i].label,
+            .type = CEUS_SETTING_KEY, .flags = CEUS_KEY_CORE | (pad_ok ? 0 : CEUS_KEY_NO_PAD),
+            .default_key = ceus_settings_key_from_scancode(bind_key_default(slot)),
+            .default_pad = pad_ok ? ceus_settings_key_from_pad(bind_pad_default(slot)) : NULL,
+            .get_key = get_bind_key, .set_key = set_bind_key, .user = (void *)(intptr_t)slot,
+            .description = pad_ok
+                ? TR("Select to rebind key, mouse or controller.", "Selecione para trocar tecla, mouse ou controle.")
+                : TR("Select to rebind this keyboard stick key.", "Selecione para trocar esta tecla do analógico."));
+    }
 }
 
 // ------------------------------------------------------------------ game

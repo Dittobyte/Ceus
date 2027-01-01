@@ -77,14 +77,18 @@ In C++, fill in a variable instead: `CeusSetting s{}; s.size = sizeof s; s.id = 
 | `CEUS_SETTING_CHOICE` | the choice's number, from 0 | `choices`, `choice_count` | the choice's text |
 | `CEUS_SETTING_SLIDER` | a number | `min`, `max`, optional `step`, `format`, `min_text` | the number |
 | `CEUS_SETTING_ACTION` | none | `on_change` runs when it is pressed | nothing |
+| `CEUS_SETTING_KEY` | 0 or 1 (held) | `default_key`, `default_pad`, optional `on_key` | key name (e.g. `M` or `Space \| R`) |
 
 `format` is a `printf` format with one of `%d`, `%f`, `%g` or `%e`. `min_text` is shown in place of the lowest value, for example `"Off"`.
+
+For a full example of `CEUS_SETTING_KEY` — including `CEUS_KEY_CONSUME`, press/release callbacks, conflict detection, and reserved keys — see [Key binds for mods](mods/key-binds.md).
 
 ## More options
 
 - **Tabs.** Ceus has `video`, `graphics`, `remaster`, `audio`, `controls`, `game`, `cheats` and `troubleshooting`. Any other name makes a new tab. Without `tab`, the entry goes to a tab named after its id up to the first dot.
 - **Order.** Tabs and entries appear in the order you add them. A lower `order` comes first.
-- **`flags`.** `CEUS_SETTING_RESTART` shows `(restart)` after the row's name in the list automatically, and appends `"Restart the game to use this."` to its info box once its value differs from the value at startup. `CEUS_SETTING_CONFIRM` makes an action ask for a second press.
+- **`flags`.** `CEUS_SETTING_RESTART` shows `(restart)` after the row's name in the list automatically, and appends `"Restart the game to use this."` to its info box once its value differs from the value at startup. `CEUS_SETTING_CONFIRM` makes an action ask for a second press. `CEUS_KEY_CONSUME` hides a `CEUS_SETTING_KEY` input from the game while it is held. `CEUS_KEY_NO_PAD` makes a key row keyboard/mouse only.
+- **Key bindings.** Query held state with `ceus_settings_key_held`, inspect or update bindings with `ceus_settings_key_get` / `ceus_settings_key_set`, check collisions with `ceus_settings_key_conflict`, and check reserved inputs (`Enter`, `Escape`, `F1`, `F11`, `F12`, `Guide`) with `ceus_settings_key_is_reserved`. See [Key binds for mods](mods/key-binds.md).
 - **`enabled` and `visible`.** Functions that grey an entry out or hide it.
 - **`user`.** A pointer of yours that every callback gets.
 - **`get` and `set`.** For a value you keep yourself. Give both. Ceus then does not store or save it.

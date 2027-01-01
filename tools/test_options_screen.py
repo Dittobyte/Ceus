@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as directory:
                          '-o', str(exe), '-lpthread', '-lm'], cwd=ROOT, check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith('CEUS_')}
     env['CEUS_MOD_SETTINGS'] = str(directory / 'mod-settings.ini')
-    for mode in ('rows', 'pages', 'info', 'defaults', 'changes', 'odd', 'tabs', 'lost', 'missing', 'menu', 'off', 'monkey'):
+    for mode in ('rows', 'pages', 'info', 'defaults', 'changes', 'odd', 'tabs', 'lost', 'missing', 'menu', 'off', 'monkey', 'keybinds'):
         (directory / 'mod-settings.ini').unlink(missing_ok=True)
         extra = {'off': {'CEUS_OPTIONS_SCREEN': '0'}, 'rows': {'CEUS_OPTIONS_LOG': '1'},
                  'changes': {'CEUS_OPTIONS_TABS': '400.5'}}.get(mode, {})
@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as directory:
             print(r.stderr[-4000:])
         assert r.returncode == 0, (mode, r.returncode)
         # one line for an opening that fell back, none otherwise
-        if mode in ('missing', 'menu', 'off', 'pages', 'info', 'defaults', 'changes', 'tabs'):
+        if mode in ('missing', 'menu', 'off', 'pages', 'info', 'defaults', 'changes', 'tabs', 'keybinds'):
             assert '[options]' not in r.stderr, r.stderr
         if mode == 'lost':
             assert r.stderr.count('[options] no row of tab names') == r.stderr.count('\n') == int(r.stdout.split()[0]), r.stderr

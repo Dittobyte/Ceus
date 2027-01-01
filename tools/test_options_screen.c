@@ -1436,6 +1436,113 @@ static void test_monkey(void) {
     printf("%d page buttons, ", pages);
 }
 
+static char g_core_k[2][32] = {"K", "J"}, g_core_p[2][32] = {"A", "B"};
+static void core_get(char *ko, int kc, char *po, int pc, void *u) {
+    int i = (int)(intptr_t)u;
+    snprintf(ko, (size_t)kc, "%s", g_core_k[i]);
+    snprintf(po, (size_t)pc, "%s", g_core_p[i]);
+}
+static void core_set(const char *k, const char *p, void *u) {
+    int i = (int)(intptr_t)u;
+    if (k) snprintf(g_core_k[i], sizeof g_core_k[i], "%s", k);
+    if (p) snprintf(g_core_p[i], sizeof g_core_p[i], "%s", p);
+}
+
+static void test_keybinds(void) {
+    ceus_settings_add_tab("keys", "Keys");
+    ADD(.id = "keys.core_a", .tab = "keys", .label = "Button A", .type = CEUS_SETTING_KEY, .flags = CEUS_KEY_CORE,
+        .default_key = "K", .default_pad = "A", .get_key = core_get, .set_key = core_set, .user = (void *)0,
+        .description = "Primary button.");
+    ADD(.id = "keys.core_b", .tab = "keys", .label = "Button B", .type = CEUS_SETTING_KEY, .flags = CEUS_KEY_CORE,
+        .default_key = "J", .default_pad = "B", .get_key = core_get, .set_key = core_set, .user = (void *)1,
+        .description = "Secondary button.");
+    ADD(.id = "keys.map", .tab = "keys", .label = "Toggle map", .type = CEUS_SETTING_KEY,
+        .default_key = "M", .default_pad = "R", .description = "Opens the map.");
+
+    open_it();
+    tap(X);
+    BAR("Keys 2/2");
+    SHOWS(0, "Button A", "[K / A]|");
+    SHOWS(1, "Button B", "[J / B]|");
+    SHOWS(2, "Toggle map", "[M / R]|");
+
+    // Select Button A -> enters capture mode ("Press a key...")
+    tap(A);
+    CHECK(ceus_settings_key_capture_active(NULL, 0, NULL));
+    SHOWS(0, "Button A", "[Press a key...]|");
+    INFO("Primary button. Esc cancels.");
+
+    // While capturing, menu buttons (X/ZL/ZR/LEFT/RIGHT/Y) must NOT change page or reset!
+    pass(X), pass(ZL), pass(LEFT), pass(RIGHT), pass(Y);
+    BAR("Keys 2/2");
+    CHECK(ceus_settings_key_capture_active(NULL, 0, NULL));
+
+    // Reserved keys (Enter, F11, F12) are rejected and capture stays open with info feedback
+    CHECK(ceus_settings_key_input("Return", false, true));
+    CHECK(ceus_settings_key_input("Return", false, false));
+    idle(2);
+    CHECK(ceus_settings_key_capture_active(NULL, 0, NULL));
+    CHECK(ceus_settings_key_input("F11", false, true));
+    CHECK(ceus_settings_key_input("F11", false, false));
+    CHECK(ceus_settings_key_capture_active(NULL, 0, NULL));
+
+    // Esc cancels cleanly without changing the binding
+    CHECK(ceus_settings_key_input("Escape", false, true));
+    CHECK(ceus_settings_key_input("Escape", false, false));
+    CHECK(!ceus_settings_key_capture_active(NULL, 0, NULL));
+    idle(2);
+    SHOWS(0, "Button A", "[K / A]|");
+    INFO("Primary button. Cancelled.");
+
+    // Portuguese prompt check
+    g_pt = true;
+    tap(A);
+    SHOWS(0, "Button A", "[Pressione uma tecla...]|");
+    INFO("Primary button. Esc cancela.");
+    CHECK(ceus_settings_key_input("Escape", false, true));
+    CHECK(ceus_settings_key_input("Escape", false, false));
+    idle(2);
+    g_pt = false;
+
+    // Core + core collision swaps cleanly (Button A takes J -> Button B gets K)
+    tap(A);
+    CHECK(ceus_settings_key_input("J", false, true));
+    CHECK(ceus_settings_key_input("J", false, false));
+    idle(2);
+    SHOWS(0, "Button A", "[J / A]|");
+    SHOWS(1, "Button B", "[K / B]|");
+    INFO("Primary button. Swapped with Button B.");
+
+    // Controller rebind on Toggle map + mod+core conflict warns and shares
+    tap(DOWN), tap(DOWN);
+    tap(A);
+    CHECK(ceus_settings_key_input("A", true, true));
+    CHECK(ceus_settings_key_input("A", true, false));
+    idle(2);
+    SHOWS(2, "Toggle map", "[M / A]|");
+    SHOWS(0, "Button A", "[J / A]|");  // shared, not stolen
+    INFO("Opens the map. Also used by Button A.");
+
+    // Mouse button rebind on Toggle map
+    tap(A);
+    CHECK(ceus_settings_key_input("MouseX1", false, true));
+    CHECK(ceus_settings_key_input("MouseX1", false, false));
+    idle(2);
+    SHOWS(2, "Toggle map", "[MouseX1 / A]|");
+
+    // Restore Defaults (Y) restores every key on the page cleanly
+    pass(Y), idle(2);
+    SHOWS(0, "Button A", "[K / A]|");
+    SHOWS(1, "Button B", "[J / B]|");
+    SHOWS(2, "Toggle map", "[M / R]|");
+
+    // Closing the screen cancels any active capture
+    tap(A);
+    CHECK(ceus_settings_key_capture_active(NULL, 0, NULL));
+    close_it();
+    CHECK(!ceus_settings_key_capture_active(NULL, 0, NULL));
+}
+
 int main(int argc, char **argv) {
     arena();
     g_brk = ARENA;
@@ -1453,6 +1560,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(m, "menu")) test_menu();
     else if (!strcmp(m, "off")) add_mod(), untouched();
     else if (!strcmp(m, "monkey")) test_monkey();
+    else if (!strcmp(m, "keybinds")) test_keybinds();
     else return 2;
     printf("ok\n");
     return 0;

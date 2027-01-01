@@ -71,8 +71,9 @@ int bind_pad_from_name(const char *name);
 
 // Button prompts (runtime/nvn/texpatch.c): the controller button now driving Switch input `slot` (BIND_A..)
 int bind_prompt_host(int slot);
-// The controller button Switch input `slot` is on in the default layout (by position: the Switch's A = east)
+// The controller button / keyboard scancode Switch input `slot` is on in the default layout (by position: the Switch's A = east)
 int bind_pad_default(int slot);
+int bind_key_default(int slot);
 
 #ifdef __cplusplus
 }

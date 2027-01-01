@@ -14,6 +14,7 @@
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
 #include "../settings.h"
+#include "../settings_api.h"
 #include "../input_bind.h"
 #include "../rumble.h"
 #include "../led.h"
@@ -180,7 +181,11 @@ static _Atomic int32_t test_lx, test_ly;  // (a resting stick's drift: "lstick" 
 static _Atomic int32_t test_rx, test_ry;  // ("rstick": a stick pushed sideways that also reads a little up)
 static bool host_test;  // (then a real controller is left out: the player's own pad must not spoil the test)
 
-static int held_key(int sc) { return sc > 0 && sc < SDL_SCANCODE_COUNT && (keys_down[sc] || test_keys[sc]); }
+static int held_key(int sc) {
+    if (sc <= 0 || sc >= SDL_SCANCODE_COUNT || !(keys_down[sc] || test_keys[sc])) return 0;
+    const char *kn = ceus_settings_key_from_scancode(sc);
+    return !(kn[0] && ceus_settings_key_is_consumed(kn, false));
+}
 
 // Through the bindings (runtime/hle/bindings.c: g_bind_key), read on every key event, so a rebind applies at once.
 static void recompute_keyboard(void) {
@@ -213,7 +218,10 @@ static void recompute_pad(void) {
     uint64_t b = 0;
     for (int i = 0; i < BIND_PAD_COUNT; i++) {
         int h = pad_host(i, by_pos);
-        if (h >= 0 && h < PADB_HOST_COUNT && (host >> h & 1)) b |= 1ull << i;
+        if (h >= 0 && h < PADB_HOST_COUNT && (host >> h & 1)) {
+            const char *pn = ceus_settings_key_from_pad(h);
+            if (!(pn[0] && ceus_settings_key_is_consumed(pn, true))) b |= 1ull << i;
+        }
     }
     pad_buttons = b;
     int32_t rx, ry;
@@ -440,8 +448,96 @@ static uint8_t mouse_down[MOUSEB_COUNT];
 static void recompute_mouse(void) {
     uint64_t b = 0;
     for (int m = 0; m < MOUSEB_COUNT; m++)
-        if (mouse_down[m] && g_bind_mouse[m] >= 0 && g_bind_mouse[m] < BIND_PAD_COUNT) b |= 1ull << g_bind_mouse[m];
+        if (mouse_down[m] && g_bind_mouse[m] >= 0 && g_bind_mouse[m] < BIND_PAD_COUNT) {
+            const char *mn = ceus_settings_key_from_mouse(m);
+            if (!(mn[0] && ceus_settings_key_is_consumed(mn, false))) b |= 1ull << g_bind_mouse[m];
+        }
     mouse_buttons = b;
+}
+
+// Intercept host events BEFORE the F1 menu or game sees them while the in-game settings screen is capturing a
+// CEUS_SETTING_KEY binding (and swallow the matching key/button release right after capture completes).
+bool input_key_capture_event(const SDL_Event *e) {
+    static bool cap_trig[2];
+    bool active = ceus_settings_key_capture_active(NULL, 0, NULL);
+    switch (e->type) {
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
+        bool down = e->type == SDL_EVENT_KEY_DOWN;
+        if (down && e->key.repeat) return active;
+        const char *kn = ceus_settings_key_from_scancode(e->key.scancode);
+        if (active) {
+            if (kn[0]) ceus_settings_key_input(kn, false, down);
+            if (!down && e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = 0;
+            return true;
+        }
+        if (!down && kn[0] && ceus_settings_key_is_consumed(kn, false)) {
+            if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = 0;
+            ceus_settings_key_input(kn, false, false);
+            recompute_keyboard();
+            return true;
+        }
+        return false;
+    }
+    case SDL_EVENT_TEXT_INPUT:
+        return active;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        bool down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        int m = bind_mouse_from_sdl(e->button.button);
+        const char *mn = m >= 0 ? ceus_settings_key_from_mouse(m) : "";
+        if (active) {
+            if (mn[0]) ceus_settings_key_input(mn, false, down);
+            if (!down && m >= 0) mouse_down[m] = 0;
+            return true;
+        }
+        if (!down && mn[0] && ceus_settings_key_is_consumed(mn, false)) {
+            if (m >= 0) mouse_down[m] = 0;
+            ceus_settings_key_input(mn, false, false);
+            recompute_mouse();
+            return true;
+        }
+        return false;
+    }
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        bool down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        const char *pn = ceus_settings_key_from_pad(e->gbutton.button);
+        if (active) {
+            if (pn[0]) ceus_settings_key_input(pn, true, down);
+            return true;
+        }
+        if (!down && pn[0] && ceus_settings_key_is_consumed(pn, true)) {
+            ceus_settings_key_input(pn, true, false);
+            recompute_pad();
+            return true;
+        }
+        return false;
+    }
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        bool is_trig = e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+        if (is_trig) {
+            int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+            bool on = e->gaxis.value > 16000;
+            const char *pn = ceus_settings_key_from_pad(PADB_LTRIGGER + t);
+            if (active) {
+                if (on != cap_trig[t]) {
+                    cap_trig[t] = on;
+                    if (pn[0]) ceus_settings_key_input(pn, true, on);
+                }
+                return true;
+            }
+            if (!on && cap_trig[t]) {
+                cap_trig[t] = false;
+                if (pn[0] && ceus_settings_key_is_consumed(pn, true)) {
+                    ceus_settings_key_input(pn, true, false);
+                    recompute_pad();
+                    return true;
+                }
+            }
+        }
+        return active;
+    }
+    default:
+        return false;
+    }
 }
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm
@@ -495,16 +591,23 @@ void input_handle_event(const SDL_Event *e) {
         if (n > 0 && !pad) { pad = SDL_OpenGamepad(ids[0]); LOG("[input] gamepad: %s\n", SDL_GetGamepadName(pad)); note_family(); }
         SDL_free(ids);
     }
+    ceus_settings_key_set_suppressed(menu_input_captured());
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F10 && !e->key.repeat) perfmon_cycle_mode();
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) g_shot_request = 1;
-        if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
+        bool down = e->type == SDL_EVENT_KEY_DOWN;
+        bool consumed = false;
+        if (!down || !e->key.repeat) {
+            const char *kn = ceus_settings_key_from_scancode(e->key.scancode);
+            if (kn[0]) consumed = ceus_settings_key_input(kn, false, down);
+        }
+        if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = down;
         uint64_t before = key_buttons;
         recompute_keyboard();
         uint64_t now = key_buttons;
-        note_press(now & ~before, before & ~now);
+        if (!consumed) note_press(now & ~before, before & ~now);
         break;
     }
     case SDL_EVENT_GAMEPAD_ADDED:
@@ -519,13 +622,17 @@ void input_handle_event(const SDL_Event *e) {
         }
         recompute_pad();
         break;
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        bool down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        const char *pn = ceus_settings_key_from_pad(e->gbutton.button);
+        bool consumed = pn[0] && ceus_settings_key_input(pn, true, down);
+        if (!consumed && (!host_test || e->gbutton.which == TEST_DEVICE)) {  // (the press as the event has it, before reading the pad)
             uint64_t b = pad_bits(e->gbutton.button);
             note_press(e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
         }
         recompute_pad();
         break;
+    }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if ((e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
             !host_test) {  // (the triggers as buttons: past half way)
@@ -533,8 +640,12 @@ void input_handle_event(const SDL_Event *e) {
             int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
             bool on = e->gaxis.value > 16000;
             if (on != trig[t]) {
-                uint64_t b = pad_bits(PADB_LTRIGGER + t);
-                note_press(on ? b : 0, on ? 0 : b);
+                const char *pn = ceus_settings_key_from_pad(PADB_LTRIGGER + t);
+                bool consumed = pn[0] && ceus_settings_key_input(pn, true, on);
+                if (!consumed) {
+                    uint64_t b = pad_bits(PADB_LTRIGGER + t);
+                    note_press(on ? b : 0, on ? 0 : b);
+                }
                 trig[t] = on;
             }
         }
@@ -543,7 +654,10 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
         int m = bind_mouse_from_sdl(e->button.button);
         if (m < 0) break;
-        if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) mouse_down[m] = 0;
+        bool down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+        const char *mn = ceus_settings_key_from_mouse(m);
+        if (mn[0]) ceus_settings_key_input(mn, false, down);
+        if (!down) mouse_down[m] = 0;
         else if (mouse_held) mouse_down[m] = 1;
         recompute_mouse();
         break;
@@ -997,7 +1111,9 @@ static void fill_state(Cpu *c) {
         g_watch_hi = c->x[1] - 8 - 0x98 + hi;
         LOG("[input] watching controller object %llx\n", c->x[1] - 8);
     }
-    bool menu = menu_input_captured();  // the overlay menu / name entry has the controls (typing there isn't for the game)
+    bool key_cap = ceus_settings_key_capture_active(NULL, 0, NULL);
+    if (key_cap) press_unseen = 0, tap_buttons = 0;
+    bool menu = menu_input_captured() || key_cap;  // the overlay menu / name entry / key capture has the controls
     uint64_t held = key_buttons | pad_buttons | mouse_buttons;
     atomic_fetch_and(&press_unseen, ~held);  // (the game sees these now)
     static uint64_t tap, tap_frame;  // (pressed and released since the last poll: held for the rest of this frame)

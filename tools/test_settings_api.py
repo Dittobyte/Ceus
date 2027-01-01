@@ -142,8 +142,15 @@ with tempfile.TemporaryDirectory() as directory:
                         'Middle click': 'Mouse: middle button', 'Back button': 'Mouse: back button',
                         'Forward button': 'Mouse: forward button'}
         for tab in ('video', 'graphics', 'remaster', 'audio', 'controls', 'game', 'troubleshooting'):
-            g_rows = [(r['label'], r['restart']) for r in gsec[tab] if r['id'] not in game_only]
+            g_rows = [(r['label'], r['restart']) for r in gsec[tab]
+                      if r['id'] not in game_only and not r['id'].startswith('ceus.bind.')]
             l_rows = [(mouse_labels.get(r['label'], r['label']), r['restart']) for r in lsec[tab] if r['key'] not in launcher_only]
             assert g_rows == l_rows, (tab, g_rows, l_rows)
+        # Switch button/stick key-bind rows on Controls match the launcher's Keyboard and Controller binding tables.
+        g_binds = [r['id'][len('ceus.bind.'):] for r in gsec['controls'] if r['id'].startswith('ceus.bind.')]
+        l_kb_binds = [r['key'][len('bind_key_'):] for r in lsec['keyboard']]
+        l_pad_binds = [r['key'][len('bind_pad_'):] for r in lsec['controller']]
+        assert g_binds == l_kb_binds, (g_binds, l_kb_binds)
+        assert g_binds[:len(l_pad_binds)] == l_pad_binds, (g_binds[:len(l_pad_binds)], l_pad_binds)
         print('PASS: game and launcher settings parity')
 print('PASS: settings API')
