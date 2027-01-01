@@ -10,6 +10,7 @@
 #define REMASTER_LEAF_BINDING 25   // set 1, ground only
 #define REMASTER_UNDERGROWTH_BINDING 27  // grass block alongside the tree block
 #define REMASTER_GRASS_BODIES 16
+#define REMASTER_GRASS_TRAILS 16
 
 // std140, kept in sync with shaders/grass_common.glsl.
 typedef struct {
@@ -18,10 +19,13 @@ typedef struct {
     float wind[4];                           // heading degrees, strength, speed cm/s, gust size cm
     float shape[4];                          // low cut cm, press cm, fade end metres, width scale
     float shade[4], sunny[4], blade_shade[4];  // w: short scale, original ground, wind phase in radians
-    float tall_shade[4], tall_sunny[4], tall_blade[4];  // tall_shade.w is the height scale
+    float tall_shade[4], tall_sunny[4], tall_blade[4];  // w: tall height scale, bend amplitude, translucency strength
     float body[REMASTER_GRASS_BODIES][4];    // feet xyz, radius (zero if unused)
     float trail[REMASTER_GRASS_BODIES][4];   // previous feet xyz, pressure
-    float variation[4];                      // patches, clumps, individual tufts, reserved
+    float sun_dir[4];                        // normalized towards sun, w: direct sun strength (0..1)
+    float trail_pos[REMASTER_GRASS_TRAILS][4];  // stamped footprint xyz (m), w: birth time s (0 unused)
+    float trail_dir[REMASTER_GRASS_TRAILS][4];  // travel dir xz, y: radius m, w: base recovery duration s
+    float variation[4];                      // patches, clumps, individual tufts, ground tex enable
     float debug[4];                          // mode, layer mask, quality, unscaled plant height
 } RemasterGrass;
 
