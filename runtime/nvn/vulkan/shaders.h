@@ -13,7 +13,7 @@ VkShaderModule vk_module(const uint32_t *spv, size_t nwords);
 int vk_reflect(const uint32_t *spv, size_t nwords, VkBindingInfo *out, int max);
 // Reject unsupported replacement interfaces before asking the driver for a pipeline.
 typedef struct {
-    bool grass, mesh, leaf, ground, rock;
+    bool grass, mesh, leaf, ground, rock, lawn;
     int vegetation;
     uint8_t varying[32];  // component count and interpolation of the paired vertex outputs
 } VkRemasterInterface;

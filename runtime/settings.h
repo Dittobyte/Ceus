@@ -197,6 +197,7 @@ bool settings_game_ao(void);
 bool settings_remaster_water(void);
 int settings_water_vibrance(void);
 bool settings_remaster_grass(void);
+bool settings_remaster_grass_universal(void);
 bool settings_remaster_trees(void);
 bool settings_remaster_flowers(void);
 bool settings_remaster_ground(void);
