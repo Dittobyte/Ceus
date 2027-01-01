@@ -25,9 +25,10 @@ bool splatWeights(out vec4 first, out vec4 second, out float total) {
 float grassCoverage(int area, vec4 first, vec4 second, float total) {
     if (total <= 0.) return 0.;
 #if REMASTER_VARIANT == 165
-    if (area < 1 || area > 3) return 0.;
+    if (area < 1 || area > 4) return 0.;
     if (area == 2) return (first.a + second.r) / total;
     if (area == 3) return first.b / total;
+    if (area == 4) return second.r / total;
     return (first.b + first.a) / total;
 #elif REMASTER_VARIANT == 161
     if (area != 6) return 0.;
@@ -43,7 +44,7 @@ float grassCoverage(int area, vec4 first, vec4 second, float total) {
 // The same material slot can be a path in another area. Accept only known pairs.
 float grassCoverage(int area) {
 #if REMASTER_VARIANT == 165
-    if (area < 1 || area > 3) return 0.;
+    if (area < 1 || area > 4) return 0.;
 #elif REMASTER_VARIANT == 161 || REMASTER_VARIANT == 157
     if (area != 6) return 0.;
 #else
@@ -60,6 +61,7 @@ float grassCoverage(int area) {
 #if REMASTER_VARIANT == 165
     if (area == 2) return (first.a + second.r) / total;
     if (area == 3) return first.b / total;
+    if (area == 4) return second.r / total;
 #elif REMASTER_VARIANT == 161
     return (first.g + first.b) / total;
 #endif
@@ -102,6 +104,9 @@ float leafTile(vec2 cm, float footprint) {
 #endif
 
 #if REMASTER_GROUND
+
+layout(set = 1, binding = 31) uniform sampler2D groundLeafCarpet;
+
 vec3 terrainBaseNormal() {
     vec4 scale = rscale[1];
     vec2 size = max(vec2(1), floor(vec2(textureSize(t0, 0).xy) * scale.zw / scale.xy + .5));
@@ -110,28 +115,183 @@ vec3 terrainBaseNormal() {
 }
 
 void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dpdx, vec3 dpdy) {
-#if REMASTER_VARIANT != 165
+#if REMASTER_VARIANT != 165 && REMASTER_VARIANT != 161 && REMASTER_VARIANT != 157
     return;
 #else
-    if (total <= 0. || area < 1 || area > 3) return;
+    if (total <= 0.) return;
     float invTotal = 1.0 / total;
     float wCliff = 0.0, wSoil = 0.0, wGravel = 0.0, wSand = 0.0;
-    float wMud = 0.0, wMossRock = 0.0;
-    vec3 cliffTint = vec3(1.0);
+    float wMud = 0.0, wSnow = 0.0, wIce = 0.0, wLeaves = 0.0, wMossRock = 0.0;
 
+    float cliffTile = 5.0, soilTile = 2.5, gravelTile = 2.5, sandTile = 3.0;
+    float mudTile = 2.5, snowTile = 6.0, iceTile = 6.0, leavesTile = 1.6;
+    vec3 cliffTint = vec3(1.0), soilTint = vec3(1.0), gravelTint = vec3(1.0);
+    vec3 sandTint = vec3(1.0), mudTint = vec3(1.0), snowTint = vec3(1.0);
+    vec3 iceTint = vec3(0.92, 0.97, 1.04), leavesTint = vec3(1.0);
+    float gravelRoughScale = 1.0, sandRoughScale = 1.0, mudRoughScale = 1.0;
+    float cliffFrost = 0.0;
+    float wLava = 0.0;
+
+#if REMASTER_VARIANT == 165
+    if (area < 1 || area > 5) return;
     if (area == 1) {
+        // Obsidian Fieldlands: keep existing cliffs (0,1), gravel (6), soil (7) unchanged;
+        // add green/mossy soil (4) and leaf litter (5).
         wCliff = (first.r + first.g) * invTotal;
+        float wSoil01 = second.a * invTotal;
+        float wSoil02 = second.r * invTotal;
+        wSoil = wSoil01 + wSoil02;
+        if (wSoil > 0.001) {
+            float tMoss = wSoil02 / wSoil;
+            soilTint = mix(vec3(1.0), vec3(0.80, 0.88, 0.70), tMoss);
+        }
+        wLeaves = second.g * invTotal;
+        leavesTint = vec3(1.00, 0.96, 0.90);
         wGravel = second.b * invTotal;
-        wSoil = second.a * invTotal;
         wMossRock = (first.b + first.a + second.r) * invTotal;
     } else if (area == 2) {
-        wCliff = (first.r + first.g) * invTotal;
-        // Mirelands slots 2, 5, 6 are all dark wet mire earth/mud (not bright Fieldlands sand-gravel).
-        wMud = (first.b + second.g + second.b) * invTotal;
-        cliffTint = vec3(1.04, 0.96, 0.88);
+        // Crimson Mirelands: cliffs (0,1), damp mire gravels (2,5), wet mud (6), leaf litter (7).
+        float wC4 = first.r * invTotal;
+        float wC3 = first.g * invTotal;
+        wCliff = wC4 + wC3;
+        cliffTile = 4.5;
+        if (wCliff > 0.001) {
+            cliffTint = mix(vec3(1.04, 0.96, 0.88), vec3(0.95, 0.87, 0.79), wC3 / wCliff);
+        }
+        float wG1 = first.b * invTotal;
+        float wG2 = second.g * invTotal;
+        wGravel = wG1 + wG2;
+        if (wGravel > 0.001) {
+            float tG2 = wG2 / wGravel;
+            gravelTile = mix(2.5, 3.0, tG2);
+            gravelTint = mix(vec3(0.64, 0.58, 0.50), vec3(0.70, 0.62, 0.52), tG2);
+            gravelRoughScale = mix(0.84, 0.95, tG2);
+        }
+        wMud = second.b * invTotal;
+        mudRoughScale = 0.84;
+        wLeaves = second.a * invTotal;
+        leavesTile = 1.5;
+        leavesTint = vec3(0.96, 0.84, 0.70);
     } else if (area == 3) {
-        wSand = second.b * invTotal;
+        // Cobalt Coastlands: coastal cliff (0), rocky beach02 (1), coastal gravels (3,4),
+        // volcanic basalt lava01 (5), bright sand01 (6, UNCHANGED), damp beach01 (7).
+        float wC4 = first.r * invTotal;
+        float wB2 = first.g * invTotal;
+        wCliff = wC4 + wB2;
+        if (wCliff > 0.001) {
+            float tB2 = wB2 / wCliff;
+            cliffTile = mix(5.0, 4.5, tB2);
+            cliffTint = mix(vec3(0.98, 0.99, 1.03), vec3(0.88, 0.90, 0.92), tB2);
+        }
+        float wG1 = first.a * invTotal;
+        float wG2 = second.r * invTotal;
+        wGravel = wG1 + wG2;
+        if (wGravel > 0.001) {
+            float tG2 = wG2 / wGravel;
+            gravelTile = mix(3.0, 1.8, tG2);
+            gravelTint = mix(vec3(0.95, 0.96, 0.98), vec3(0.76, 0.78, 0.80), tG2);
+            gravelRoughScale = mix(1.0, 0.78, tG2);
+        }
+        wLava = second.g * invTotal;
+        float wS1 = second.b * invTotal;
+        float wB1 = second.a * invTotal;
+        wSand = wS1 + wB1;
+        if (wSand > 0.001) {
+            float tB1 = wB1 / wSand;
+            // Pure sand01 (slot 6) keeps exact vec3(1.0) brightness and 1.0 roughness scale.
+            sandTint = mix(vec3(1.0), vec3(0.84, 0.83, 0.80), tB1);
+            sandRoughScale = mix(1.0, 0.86, tB1);
+        }
+    } else if (area == 4) {
+        // Coronet Highlands: cliffs (0,1), soils (2,5), gravels (3,6), snow (7).
+        // Slot 4 (glass02 highland grass) stays unreplaced and height-blends cleanly.
+        float wC1 = first.r * invTotal;
+        float wC2 = first.g * invTotal;
+        wCliff = wC1 + wC2;
+        if (wCliff > 0.001) {
+            float tC2 = wC2 / wCliff;
+            cliffTile = mix(4.0, 5.0, tC2);
+            cliffTint = mix(vec3(0.90, 0.91, 0.96), vec3(0.78, 0.80, 0.86), tC2);
+        }
+        wSoil = first.b * invTotal;
+        soilTint = vec3(0.86, 0.82, 0.76);
+        wMud = second.g * invTotal;
+        mudTint = vec3(0.84, 0.82, 0.80);
+        float wG1 = first.a * invTotal;
+        float wG2 = second.b * invTotal;
+        wGravel = wG1 + wG2;
+        if (wGravel > 0.001) {
+            float tG2 = wG2 / wGravel;
+            gravelTint = mix(vec3(0.84, 0.85, 0.88), vec3(0.74, 0.75, 0.79), tG2);
+            gravelRoughScale = 0.88;
+        }
+        wSnow = second.a * invTotal;
+        snowTile = 6.5;
+        snowTint = vec3(0.97, 0.98, 1.02);
+    } else if (area == 5) {
+        // Alabaster Icelands: mountain rocks (0,1), frozen grounds (2,7), snows (3,5,6), ice (4).
+        float wM2 = first.r * invTotal;
+        float wM1 = first.g * invTotal;
+        wCliff = wM2 + wM1;
+        if (wCliff > 0.001) {
+            float tM1 = wM1 / wCliff;
+            cliffTile = mix(6.5, 3.8, tM1);
+            cliffTint = mix(vec3(0.80, 0.85, 0.94), vec3(0.70, 0.76, 0.86), tM1);
+        }
+        cliffFrost = 1.0;
+        wSoil = first.b * invTotal;
+        soilTile = 2.2;
+        soilTint = vec3(0.72, 0.76, 0.82);
+        wGravel = second.a * invTotal;
+        gravelTile = 2.2;
+        gravelTint = vec3(0.78, 0.82, 0.88);
+        float wSn1 = second.g * invTotal;
+        float wSn2 = (first.a + second.b) * invTotal;
+        wSnow = wSn1 + wSn2;
+        if (wSnow > 0.001) {
+            float tSn2 = wSn2 / wSnow;
+            snowTile = mix(5.0, 7.5, tSn2);
+            snowTint = mix(vec3(0.98, 0.99, 1.03), vec3(0.95, 0.97, 1.02), tSn2);
+        }
+        wIce = second.r * invTotal;
     }
+#elif REMASTER_VARIANT == 161
+    // Jubilife Village (runtime area ID 6, ha_area00):
+    // cliff01 (0), grass (1,2 handled by remaster_grass), sand01 (3), sand03 (4),
+    // gravel02 (5), gravel01 (6).
+    if (area != 6) return;
+    wCliff = first.r * invTotal;
+    cliffTile = 4.0;
+    cliffTint = vec3(1.02, 1.00, 0.96);
+    float wS1 = first.a * invTotal;
+    float wS3 = second.r * invTotal;
+    wSand = wS1 + wS3;
+    if (wSand > 0.001) {
+        float tS3 = wS3 / wSand;
+        sandTint = mix(vec3(1.0), vec3(0.92, 0.90, 0.85), tS3);
+        sandRoughScale = mix(1.0, 0.88, tS3);
+    }
+    float wG2 = second.g * invTotal;
+    float wG1 = second.b * invTotal;
+    wGravel = wG1 + wG2;
+    if (wGravel > 0.001) {
+        float tG2 = wG2 / wGravel;
+        gravelTile = mix(2.5, 2.0, tG2);
+        gravelTint = mix(vec3(0.98, 0.95, 0.90), vec3(0.93, 0.91, 0.88), tG2);
+    }
+#elif REMASTER_VARIANT == 157
+    // Jubilife Village sub-area (runtime area ID 6, ha_area00_s02, Fieldlands slot order):
+    if (area != 6) return;
+    wCliff = (first.r + first.g) * invTotal;
+    float wSoil01 = second.a * invTotal;
+    float wSoil02 = second.r * invTotal;
+    wSoil = wSoil01 + wSoil02;
+    if (wSoil > 0.001) {
+        soilTint = mix(vec3(1.0), vec3(0.80, 0.88, 0.70), wSoil02 / wSoil);
+    }
+    wLeaves = second.g * invTotal;
+    wGravel = second.b * invTotal;
+#endif
 
     vec3 baseN = terrainBaseNormal();
     // On Fieldlands steep grassy walls (baseN.y < 0.62), promote stretched grass
@@ -142,123 +302,181 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         wCliff += steepMoss;
     }
 
-    float wRep = min(1.0, wCliff + wSoil + wGravel + wSand + wMud);
-    if (wRep <= 0.001) return;
+    float wRep = min(1.0, wCliff + wSoil + wGravel + wSand + wMud + wSnow + wIce + wLeaves + wLava);
     float wOrig = max(0.0, 1.0 - wRep);
 
     vec3 worldPos = v1.xyz;
     float dist = distance(worldPos, grass.eye.xyz);
 
-    // Sample only active replaced layers; accumulate both linear and height-modulated weights.
-    GroundSample sCliff, sSoil, sGravel, sSand, sMud;
-    float hwCliff = 0.0, hwSoil = 0.0, hwGravel = 0.0, hwSand = 0.0, hwMud = 0.0;
-    if (wCliff > 0.004) {
-        // World-space 25-60 m irregular zones: ~60% blocks (layer 0) on lower/rounder rock,
-        // ~40% combined (layer 4) on steep high walls. Outside the change zone only one set is read.
-        float zf = 0.50 * sin(worldPos.x * 0.085 + worldPos.z * 0.055 + 0.7 * sin(worldPos.z * 0.042 - worldPos.x * 0.031))
-                 + 0.35 * cos(worldPos.z * 0.072 - worldPos.x * 0.061 + 0.6 * cos(worldPos.x * 0.038 + worldPos.z * 0.048))
-                 + 0.15 * sin(worldPos.y * 0.11 + worldPos.x * 0.04);
-        float steep = smoothstep(0.45, 0.15, abs(baseN.y));
-        float zone = zf * 0.5 + 0.5 + 0.16 * (steep - 0.5);
-        if (zone <= 0.48) {
-            sCliff = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, 5.0, 0.0, dist);
-        } else if (zone >= 0.62) {
-            sCliff = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, 5.0, 4.0, dist);
-        } else {
-            GroundSample sBlk = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, 5.0, 0.0, dist);
-            GroundSample sCmb = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, 5.0, 4.0, dist);
-            float t = smoothstep(0.48, 0.62, zone + (sCmb.height - sBlk.height) * 0.18);
-            sCliff.albedo = mix(sBlk.albedo, sCmb.albedo, t);
-            sCliff.normal = normalize(mix(sBlk.normal, sCmb.normal, t));
-            sCliff.rough = mix(sBlk.rough, sCmb.rough, t);
-            sCliff.height = mix(sBlk.height, sCmb.height, t);
-        }
-        sCliff.albedo *= cliffTint;
-        // Natural yellow-green moss starting in cracks and on rough upper ledges
-        // (broken up by world-space noise with cushion relief, suppressed at the cliff foot
-        // so grass fades softly into stone without flat mint patches).
-        if (area == 1 && (steepMoss > 0.01 || first.g > 0.02 || wMossRock > 0.15)) {
-            float mn = 0.50 * sin(worldPos.x * 1.9 + worldPos.z * 1.3 + 1.1 * sin(worldPos.y * 2.3))
-                     + 0.30 * cos(worldPos.z * 4.1 - worldPos.x * 3.7 + worldPos.y * 2.9)
-                     + 0.20 * sin(worldPos.x * 8.3 + worldPos.z * 7.1);
-            float cushion = 0.5 + 0.5 * mn;
-            float inCrack = smoothstep(0.46, 0.18, sCliff.height);
-            float onLedge = smoothstep(0.42, 0.72, sCliff.normal.y);
-            float footFade = smoothstep(0.30, 0.06, wOrig);
-            float rawMoss = max(inCrack * 0.65, onLedge) + (cushion - 0.5) * 0.55;
-            float mossAmt = smoothstep(0.54, 0.78, rawMoss) * footFade * 0.78;
-            // Darker, warmer yellow-green matched to nearby Fieldlands grass
-            vec3 mossCol = vec3(0.052, 0.088, 0.016) * (0.82 + 0.36 * cushion) * groundMacroTone(worldPos.xz * 1.3);
-            sCliff.albedo = mix(sCliff.albedo, mossCol, mossAmt);
-            sCliff.normal = normalize(mix(sCliff.normal, normalize(sCliff.normal + vec3(mn * 0.18, 0.22, -mn * 0.18)), mossAmt * 0.55));
-            sCliff.rough = mix(sCliff.rough, 0.95, mossAmt);
-        }            if (groundCliffSculptEnabled(grass.variation.w))
+    GroundSample sLeavesRaw;
+    bool hasLeavesRaw = false;
+    float surfHeight = 0.48;
+
+    if (wRep > 0.001) {
+        // Sample only active replaced layers; accumulate both linear and height-modulated weights.
+        GroundSample sCliff, sSoil, sGravel, sSand, sMud, sSnow, sIce, sLeaves, sLava;
+        float hwCliff = 0.0, hwSoil = 0.0, hwGravel = 0.0, hwSand = 0.0;
+        float hwMud = 0.0, hwSnow = 0.0, hwIce = 0.0, hwLeaves = 0.0, hwLava = 0.0;
+
+        if (wCliff > 0.004) {
+            // World-space 25-60 m irregular zones: ~60% blocks (layer 0) on lower/rounder rock,
+            // ~40% combined (layer 4) on steep high walls. Outside the change zone only one set is read.
+            float zf = 0.50 * sin(worldPos.x * 0.085 + worldPos.z * 0.055 + 0.7 * sin(worldPos.z * 0.042 - worldPos.x * 0.031))
+                     + 0.35 * cos(worldPos.z * 0.072 - worldPos.x * 0.061 + 0.6 * cos(worldPos.x * 0.038 + worldPos.z * 0.048))
+                     + 0.15 * sin(worldPos.y * 0.11 + worldPos.x * 0.04);
+            float steep = smoothstep(0.45, 0.15, abs(baseN.y));
+            float zone = zf * 0.5 + 0.5 + 0.16 * (steep - 0.5);
+            if (zone <= 0.48) {
+                sCliff = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, cliffTile, 0.0, dist);
+            } else if (zone >= 0.62) {
+                sCliff = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, cliffTile, 4.0, dist);
+            } else {
+                GroundSample sBlk = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, cliffTile, 0.0, dist);
+                GroundSample sCmb = groundSampleTriplanar(worldPos, dpdx, dpdy, baseN, cliffTile, 4.0, dist);
+                float t = smoothstep(0.48, 0.62, zone + (sCmb.height - sBlk.height) * 0.18);
+                sCliff.albedo = mix(sBlk.albedo, sCmb.albedo, t);
+                sCliff.normal = normalize(mix(sBlk.normal, sCmb.normal, t));
+                sCliff.rough = mix(sBlk.rough, sCmb.rough, t);
+                sCliff.height = mix(sBlk.height, sCmb.height, t);
+            }
+            sCliff.albedo *= cliffTint;
+            // Natural yellow-green moss starting in cracks and on rough upper ledges
+            // (broken up by world-space noise with cushion relief, suppressed at the cliff foot
+            // so grass fades softly into stone without flat mint patches).
+            if (area == 1 && (steepMoss > 0.01 || first.g > 0.02 || wMossRock > 0.15)) {
+                float mn = 0.50 * sin(worldPos.x * 1.9 + worldPos.z * 1.3 + 1.1 * sin(worldPos.y * 2.3))
+                         + 0.30 * cos(worldPos.z * 4.1 - worldPos.x * 3.7 + worldPos.y * 2.9)
+                         + 0.20 * sin(worldPos.x * 8.3 + worldPos.z * 7.1);
+                float cushion = 0.5 + 0.5 * mn;
+                float inCrack = smoothstep(0.46, 0.18, sCliff.height);
+                float onLedge = smoothstep(0.42, 0.72, sCliff.normal.y);
+                float footFade = smoothstep(0.30, 0.06, wOrig);
+                float rawMoss = max(inCrack * 0.65, onLedge) + (cushion - 0.5) * 0.55;
+                float mossAmt = smoothstep(0.54, 0.78, rawMoss) * footFade * 0.78;
+                // Darker, warmer yellow-green matched to nearby Fieldlands grass
+                vec3 mossCol = vec3(0.052, 0.088, 0.016) * (0.82 + 0.36 * cushion) * groundMacroTone(worldPos.xz * 1.3);
+                sCliff.albedo = mix(sCliff.albedo, mossCol, mossAmt);
+                sCliff.normal = normalize(mix(sCliff.normal, normalize(sCliff.normal + vec3(mn * 0.18, 0.22, -mn * 0.18)), mossAmt * 0.55));
+                sCliff.rough = mix(sCliff.rough, 0.95, mossAmt);
+            }
+            // Subtle windblown frost & snow dusting on upward-facing Icelands mountain ledges.
+            if (cliffFrost > 0.5) {
+                float fn = 0.6 * sin(worldPos.x * 0.65 + worldPos.z * 0.52) + 0.4 * cos(worldPos.z * 1.3 - worldPos.x * 1.1);
+                float onLedge = smoothstep(0.52, 0.80, sCliff.normal.y + fn * 0.10 + (sCliff.height - 0.5) * 0.16);
+                float frostAmt = onLedge * 0.68;
+                sCliff.albedo = mix(sCliff.albedo, vec3(0.76, 0.82, 0.90) * groundMacroTone(worldPos.xz), frostAmt);
+                sCliff.rough = mix(sCliff.rough, 0.86, frostAmt);
+            }
+            if (groundCliffSculptEnabled(grass.variation.w))
                 sculptCliffFace(worldPos, baseN, dist, int(grass.time.z + 0.5), wOrig, sCliff);
+            hwCliff = wCliff * (0.28 + 0.72 * sCliff.height);
+        }
+        if (wSoil > 0.004) {
+            sSoil = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, soilTile, 1.0, dist);
+            sSoil.albedo *= soilTint;
+            hwSoil = wSoil * (0.28 + 0.72 * sSoil.height);
+        }
+        if (wGravel > 0.004) {
+            sGravel = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, gravelTile, 2.0, dist);
+            sGravel.albedo *= gravelTint;
+            sGravel.rough = clamp(sGravel.rough * gravelRoughScale, 0.15, 0.98);
+            hwGravel = wGravel * (0.28 + 0.72 * sGravel.height);
+        }
+        if (wSand > 0.004) {
+            sSand = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, sandTile, 3.0, dist);
+            sSand.albedo *= sandTint;
+            sSand.rough = clamp(sSand.rough * sandRoughScale, 0.15, 0.98);
+            hwSand = wSand * (0.28 + 0.72 * sSand.height);
+        }
+        if (wMud > 0.004) {
+            sMud = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, mudTile, 5.0, dist);
+            sMud.albedo *= mudTint;
+            sMud.rough = clamp(sMud.rough * mudRoughScale, 0.15, 0.98);
+            hwMud = wMud * (0.28 + 0.72 * sMud.height);
+        }
+        if (wSnow > 0.004) {
+            sSnow = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, snowTile, 6.0, dist);
+            sSnow.albedo *= snowTint;
+            hwSnow = wSnow * (0.28 + 0.72 * sSnow.height);
+        }
+        if (wIce > 0.004) {
+            sIce = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, iceTile, 7.0, dist);
+            sIce.albedo *= iceTint;
+            hwIce = wIce * (0.28 + 0.72 * sIce.height);
+        }
+        if (wLeaves > 0.004) {
+            sLeavesRaw = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, leavesTile, 8.0, dist);
+            hasLeavesRaw = true;
+            sLeaves = sLeavesRaw;
+            sLeaves.albedo *= leavesTint;
+            hwLeaves = wLeaves * (0.28 + 0.72 * sLeaves.height);
+        }
+        if (wLava > 0.004) {
+            sLava = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, 4.5, 4.0, dist);
+            sLava.albedo *= vec3(0.32, 0.31, 0.33);
+            sLava.rough = mix(sLava.rough, 0.95, 0.5);
+            hwLava = wLava * (0.28 + 0.72 * sLava.height);
+        }
 
-        hwCliff = wCliff * (0.28 + 0.72 * sCliff.height);
-    }
-    if (wSoil > 0.004) {
-        sSoil = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, 2.5, 1.0, dist);
-        hwSoil = wSoil * (0.28 + 0.72 * sSoil.height);
-    }
-    if (wGravel > 0.004) {
-        sGravel = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, 2.5, 2.0, dist);
-        hwGravel = wGravel * (0.28 + 0.72 * sGravel.height);
-    }
-    if (wSand > 0.004) {
-        sSand = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, 3.0, 3.0, dist);
-        hwSand = wSand * (0.28 + 0.72 * sSand.height);
-    }
-    if (wMud > 0.004) {
-        sMud = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, 2.5, 5.0, dist);
-        hwMud = wMud * (0.28 + 0.72 * sMud.height);
-    }
+        float hwOrig = wOrig * (0.28 + 0.72 * 0.48);
+        float hwSum = hwCliff + hwSoil + hwGravel + hwSand + hwMud + hwSnow + hwIce + hwLeaves + hwLava + hwOrig;
+        if (hwSum > 1e-5) {
+            float invHw = 1.0 / hwSum;
 
-    float hwOrig = wOrig * (0.28 + 0.72 * 0.48);
-    float hwSum = hwCliff + hwSoil + hwGravel + hwSand + hwMud + hwOrig;
-    if (hwSum <= 1e-5) return;
-    float invHw = 1.0 / hwSum;
+            // Height-modulated border blend so raised stones/pebbles/leaves/snowdrifts peek through neighbors.
+            const float hMix = 0.55;
+            float bCliff  = wCliff  > 0.004 ? mix(wCliff,  hwCliff  * invHw, hMix) : 0.0;
+            float bSoil   = wSoil   > 0.004 ? mix(wSoil,   hwSoil   * invHw, hMix) : 0.0;
+            float bGravel = wGravel > 0.004 ? mix(wGravel, hwGravel * invHw, hMix) : 0.0;
+            float bSand   = wSand   > 0.004 ? mix(wSand,   hwSand   * invHw, hMix) : 0.0;
+            float bMud    = wMud    > 0.004 ? mix(wMud,    hwMud    * invHw, hMix) : 0.0;
+            float bSnow   = wSnow   > 0.004 ? mix(wSnow,   hwSnow   * invHw, hMix) : 0.0;
+            float bIce    = wIce    > 0.004 ? mix(wIce,    hwIce    * invHw, hMix) : 0.0;
+            float bLeaves = wLeaves > 0.004 ? mix(wLeaves, hwLeaves * invHw, hMix) : 0.0;
+            float bLava   = wLava   > 0.004 ? mix(wLava,   hwLava   * invHw, hMix) : 0.0;
+            float bOrig   = wOrig   > 0.001 ? mix(wOrig,   hwOrig   * invHw, hMix) : 0.0;
 
-    // Height-modulated border blend so raised stones/pebbles peek through sand and soil.
-    const float hMix = 0.55;
-    float bCliff  = wCliff  > 0.004 ? mix(wCliff,  hwCliff  * invHw, hMix) : 0.0;
-    float bSoil   = wSoil   > 0.004 ? mix(wSoil,   hwSoil   * invHw, hMix) : 0.0;
-    float bGravel = wGravel > 0.004 ? mix(wGravel, hwGravel * invHw, hMix) : 0.0;
-    float bSand   = wSand   > 0.004 ? mix(wSand,   hwSand   * invHw, hMix) : 0.0;
-    float bMud    = wMud    > 0.004 ? mix(wMud,    hwMud    * invHw, hMix) : 0.0;
-    float bOrig   = wOrig   > 0.001 ? mix(wOrig,   hwOrig   * invHw, hMix) : 0.0;
+            // Tighten the cliff-to-grass foot into an uneven height-following edge,
+            // keeping a gentle soft transition at the grass boundary (no abrupt paint edge).
+            if (wCliff > 0.004 && wOrig > 0.004 && (wSoil + wGravel + wSand + wMud + wSnow + wIce + wLeaves + wLava) < 0.05) {
+                float edge = wCliff + (sCliff.height - 0.48) * 0.34;
+                float crisp = smoothstep(0.24, 0.54, edge) * smoothstep(0.0, 0.08, wCliff);
+                float pair = bCliff + bOrig;
+                bCliff = pair * crisp;
+                bOrig = pair * (1.0 - crisp);
+            }
 
-    // Tighten the cliff-to-grass foot into an uneven height-following edge,
-    // keeping a gentle soft transition at the grass boundary (no abrupt paint edge).
-    if (wCliff > 0.004 && wOrig > 0.004 && (wSoil + wGravel + wSand + wMud) < 0.05) {
-        float edge = wCliff + (sCliff.height - 0.48) * 0.34;
-        float crisp = smoothstep(0.24, 0.54, edge) * smoothstep(0.0, 0.08, wCliff);
-        float pair = bCliff + bOrig;
-        bCliff = pair * crisp;
-        bOrig = pair * (1.0 - crisp);
+            float bSum = bCliff + bSoil + bGravel + bSand + bMud + bSnow + bIce + bLeaves + bLava + bOrig;
+            float invB = 1.0 / max(bSum, 1e-5);
+            bCliff *= invB; bSoil *= invB; bGravel *= invB; bSand *= invB; bMud *= invB;
+            bSnow *= invB; bIce *= invB; bLeaves *= invB; bLava *= invB; bOrig *= invB;
+
+            vec3 outAlb = vec3(0.0);
+            vec3 outN = vec3(0.0);
+            float outRough = 0.0;
+            float outHeight = 0.0;
+            if (bOrig > 0.001) {
+                outAlb += c1.rgb * bOrig;
+                outN += groundDecodeOct(c2.rgb) * bOrig;
+                outRough += c2.a * bOrig;
+                outHeight += 0.48 * bOrig;
+            }
+            if (bCliff  > 0.0) { outAlb += sCliff.albedo  * bCliff;  outN += sCliff.normal  * bCliff;  outRough += sCliff.rough  * bCliff;  outHeight += sCliff.height  * bCliff; }
+            if (bSoil   > 0.0) { outAlb += sSoil.albedo   * bSoil;   outN += sSoil.normal   * bSoil;   outRough += sSoil.rough   * bSoil;   outHeight += sSoil.height   * bSoil; }
+            if (bGravel > 0.0) { outAlb += sGravel.albedo * bGravel; outN += sGravel.normal * bGravel; outRough += sGravel.rough * bGravel; outHeight += sGravel.height * bGravel; }
+            if (bSand   > 0.0) { outAlb += sSand.albedo   * bSand;   outN += sSand.normal   * bSand;   outRough += sSand.rough   * bSand;   outHeight += sSand.height   * bSand; }
+            if (bMud    > 0.0) { outAlb += sMud.albedo    * bMud;    outN += sMud.normal    * bMud;    outRough += sMud.rough    * bMud;    outHeight += sMud.height    * bMud; }
+            if (bSnow   > 0.0) { outAlb += sSnow.albedo   * bSnow;   outN += sSnow.normal   * bSnow;   outRough += sSnow.rough   * bSnow;   outHeight += sSnow.height   * bSnow; }
+            if (bIce    > 0.0) { outAlb += sIce.albedo    * bIce;    outN += sIce.normal    * bIce;    outRough += sIce.rough    * bIce;    outHeight += sIce.height    * bIce; }
+            if (bLeaves > 0.0) { outAlb += sLeaves.albedo * bLeaves; outN += sLeaves.normal * bLeaves; outRough += sLeaves.rough * bLeaves; outHeight += sLeaves.height * bLeaves; }
+            if (bLava   > 0.0) { outAlb += sLava.albedo   * bLava;   outN += sLava.normal   * bLava;   outRough += sLava.rough   * bLava;   outHeight += sLava.height   * bLava; }
+
+            c1.rgb = outAlb;
+            c2.rgb = groundEncodeOct(outN);
+            c2.a = outRough;
+            surfHeight = outHeight;
+        }
     }
-
-    float bSum = bCliff + bSoil + bGravel + bSand + bMud + bOrig;
-    float invB = 1.0 / max(bSum, 1e-5);
-    bCliff *= invB; bSoil *= invB; bGravel *= invB; bSand *= invB; bMud *= invB; bOrig *= invB;
-
-    vec3 outAlb = vec3(0.0);
-    vec3 outN = vec3(0.0);
-    float outRough = 0.0;
-    if (bOrig > 0.001) {
-        outAlb += c1.rgb * bOrig;
-        outN += groundDecodeOct(c2.rgb) * bOrig;
-        outRough += c2.a * bOrig;
-    }
-    if (bCliff  > 0.0) { outAlb += sCliff.albedo  * bCliff;  outN += sCliff.normal  * bCliff;  outRough += sCliff.rough  * bCliff; }
-    if (bSoil   > 0.0) { outAlb += sSoil.albedo   * bSoil;   outN += sSoil.normal   * bSoil;   outRough += sSoil.rough   * bSoil; }
-    if (bGravel > 0.0) { outAlb += sGravel.albedo * bGravel; outN += sGravel.normal * bGravel; outRough += sGravel.rough * bGravel; }
-    if (bSand   > 0.0) { outAlb += sSand.albedo   * bSand;   outN += sSand.normal   * bSand;   outRough += sSand.rough   * bSand; }
-    if (bMud    > 0.0) { outAlb += sMud.albedo    * bMud;    outN += sMud.normal    * bMud;    outRough += sMud.rough    * bMud; }
-
-    c1.rgb = outAlb;
-    c2.rgb = groundEncodeOct(outN);
-    c2.a = outRough;
 
     // Canopy fallen-leaves carpet under standing trees (512x512 R8_UNORM map).
     // Bound to a 1x1 zero texture when CEUS_LEAF_CARPET=0 or unavailable -> exact 0 contribution.
@@ -266,11 +484,14 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         vec2 carpetUV = clamp(worldPos.xz / 1025.0, vec2(0.0), vec2(1.0));
         float carpetRaw = texture(groundLeafCarpet, carpetUV).r;
         if (carpetRaw > 0.01) {
-            float surfaceAllow = clamp(wOrig + wSoil + 0.45 * wMud, 0.0, 1.0)
+            float surfaceAllow = clamp(wOrig + wSoil + wLeaves + 0.45 * wMud, 0.0, 1.0)
                                * smoothstep(0.56, 0.82, baseN.y);
             if (surfaceAllow > 0.01) {
                 float carpetTile = area == 2 ? 1.50 : (area == 4 ? 1.55 : ((area == 3 || area == 5) ? 1.40 : 1.60));
-                GroundSample sLeavesRaw = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, carpetTile, 1.0, dist);
+                if (!hasLeavesRaw) {
+                    sLeavesRaw = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, carpetTile, 8.0, dist);
+                    hasLeavesRaw = true;
+                }
                 const mat2 rotL = mat2(0.80, -0.60, 0.60, 0.80);
                 vec2 lp = worldPos.xz;
                 float nCoarse = cloud(lp * 0.24 + vec2(3.7, 8.1));
@@ -352,9 +573,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         vec3 curN = groundDecodeOct(c2.rgb);
         float curRough = c2.a;
         float wRoad = clamp(wSoil + wGravel + wMud + wSand, 0.0, 1.0);
-        float wDryMat = 0.0;
-        float surfHeight = 0.5;
-        float wLeaves = 0.0;
+        float wDryMat = clamp(wSnow + wIce + wLava, 0.0, 1.0);
         float nonFrozen = 1.0 - wDryMat;
 
         if (rainWet > 0.005 && nonFrozen > 0.005) {

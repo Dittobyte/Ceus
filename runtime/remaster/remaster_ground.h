@@ -9,6 +9,9 @@
 #define REMASTER_GROUND_ROUGH_BINDING 30   // set 1, sampler2DArray (BC4 UNORM: R roughness)
 #define REMASTER_GROUND_CARPET_BINDING 31  // set 1, sampler2D (R8_UNORM canopy fallen-leaves carpet)
 
+#define REMASTER_GROUND_LAYERS 9           // shipped array layers (0..8)
+#define REMASTER_GROUND_MAX_LAYERS 32      // hard loader upper bound
+
 enum {
     REMASTER_GROUND_FMT_BC7_SRGB = 0,
     REMASTER_GROUND_FMT_BC5_UNORM = 1,
@@ -23,6 +26,9 @@ typedef struct {
     uint32_t layers;
     uint32_t levels;
 } RemasterGroundHeader;
+
+// Computes the exact expected payload size in bytes for a valid CGT1 header (0 if invalid).
+size_t remaster_ground_expected_bytes(const RemasterGroundHeader *hdr);
 
 // Loads a compressed ground texture array from CEUS_REMASTER_DIR/ground/<name>
 // or the shipped/dev runtime/remaster/ground/<name>. Caller frees *out_data.
