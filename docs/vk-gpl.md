@@ -6,14 +6,16 @@ Active `VK_EXT_graphics_pipeline_library` (GPL) fast-linking eliminates runtime 
 
 When a draw encounters a graphics pipeline miss in `PipeTab`:
 
-1. **Part cache lookup / build**: Four bounded LRU caches (protected by `gpl_lock`, built outside the lock) store the Vulkan library parts:
+1. **Render-thread part cache lookup (zero shader compilation on the render thread)**: Four bounded LRU caches (protected by `gpl_lock`) store the Vulkan library parts:
    - **Vertex input interface** (`cap = 256`; single entry per topology class when `VK_EXT_vertex_input_dynamic_state` is active)
    - **Pre-rasterization shaders** (`cap = 2048`, keyed by VS module, pipeline layout, polygon mode, depth clamp, and non-EDS1 rasterizer state)
    - **Fragment shader** (`cap = 2048`, keyed by FS module, pipeline layout, depth/stencil formats, sample count, alpha-to-coverage, alpha test specialization, and non-EDS1 depth/stencil state)
    - **Fragment output interface** (`cap = 512`, keyed by color/depth/stencil attachment formats, write masks, blend states, sample count, and alpha-to-coverage)
-2. **Fast link**: Links the 4 libraries without `VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT`, publishing a usable `VkPipeline` immediately so the draw neither stalls nor skips.
+2. **Synchronous fast-link on full cache hit / async worker build on any part miss**:
+   - **All 4 parts cached**: Links the 4 libraries synchronously on the render thread without `VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT` (sub-millisecond with `graphicsPipelineLibraryFastLinking`), publishing a usable `VkPipeline` immediately so the draw neither stalls nor skips.
+   - **Any part missing**: Missing library parts are never compiled on the render thread. Instead, Ceus enqueues an async worker job (`gpl_build_worker`) on the worker pool to compile the missing parts, populate the 4 caches for future permutations, and fast-link the pipeline off the render thread (falling back to the monolithic `build_pipeline` on the worker if any library build or fast-link fails).
 3. **Background LTO upgrade**: When `CEUS_VK_GPL_LTO` is enabled (default), enqueues an async worker job that links the 4 libraries with `VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT`, atomically swaps the `Pipe`'s active `VkPipeline` handle, and defer-destroys the superseded fast-linked pipeline after `VK_DEAD_MARGIN` submissions.
-4. **Safe eviction & reset**: Evicted library handles and superseded fast-linked pipelines are retired through deferred destruction once no in-flight LTO job or GPU submission can reference them. In-place reboots (`vk_exec_reset`) wait for in-flight LTO jobs to finish and destroy all cached libraries cleanly.
+4. **Safe eviction & reset**: Evicted library handles and superseded fast-linked pipelines are retired through deferred destruction once no in-flight GPL build or LTO worker job and no GPU submission can reference them. In-place reboots (`vk_exec_reset`) wait for all in-flight GPL build and LTO worker jobs to finish and destroy all cached libraries cleanly.
 
 ## Environment variables
 

@@ -3211,7 +3211,7 @@ static pthread_mutex_t gpl_dead_lock = PTHREAD_MUTEX_INITIALIZER;
 static GplDeadPipe *gpl_dead;
 static uint32_t gpl_dead_n, gpl_dead_cap;
 static _Atomic uint32_t gpl_dead_pending;
-static _Atomic int gpl_lto_inflight;
+static _Atomic int gpl_workers_inflight;
 static _Atomic uint64_t gpl_epoch;
 
 static void vk_defer_pipeline(VkPipeline p) {
@@ -3228,7 +3228,7 @@ static void vk_defer_pipeline(VkPipeline p) {
 
 static void gpl_drain_dead(bool force) {
     if (!force && (atomic_load_explicit(&gpl_dead_pending, memory_order_acquire) == 0 ||
-                   atomic_load_explicit(&gpl_lto_inflight, memory_order_acquire) > 0))
+                   atomic_load_explicit(&gpl_workers_inflight, memory_order_acquire) > 0))
         return;
     pthread_mutex_lock(&gpl_dead_lock);
     if (gpl_dead_n == 0) {
@@ -3294,7 +3294,7 @@ static void gpl_destroy_cb(uint64_t handle, void *ctx) {
 
 static void gpl_reset(void) {
     atomic_fetch_add(&gpl_epoch, 1);
-    while (atomic_load_explicit(&gpl_lto_inflight, memory_order_acquire) > 0) {
+    while (atomic_load_explicit(&gpl_workers_inflight, memory_order_acquire) > 0) {
         struct timespec ts = {0, 1000000};
         nanosleep(&ts, NULL);
     }
@@ -3395,7 +3395,7 @@ static void gpl_lto_worker(void *arg) {
     GplLtoJob *j = arg;
     if (atomic_load_explicit(&gpl_epoch, memory_order_acquire) != j->epoch) {
         free(j);
-        atomic_fetch_sub(&gpl_lto_inflight, 1);
+        atomic_fetch_sub(&gpl_workers_inflight, 1);
         return;
     }
     VkPipelineLibraryCreateInfoKHR lci = {
@@ -3424,84 +3424,72 @@ static void gpl_lto_worker(void *arg) {
             vk_gpl_pipe_fail_lto(&j->pp->gpl);
     }
     free(j);
-    atomic_fetch_sub(&gpl_lto_inflight, 1);
+    atomic_fetch_sub(&gpl_workers_inflight, 1);
 }
 
-static bool gpl_try_fast_link(Pipe *pp) {
-    if (!g_vk.gpl || g_vkc.render_pass) return false;
-    extern bool g_vk_no_opt;
-    extern bool vk_shader_bad(uint64_t vs, uint64_t fs);
-    const PipeKey *k = &pp->k;
-    if (g_vk_no_opt || !k->prog || !k->prog->vs || !k->prog->fs || !k->prog->layout) return false;
-    if (vk_shader_bad(k->prog->hash[0], k->prog->hash[1])) return false;
-
-    PipeCI c;
-    pipe_ci_fill(&c, k);
-
-    VkGplViKey vi_key = {0};
-    vi_key.topo_class = k->topo_class;
-    vi_key.restart = k->restart;
-    vi_key.fx_topo = g_vkc.no_eds1 ? k->fx.topo : 0;
-    vi_key.vids = g_vk.vids ? 1 : 0;
+static void gpl_fill_keys(const PipeCI *c, const PipeKey *k,
+                          VkGplViKey *vi_key, VkGplPreKey *pre_key,
+                          VkGplFsKey *fs_key, VkGplFoKey *fo_key) {
+    memset(vi_key, 0, sizeof *vi_key);
+    vi_key->topo_class = k->topo_class;
+    vi_key->restart = k->restart;
+    vi_key->fx_topo = g_vkc.no_eds1 ? k->fx.topo : 0;
+    vi_key->vids = g_vk.vids ? 1 : 0;
     if (!g_vk.vids) {
-        vi_key.attr_mask = k->attr_mask;
-        vi_key.used_streams = k->used_streams;
-        memcpy(vi_key.attr_fmt, k->attr_fmt, sizeof vi_key.attr_fmt);
-        memcpy(vi_key.attr_off, k->attr_off, sizeof vi_key.attr_off);
-        memcpy(vi_key.attr_bind, k->attr_bind, sizeof vi_key.attr_bind);
-        memcpy(vi_key.stride, k->stride, sizeof vi_key.stride);
-        memcpy(vi_key.divisor, k->divisor, sizeof vi_key.divisor);
+        vi_key->attr_mask = k->attr_mask;
+        vi_key->used_streams = k->used_streams;
+        memcpy(vi_key->attr_fmt, k->attr_fmt, sizeof vi_key->attr_fmt);
+        memcpy(vi_key->attr_off, k->attr_off, sizeof vi_key->attr_off);
+        memcpy(vi_key->attr_bind, k->attr_bind, sizeof vi_key->attr_bind);
+        memcpy(vi_key->stride, k->stride, sizeof vi_key->stride);
+        memcpy(vi_key->divisor, k->divisor, sizeof vi_key->divisor);
     }
 
-    VkGplPreKey pre_key = {0};
-    pre_key.vs_module = (uint64_t)(uintptr_t)c.stages[0].module;
-    pre_key.layout = (uint64_t)(uintptr_t)c.pi.layout;
-    pre_key.poly_fill = k->poly_fill;
-    pre_key.depth_clamp = k->depth_clamp;
-    pre_key.no_eds1 = g_vkc.no_eds1 ? 1 : 0;
-    pre_key.no_eds2 = g_vkc.no_eds2 ? 1 : 0;
+    memset(pre_key, 0, sizeof *pre_key);
+    pre_key->vs_module = (uint64_t)(uintptr_t)c->stages[0].module;
+    pre_key->layout = (uint64_t)(uintptr_t)c->pi.layout;
+    pre_key->poly_fill = k->poly_fill;
+    pre_key->depth_clamp = k->depth_clamp;
+    pre_key->no_eds1 = g_vkc.no_eds1 ? 1 : 0;
+    pre_key->no_eds2 = g_vkc.no_eds2 ? 1 : 0;
     if (g_vkc.no_eds1) {
-        pre_key.fx_cull = k->fx.cull;
-        pre_key.fx_ff = k->fx.ff;
+        pre_key->fx_cull = k->fx.cull;
+        pre_key->fx_ff = k->fx.ff;
     }
 
-    VkGplFsKey fs_key = {0};
-    fs_key.fs_module = (uint64_t)(uintptr_t)c.stages[1].module;
-    fs_key.layout = (uint64_t)(uintptr_t)c.pi.layout;
-    fs_key.depth_fmt = (uint32_t)k->depth;
-    fs_key.stencil_fmt = (uint32_t)k->stencil;
-    fs_key.samples = k->samples;
-    fs_key.a2c = k->a2c;
-    fs_key.alpha_func = k->alpha_func;
-    fs_key.no_eds1 = g_vkc.no_eds1 ? 1 : 0;
+    memset(fs_key, 0, sizeof *fs_key);
+    fs_key->fs_module = (uint64_t)(uintptr_t)c->stages[1].module;
+    fs_key->layout = (uint64_t)(uintptr_t)c->pi.layout;
+    fs_key->depth_fmt = (uint32_t)k->depth;
+    fs_key->stencil_fmt = (uint32_t)k->stencil;
+    fs_key->samples = k->samples;
+    fs_key->a2c = k->a2c;
+    fs_key->alpha_func = k->alpha_func;
+    fs_key->no_eds1 = g_vkc.no_eds1 ? 1 : 0;
     if (g_vkc.no_eds1) {
-        fs_key.fx_dt = k->fx.dt;
-        fs_key.fx_dw = k->fx.dw;
-        fs_key.fx_dop = k->fx.dop;
-        fs_key.fx_sten = k->fx.sten;
-        memcpy(fs_key.fx_sop, k->fx.sop, sizeof fs_key.fx_sop);
+        fs_key->fx_dt = k->fx.dt;
+        fs_key->fx_dw = k->fx.dw;
+        fs_key->fx_dop = k->fx.dop;
+        fs_key->fx_sten = k->fx.sten;
+        memcpy(fs_key->fx_sop, k->fx.sop, sizeof fs_key->fx_sop);
     }
 
-    VkGplFoKey fo_key = {0};
-    fo_key.ncolor = k->ncolor;
-    fo_key.samples = k->samples;
-    fo_key.a2c = k->a2c;
-    fo_key.blend_on = k->blend_on;
-    fo_key.depth_fmt = (uint32_t)k->depth;
-    fo_key.stencil_fmt = (uint32_t)k->stencil;
+    memset(fo_key, 0, sizeof *fo_key);
+    fo_key->ncolor = k->ncolor;
+    fo_key->samples = k->samples;
+    fo_key->a2c = k->a2c;
+    fo_key->blend_on = k->blend_on;
+    fo_key->depth_fmt = (uint32_t)k->depth;
+    fo_key->stencil_fmt = (uint32_t)k->stencil;
     for (uint32_t i = 0; i < k->ncolor && i < 8; i++) {
-        fo_key.color_fmt[i] = (uint32_t)k->color[i];
-        fo_key.write_mask[i] = k->write_mask[i];
-        memcpy(fo_key.blend[i], k->blend[i], sizeof fo_key.blend[i]);
+        fo_key->color_fmt[i] = (uint32_t)k->color[i];
+        fo_key->write_mask[i] = k->write_mask[i];
+        memcpy(fo_key->blend[i], k->blend[i], sizeof fo_key->blend[i]);
     }
+}
 
-    const void *keys[VK_GPL_PART_COUNT] = { &vi_key, &pre_key, &fs_key, &fo_key };
-    VkPipeline lib[VK_GPL_PART_COUNT];
-    for (int i = 0; i < VK_GPL_PART_COUNT; i++) {
-        lib[i] = gpl_get_or_build_part(i, keys[i], &c, k);
-        if (!lib[i]) return false;
-    }
-
+static bool gpl_link_and_publish(Pipe *pp, const VkPipeline lib[VK_GPL_PART_COUNT],
+                                 VkPipelineLayout layout, uint64_t epoch) {
     VkPipelineLibraryCreateInfoKHR lci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
         .libraryCount = VK_GPL_PART_COUNT,
@@ -3511,7 +3499,7 @@ static bool gpl_try_fast_link(Pipe *pp) {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = &lci,
         .flags = 0,
-        .layout = c.pi.layout,
+        .layout = layout,
     };
     VkPipeline fast = VK_NULL_HANDLE;
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &lpi, NULL, &fast);
@@ -3531,20 +3519,94 @@ static bool gpl_try_fast_link(Pipe *pp) {
     atomic_fetch_add(&stat_compiles, 1);
     atomic_fetch_add(&builds_done, 1);
 
-    if (gpl_lto_enabled && vk_gpl_pipe_mark_lto_queued(&pp->gpl)) {
+    if (gpl_lto_enabled &&
+        atomic_load_explicit(&gpl_epoch, memory_order_acquire) == epoch &&
+        vk_gpl_pipe_mark_lto_queued(&pp->gpl)) {
         GplLtoJob *job = malloc(sizeof *job);
         if (job) {
             job->pp = pp;
-            memcpy(job->lib, lib, sizeof lib);
-            job->layout = c.pi.layout;
-            job->epoch = atomic_load_explicit(&gpl_epoch, memory_order_acquire);
-            atomic_fetch_add(&gpl_lto_inflight, 1);
+            memcpy(job->lib, lib, sizeof job->lib);
+            job->layout = layout;
+            job->epoch = epoch;
+            atomic_fetch_add(&gpl_workers_inflight, 1);
             run_job(gpl_lto_worker, job, NULL);
         } else {
             vk_gpl_pipe_fail_lto(&pp->gpl);
         }
     }
     return true;
+}
+
+static void gpl_build_worker(void *arg) {
+    Pipe *pp = arg;
+    const PipeKey *k = &pp->k;
+    uint64_t epoch = atomic_load_explicit(&gpl_epoch, memory_order_acquire);
+
+    PipeCI c;
+    pipe_ci_fill(&c, k);
+
+    VkGplViKey vi_key;
+    VkGplPreKey pre_key;
+    VkGplFsKey fs_key;
+    VkGplFoKey fo_key;
+    gpl_fill_keys(&c, k, &vi_key, &pre_key, &fs_key, &fo_key);
+
+    const void *keys[VK_GPL_PART_COUNT] = { &vi_key, &pre_key, &fs_key, &fo_key };
+    VkPipeline lib[VK_GPL_PART_COUNT];
+    bool ok = true;
+    for (int i = 0; i < VK_GPL_PART_COUNT; i++) {
+        lib[i] = gpl_get_or_build_part(i, keys[i], &c, k);
+        if (!lib[i]) { ok = false; break; }
+    }
+    if (!ok || !gpl_link_and_publish(pp, lib, c.pi.layout, epoch))
+        build_pipeline(pp);
+
+    atomic_fetch_sub(&gpl_workers_inflight, 1);
+}
+
+static bool gpl_try_fast_link(Pipe *pp) {
+    if (!g_vk.gpl || g_vkc.render_pass) return false;
+    extern bool g_vk_no_opt;
+    extern bool vk_shader_bad(uint64_t vs, uint64_t fs);
+    const PipeKey *k = &pp->k;
+    if (g_vk_no_opt || !k->prog || !k->prog->vs || !k->prog->fs || !k->prog->layout) return false;
+    if (vk_shader_bad(k->prog->hash[0], k->prog->hash[1])) return false;
+
+    PipeCI c;
+    pipe_ci_fill(&c, k);
+
+    VkGplViKey vi_key;
+    VkGplPreKey pre_key;
+    VkGplFsKey fs_key;
+    VkGplFoKey fo_key;
+    gpl_fill_keys(&c, k, &vi_key, &pre_key, &fs_key, &fo_key);
+
+    const void *keys[VK_GPL_PART_COUNT] = { &vi_key, &pre_key, &fs_key, &fo_key };
+    VkPipeline lib[VK_GPL_PART_COUNT] = {0};
+    bool all_hit = true;
+    pthread_mutex_lock(&gpl_lock);
+    gpl_init_locked();
+    for (int i = 0; i < VK_GPL_PART_COUNT; i++) {
+        uint64_t cached = 0;
+        if (vk_gpl_cache_get(&gpl_caches[i], keys[i], &cached) && cached) {
+            lib[i] = (VkPipeline)(uintptr_t)cached;
+        } else {
+            all_hit = false;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&gpl_lock);
+
+    if (!all_hit) {
+        // Never compile missing shader libraries synchronously on the render thread:
+        // build missing parts + fast-link on the worker pool instead.
+        atomic_fetch_add(&gpl_workers_inflight, 1);
+        run_job(gpl_build_worker, pp, &pp->state);
+        return true;
+    }
+
+    uint64_t epoch = atomic_load_explicit(&gpl_epoch, memory_order_acquire);
+    return gpl_link_and_publish(pp, lib, c.pi.layout, epoch);
 }
 #else
 static void gpl_drain_dead(bool force) { (void)force; }
