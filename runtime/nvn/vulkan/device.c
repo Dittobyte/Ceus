@@ -14,6 +14,7 @@
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "../rqueue.h"
+#include "present_recover.h"
 #include "vk.h"
 #include "record.h"
 #include "../../frame_rate.h"
@@ -461,10 +462,13 @@ static void ab_explain(uint64_t addr, uint64_t prec) {
 }
 
 static PFN_vkWaitForPresentKHR g_present_wait;  // (VK_KHR_present_wait: present_watch)
+static _Atomic bool g_present_wait_disabled;    // (present_recover -> recorder/vk_frame_end: broken VK_KHR_present_wait)
+static _Atomic uint32_t g_present_watch_gen;    // (recreate_swapchain -> vk_present_watch: reset probe on new swapchain)
 static bool g_present_fifo;  // (present_watch gave up on the default present mode)
 static _Atomic uint32_t g_img_changes;  // (probe_check: the game's presented image changed - screen_watch)
 static _Atomic bool g_screen_stale;     // (screen_watch -> vk_frame_end: the window stopped showing the frames)
 static _Atomic bool g_present_unseen;   // (vk_present_watch, on the recorder -> vk_frame_end: the same, and why)
+static _Atomic bool g_present_unseen_wait_err;  // (vk_present_watch -> vk_frame_end: wait returned a driver error)
 static char g_present_unseen_why[96];
 static bool g_ckpt;
 static PFN_vkCmdSetCheckpointNV p_set_ckpt;
@@ -1252,6 +1256,7 @@ static void recreate_swapchain(void) {
     rec_drain();  // (every queued present and submission made: the queue is idle for the wait)
     vkDeviceWaitIdle(g_vk.dev);
     create_swapchain();
+    atomic_fetch_add_explicit(&g_present_watch_gen, 1, memory_order_release);
 }
 
 // Time this thread spends waiting here - for a frame slot's GPU work, a window image, the presentation engine -
@@ -1513,24 +1518,31 @@ static int shot_thread(void *arg) {
 }
 
 // The window stopped showing the frames: a new swapchain, and if that happens again within a minute, FIFO presents
-// for the rest of the session.
-static void present_recover(const char *why) {
-    static uint64_t last_fix_ns;
-    static int fifo_tries;
-    uint64_t now = SDL_GetTicksNS();
-    if (g_present_fifo && fifo_tries++ >= 3) {  // (with FIFO too: nothing more to try - no new swapchain every 3 s)
-        if (fifo_tries == 4) LOG("[vk] the window still shows nothing new (%s): left as is\n", why);
+// for the rest of the session (when FIFO-eligible). Capped at 3 consecutive recoveries within 60 s in all modes so a
+// broken VK_KHR_present_wait or compositor cannot trigger an infinite swapchain-recreation loop.
+static void present_recover(const char *why, bool is_wait_error) {
+    static PresentRecoverState st;
+    bool keep_low_latency = g_settings.vsync != 1 && !g_settings.present_fifo && !g_settings.framegen;
+    bool disable_wait = false;
+    PresentRecoverAction act = present_recover_step(&st, SDL_GetTicksNS(), keep_low_latency, is_wait_error, &disable_wait);
+    if (act == PRESENT_RECOVER_IGNORE) return;
+    if (act == PRESENT_RECOVER_GIVE_UP_ONCE) {
+        if (disable_wait) {
+            atomic_store_explicit(&g_present_wait_disabled, true, memory_order_release);
+            LOG("[vk] the window still shows nothing new (%s): disabling present watch for this session\n", why);
+        } else {
+            LOG("[vk] the window still shows nothing new (%s): left as is\n", why);
+        }
         return;
     }
-    bool again = last_fix_ns && now - last_fix_ns < 60000000000ull;
-    if (g_settings.vsync != 1 && !g_settings.present_fifo && !g_settings.framegen) {
+    if (act == PRESENT_RECOVER_RECREATE_FIFO) {
+        g_present_fifo = true;
+        LOG("[vk] the window showed nothing new for 3 s (%s): FIFO presents from now on\n", why);
+    } else if (keep_low_latency) {
         LOG("[vk] the window showed nothing new for 3 s (%s): new swapchain (keeping low latency/unlocked)\n", why);
     } else {
-        LOG("[vk] the window showed nothing new for 3 s (%s): %s\n", why,
-            again && !g_present_fifo ? "FIFO presents from now on" : "new swapchain");
-        if (again) g_present_fifo = true;
+        LOG("[vk] the window showed nothing new for 3 s (%s): new swapchain\n", why);
     }
-    last_fix_ns = now;
     recreate_swapchain();
 }
 
@@ -1566,8 +1578,11 @@ static int screen_watch(void *arg) {
 // goes to vk_frame_end (g_present_unseen), which makes the new swapchain.
 void vk_present_watch(uint64_t id) {
     static uint64_t probe, probe_ns;
+    static uint32_t probe_gen;
     static int any = -1;
-    if (!g_present_wait) return;
+    if (!g_present_wait || atomic_load_explicit(&g_present_wait_disabled, memory_order_acquire)) { probe = 0; return; }
+    uint32_t gen = atomic_load_explicit(&g_present_watch_gen, memory_order_acquire);
+    if (gen != probe_gen) { probe = 0; probe_gen = gen; }
     if (any < 0) any = ENV("CEUS_PRESENT_WATCH_ANY") != NULL;
     uint64_t now = SDL_GetTicksNS();
     SDL_WindowFlags f = SDL_GetWindowFlags(window);
@@ -1580,7 +1595,8 @@ void vk_present_watch(uint64_t id) {
     if (r != VK_TIMEOUT) {
         probe = 0;
         snprintf(g_present_unseen_why, sizeof g_present_unseen_why, "present wait %d", r);
-        atomic_store(&g_present_unseen, true);
+        atomic_store_explicit(&g_present_unseen_wait_err, true, memory_order_relaxed);
+        atomic_store_explicit(&g_present_unseen, true, memory_order_release);
         return;
     }
     if (now - probe_ns < 3000000000ull) return;
@@ -1594,7 +1610,8 @@ void vk_present_watch(uint64_t id) {
     snprintf(g_present_unseen_why, sizeof g_present_unseen_why, "present %llu not shown, now %llu",
              (unsigned long long)probe, (unsigned long long)id);
     probe = 0;
-    atomic_store(&g_present_unseen, true);
+    atomic_store_explicit(&g_present_unseen_wait_err, false, memory_order_relaxed);
+    atomic_store_explicit(&g_present_unseen, true, memory_order_release);
 }
 
 // The window thread (ui_run) away from its event loop: Windows then shows a frozen copy of the window that takes the
@@ -1762,7 +1779,8 @@ void vk_frame_end(const char *shot_path) {
     // g_vk_frame_waits[2]; an out-of-date result makes the next vk_frame_begin recreate the swapchain). The present
     // watch runs there too, after it (vk_present_watch); what it finds is acted on here.
     static uint64_t present_id;  // (VK_KHR_present_id: increasing over all swapchains)
-    rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img, g_present_wait ? ++present_id : 0);
+    bool watch_on = g_present_wait && !atomic_load_explicit(&g_present_wait_disabled, memory_order_acquire);
+    rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img, watch_on ? ++present_id : 0);
     atomic_fetch_add(&g_window_frames, 1);
     ui_watch();
     static bool hw_started;
@@ -1777,8 +1795,12 @@ void vk_frame_end(const char *shot_path) {
         SDL_Thread *t = ENV("CEUS_NO_SCREEN_WATCH") ? NULL : SDL_CreateThread(screen_watch, "screenwatch", NULL);
         if (t) SDL_DetachThread(t);
     }
-    if (atomic_exchange(&g_present_unseen, false)) present_recover(g_present_unseen_why);
-    if (atomic_exchange(&g_screen_stale, false)) present_recover("the screen kept an old image of the window");
+    if (atomic_exchange_explicit(&g_present_unseen, false, memory_order_acquire)) {
+        bool wait_err = atomic_load_explicit(&g_present_unseen_wait_err, memory_order_relaxed);
+        present_recover(g_present_unseen_why, wait_err);
+    }
+    if (atomic_exchange_explicit(&g_screen_stale, false, memory_order_acquire))
+        present_recover("the screen kept an old image of the window", false);
     cur_frame.ok = false;
     if (hdr_shot.ptr) {
         vk_wait_seq(seq);

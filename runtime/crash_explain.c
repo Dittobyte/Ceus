@@ -16,7 +16,10 @@ static char g_line[512];   // the first fatal line (FATAL message / "signal 11 a
 static uint64_t g_pc;      // a crash's host pc (0: a FATAL)
 int rt_gpu_bad_code;
 int rt_romfs_files = -1;   // the game's own RomFS files (runtime/services/fs.c; -1: not read yet)
-enum { ROMFS_FILES = 3836 };  // (every supported version: runtime/ui/launcher.mm counts the same)
+enum {
+    ROMFS_FILES_LA = 3836,     // (every supported version: runtime/ui/launcher.mm counts the same)
+    ROMFS_FILES_CEUS = 19095,  // Pokémon Legends: Arceus 1.1.1
+};
 
 void rt_fatal_msg(const char *fmt, ...) {
     char b[512];
@@ -76,12 +79,19 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
     char head[160], what[400];
     extern void vk_compile_crash_note(void) __attribute__((weak));  // (Vulkan: was this thread compiling a pipeline?)
     if (vk_compile_crash_note && g_pc && rt_compile_crash_at(g_pc)) vk_compile_crash_note();
-    // (the file count is Link's Awakening's: Pokémon Z-A's RomFS has its own, and every crash read as missing files)
-    if (g_game_is_la && rt_romfs_files >= 0 && rt_romfs_files < ROMFS_FILES) {
+    int want_files = g_game_is_la ? ROMFS_FILES_LA : ROMFS_FILES_CEUS;
+    if (rt_romfs_files >= 0 && rt_romfs_files < want_files) {
         snprintf(head, sizeof head, "Your game files are incomplete");
-        snprintf(what, sizeof what, "%s found %d of the game's %d files, and the game stopped when it needed "
-                 "one that's missing. Copy your game files again so none are missing, then set them up again in "
-                 "Dittobyte Launcher.", app, rt_romfs_files, (int)ROMFS_FILES);
+        if (g_game_is_la) {
+            snprintf(what, sizeof what, "%s found %d of the game's %d files, and the game stopped when it needed "
+                     "one that's missing. Copy your game files again so none are missing, then set them up again in "
+                     "Dittobyte Launcher.", app, rt_romfs_files, want_files);
+        } else {
+            snprintf(what, sizeof what, "%s found %d of the game's %d files (for example, the 1.1.1 update is "
+                     "missing or the dump is incomplete), and the game stopped when it needed a missing file. "
+                     "Re-import your unmodified base game and 1.1.1 update in Dittobyte Launcher.",
+                     app, rt_romfs_files, want_files);
+        }
     } else if (has("doesn't fit its language")) {
         snprintf(head, sizeof head, "Your game files' text has been changed");
         snprintf(what, sizeof what, "The game's text for this language comes from another language (a translation "

@@ -25,16 +25,11 @@ try
 }
 catch (MissingKeyException e)  // (which key, and what to do about it: the players' most common problem)
 {
-    if (e.Type == LibHac.Common.Keys.KeyType.Title)
-        return Fail("a title key is missing: put title.keys from your Switch in the folder with the game files " +
-                    "(packages without their ticket need it)");
-    return Fail($"your prod.keys has no {e.Name}: it comes from a Switch firmware older than the game or its " +
-                "update needs. Dump the keys again (Lockpick_RCM) on a Switch updated to the latest firmware");
+    return Fail(ImportRules.FormatMissingKey(e));
 }
 catch (Exception e)
 {
-    Console.WriteLine($"error: {e.Message}");
-    return 1;
+    return Fail(ImportRules.CleanReason(e.Message));
 }
 
 static int Fail(string why)
@@ -55,47 +50,86 @@ static int Run(string[] args)
         return Fail($"{Path.GetFileName(args[0])} has no header_key: it isn't a complete prod.keys. Dump the keys from " +
                     "your Switch with Lockpick_RCM and use its prod.keys");
 
-    // every NCA of every package (the files stay open: their storages read from them)
+    // every NCA of every readable package (the files stay open: their storages read from them)
     using var files = new ImportFiles();
     var ncas = new List<(Nca nca, string name, string? cartridge)>();
+    var skipped = new List<SkippedPackage>();
+    int openedPackages = 0;
+
     foreach (var pkg in args.Skip(2))
     {
-        var st = files.Keep(new LocalStorage(pkg, FileAccess.Read));
-        var fs = files.Keep(GamePackage.Open(ks, st, out bool cartridge));
-        foreach (var e in fs.EnumerateEntries("/", "*.tik"))
+        string fileName = Path.GetFileName(pkg);
+        bool sawArceusUpdateTid = false;
+        try
         {
-            using var f = new UniqueRef<IFile>();
-            fs.OpenFile(ref f.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
-            var t = new Ticket(f.Get.AsStream());
-            var key = t.GetTitleKey(ks);
-            if (key != null) ks.ExternalKeySet.Add(new RightsId(t.RightsId), new AccessKey(key));
-        }
-        foreach (string path in GamePackage.Contents(fs))
-        {
-            using var f = new UniqueRef<IFile>();
-            fs.OpenFile(ref f.Ref, path.ToU8Span(), OpenMode.Read).ThrowIfFailure();
-            string name = $"{Path.GetFileName(pkg)}{path}";
-            IStorage data;
-            if (path.EndsWith(".ncz", StringComparison.OrdinalIgnoreCase))
+            var st = files.Keep(new LocalStorage(pkg, FileAccess.Read));
+            var fs = files.Keep(GamePackage.Open(ks, st, out bool cartridge));
+            foreach (var e in fs.EnumerateEntries("/", "*.tik"))
             {
-                using var source = f.Get.AsStream();
-                data = files.Expand(source, args[1], name);
+                using var f = new UniqueRef<IFile>();
+                fs.OpenFile(ref f.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+                var t = new Ticket(f.Get.AsStream());
+                var key = t.GetTitleKey(ks);
+                if (key != null) ks.ExternalKeySet.Add(new RightsId(t.RightsId), new AccessKey(key));
             }
-            else data = files.Keep(f.Release().AsStorage());
-            ncas.Add((new Nca(ks, data), name, cartridge ? pkg : null));
+            var pkgNcas = new List<(Nca nca, string name, string? cartridge)>();
+            foreach (string path in GamePackage.Contents(fs))
+            {
+                using var f = new UniqueRef<IFile>();
+                fs.OpenFile(ref f.Ref, path.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+                string name = $"{fileName}{path}";
+                IStorage data;
+                if (path.EndsWith(".ncz", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var source = f.Get.AsStream();
+                    if (source.Length < ImportRules.NczHeaderSize)
+                        throw new InvalidDataException($"{name} is damaged or incomplete (truncated NCZ header)");
+                    var header = new byte[ImportRules.NczHeaderSize];
+                    source.ReadExactly(header, 0, ImportRules.NczHeaderSize);
+                    var peek = new Nca(ks, new MemoryStorage(header));
+                    ulong peekTid = peek.Header.TitleId;
+                    if (peekTid == ImportRules.ArceusUpdate || (ImportRules.IsArceusTitle(peekTid) && IsPatch(peek)))
+                        sawArceusUpdateTid = true;
+                    if (!ImportRules.IsArceusTitle(peekTid))
+                        continue;
+                    source.Position = 0;
+                    data = files.Expand(source, args[1], name);
+                }
+                else
+                {
+                    data = files.Keep(f.Release().AsStorage());
+                }
+                var nca = new Nca(ks, data);
+                ulong tid = nca.Header.TitleId;
+                if (tid == ImportRules.ArceusUpdate || (ImportRules.IsArceusTitle(tid) && IsPatch(nca)))
+                    sawArceusUpdateTid = true;
+                pkgNcas.Add((nca, name, cartridge ? pkg : null));
+            }
+            ncas.AddRange(pkgNcas);
+            openedPackages++;
+        }
+        catch (MissingKeyException e)
+        {
+            string reason = ImportRules.FormatMissingKey(e);
+            Console.WriteLine($"skipping {fileName}: {reason}");
+            skipped.Add(new SkippedPackage(fileName, reason, true,
+                ImportRules.LooksLikeArceusUpdate(fileName, true, sawArceusUpdateTid)));
+        }
+        catch (Exception e)
+        {
+            string reason = ImportRules.CleanReason(e.Message);
+            Console.WriteLine($"skipping {fileName}: {reason}");
+            skipped.Add(new SkippedPackage(fileName, reason, false,
+                ImportRules.LooksLikeArceusUpdate(fileName, false, sawArceusUpdateTid)));
         }
     }
 
     Nca? base_ = null, upd = null;
     var dlcs = new List<Nca>();
-    // The games set up from their packages (update: +0x800, DLC: +0x1000 + n); the first one found among them is taken
-    var Games = new (ulong id, string name)[] { (0x0100F43008C44000, "Pokémon Legends Z-A"),
-                                                (0x01001F5010DFA000, "Pokémon Legends Arceus") };
-    ulong ZaBase = Games.Select(g => g.id).FirstOrDefault(id => ncas.Any(n => n.nca.Header.TitleId == id));
     foreach (var (nca, name, cartridge) in ncas)
     {
         ulong tid = nca.Header.TitleId;
-        if (ZaBase == 0 || (tid & ~0x1FFFUL) != ZaBase) continue;
+        if (!ImportRules.IsArceusTitle(tid)) continue;
         Console.WriteLine($"{name}: title {tid:x16} {nca.Header.ContentType}");
         if (nca.Header.ContentType == NcaContentType.Program)
         {
@@ -104,11 +138,11 @@ static int Run(string[] args)
             {
                 // A cartridge may contain a base game and its own patch.
                 if (cartridge != null && !ncas.Any(n => n.cartridge == cartridge &&
-                    n.nca.Header.TitleId == ZaBase && n.nca.Header.ContentType == NcaContentType.Program && !IsPatch(n.nca)))
+                    n.nca.Header.TitleId == ImportRules.ArceusBase && n.nca.Header.ContentType == NcaContentType.Program && !IsPatch(n.nca)))
                     return Fail("Use an NSP or NSZ for a standalone game update.");
                 upd = nca;
             }
-            else if (tid == ZaBase) base_ = nca;
+            else if (tid == ImportRules.ArceusBase) base_ = nca;
         }
         else if (nca.Header.ContentType == NcaContentType.PublicData)
         {
@@ -116,7 +150,20 @@ static int Run(string[] args)
         }
     }
     if (base_ == null)
-        return Fail(ncas.Count == 0 ? "no game packages found" : $"the base game of {string.Join(" or ", Games.Select(g => g.name))} isn't among these files");
+    {
+        string why = (openedPackages == 0 && skipped.Count == 0)
+            ? "no game packages found"
+            : $"the base game of {ImportRules.ArceusName} isn't among these files";
+        if (skipped.Count > 0)
+            why += $" (skipped: {ImportRules.FormatSkipped(skipped)})";
+        return Fail(why);
+    }
+    if (upd == null)
+    {
+        var skippedUpdates = skipped.Where(s => s.LooksLikeArceusUpdate).ToList();
+        if (skippedUpdates.Count > 0)
+            return Fail($"failed to read {ImportRules.ArceusName} update ({ImportRules.FormatSkipped(skippedUpdates)})");
+    }
     foreach (var n in new[] { base_, upd }.Concat(dlcs))
         if (n != null && n.Header.HasRightsId && !ks.ExternalKeySet.Contains(new RightsId(n.Header.RightsId)))
             return Fail($"no title key for {n.Header.TitleId:x16}: put title.keys from your Switch in the folder with " +
@@ -179,4 +226,43 @@ static bool IsPatch(Nca nca)
 {
     int i = Nca.GetSectionIndexFromType(NcaSectionType.Data, nca.Header.ContentType);
     return nca.Header.IsSectionEnabled(i) && nca.Header.GetFsHeader(i).IsPatchSection();
+}
+
+record SkippedPackage(string FileName, string Reason, bool IsMissingKey, bool LooksLikeArceusUpdate);
+
+static class ImportRules
+{
+    public const ulong ArceusBase = 0x01001F5010DFA000;
+    public const ulong ArceusUpdate = 0x01001F5010DFA800;
+    public const string ArceusName = "Pokémon Legends: Arceus";
+    public const int NczHeaderSize = 0x4000;
+
+    public static bool IsArceusTitle(ulong titleId) => (titleId & ~0x1FFFUL) == ArceusBase;
+
+    public static string CleanReason(string reason) =>
+        reason.Replace('\r', ' ').Replace('\n', ' ').Trim();
+
+    public static string FormatMissingKey(MissingKeyException e) =>
+        e.Type == LibHac.Common.Keys.KeyType.Title
+            ? "a title key is missing: put title.keys from your Switch in the folder with the game files " +
+              "(packages without their ticket need it)"
+            : $"your prod.keys has no {e.Name}: it comes from a Switch firmware older than the game or its " +
+              "update needs. Dump the keys again (Lockpick_RCM) on a Switch updated to the latest firmware";
+
+    public static bool LooksLikeArceusUpdate(string fileName, bool isMissingKey, bool sawArceusUpdateTid)
+    {
+        if (sawArceusUpdateTid) return true;
+        if (fileName.Contains("01001f5010dfa800", StringComparison.OrdinalIgnoreCase)) return true;
+        bool mentionsArceus = fileName.Contains("arceus", StringComparison.OrdinalIgnoreCase);
+        if (mentionsArceus && (fileName.Contains("update", StringComparison.OrdinalIgnoreCase) ||
+                               fileName.Contains("v262144", StringComparison.OrdinalIgnoreCase) ||
+                               fileName.Contains("1.1.1", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (isMissingKey && (mentionsArceus || fileName.Contains("01001f5010dfa", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        return false;
+    }
+
+    public static string FormatSkipped(IEnumerable<SkippedPackage> skipped) =>
+        string.Join("; ", skipped.Select(s => $"{s.FileName}: {s.Reason}"));
 }

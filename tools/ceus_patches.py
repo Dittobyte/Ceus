@@ -1,15 +1,40 @@
 """Pokémon Legends: Arceus's builds (tools/gen.py), apart from Z-A's (tools/za_patches.py) and Link's Awakening's
 (tools/patches.py)."""
 import struct
+from types import SimpleNamespace
 
 PLA_BUILDS = {'aee8f150dda1b5a8': '1.1.1'}  # main's build ID (first 16 hex digits) -> version (update v262144)
+
+
+class CeusPatchMismatch(RuntimeError):
+    """Raised when extracted/exefs/main does not match the expected unmodified PLA 1.1.1 instruction words."""
+
+
+def _expect_word(nso_image, base, addr, expected, label):
+    off = addr - base
+    if off < 0 or off + 4 > len(nso_image):
+        raise CeusPatchMismatch(
+            f'{label} at {addr:#x}: offset {off:#x} is outside extracted/exefs/main '
+            f'(image size {len(nso_image):#x}). '
+            'extracted/exefs/main does not match an unmodified Pokémon Legends: Arceus 1.1.1 executable '
+            '(for example, an IPS/ExeFS patch is applied or the dump is damaged). '
+            'Re-import an unmodified base game + 1.1.1 update dump in Dittobyte Launcher.'
+        )
+    w = struct.unpack_from('<I', nso_image, off)[0]
+    if w != expected:
+        raise CeusPatchMismatch(
+            f'{label} at {addr:#x}: expected instruction {expected:#010x}, found {w:#010x}. '
+            'extracted/exefs/main does not match an unmodified Pokémon Legends: Arceus 1.1.1 executable '
+            '(for example, an IPS/ExeFS patch is applied or the dump is damaged). '
+            'Re-import an unmodified base game + 1.1.1 update dump in Dittobyte Launcher.'
+        )
+    return w
 
 
 def _ceus_60fps(gen, a):
     # 0x7002aa2780: cbz w8, 0x7002aa27ac (checks vsync/throttle flag)
     # At 60fps, we bypass the 30fps throttle branch by jumping directly to 0x7002aa27ac
-    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
-    assert w == 0x34000168, hex(w)  # cbz w8, +0x2c
+    _expect_word(gen.nso.image, gen.base, a, 0x34000168, '_ceus_60fps')  # cbz w8, +0x2c
     target = a + 0x2c
     return ('{ extern _Bool rt_ceus_is_60fps(void); '
             f'if (rt_ceus_is_60fps() || (c->x[8] & 0xffffffff) == 0) {{ goto L_{target:x}; }} }}'
@@ -19,8 +44,7 @@ def _ceus_60fps(gen, a):
 def _ceus_frame_dt_init(gen, a):
     # 0x700277bde0: movk w9, #0x1fc, lsl #16 (completes w9 = 0x01fca056 = 33,333,334 ns = 1/30 s)
     # Initializes all 4 frame-clock slots ([x0+128], [x0+144], [x0+160], [x0+176]).
-    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
-    assert w == 0x72a03f89, hex(w)
+    _expect_word(gen.nso.image, gen.base, a, 0x72a03f89, '_ceus_frame_dt_init')
     return ('{ extern uint64_t rt_ceus_frame_dt_ns(uint32_t slot, uint64_t default_ns); '
             'c->x[9] = rt_ceus_frame_dt_ns(0, 0x01fca056ull); }'
             f'  /* {a:#x}: PLA frame clock init delta-time (ns) */')
@@ -30,8 +54,7 @@ def _ceus_frame_dt_step(gen, a):
     # 0x7002783050: ldr x2, [x8, w2, sxtw #3] (loads frame duration in ns from table at 0x700397e8d0)
     # Called every frame in f_70027812dc for slots w1 = 0..3 with w2 = 1 (0x01fca056 = 33,333,334 ns).
     # Returning true wall-clock / 60fps delta-time in ns keeps game speed at 1.0x at 60 FPS and below 60 FPS!
-    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
-    assert w == 0xf862d902, hex(w)
+    _expect_word(gen.nso.image, gen.base, a, 0xf862d902, '_ceus_frame_dt_step')
     return ('{ extern uint64_t rt_ceus_frame_dt_ns(uint32_t slot, uint64_t default_ns); '
             'uint64_t ea = c->x[8] + ((int64_t)(int32_t)c->x[2] << 3); '
             'c->x[2] = rt_ceus_frame_dt_ns((uint32_t)c->x[1], LD64(ea)); }'
@@ -41,8 +64,7 @@ def _ceus_frame_dt_step(gen, a):
 def _ceus_dynres_budget(gen, a):
     # 0x7000cc3658: movk x9, #0x4040, lsl #48 (completes double 33.333333333333336 ms = 0x4040aaaab042528b)
     # At 60 FPS, the frame budget for dynamic resolution is 16.666666666666668 ms (0x4030aaaab042528b).
-    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
-    assert w == 0xf2e80809, hex(w)
+    _expect_word(gen.nso.image, gen.base, a, 0xf2e80809, '_ceus_dynres_budget')
     return ('{ extern _Bool rt_ceus_is_60fps(void); '
             'c->x[9] = (c->x[9] & 0xffffffffffffull) | ((rt_ceus_is_60fps() ? 0x4030ull : 0x4040ull) << 48); }'
             f'  /* {a:#x}: PLA dynamic resolution frame budget (16.67ms at 60fps, 33.33ms at 30fps) */')
@@ -51,8 +73,7 @@ def _ceus_dynres_budget(gen, a):
 def _ceus_crash_guard_null_check(gen, a):
     # 0x7002a8d750: ldr x8, [x21, #0x30]
     # In Jubilife Village / telemetry callbacks, x21 can be NULL (0x0). Guard against c0000005 accessing 0x30.
-    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
-    assert w == 0xf9401aa8, hex(w)  # ldr x8, [x21, #0x30]
+    _expect_word(gen.nso.image, gen.base, a, 0xf9401aa8, '_ceus_crash_guard_null_check')  # ldr x8, [x21, #0x30]
     return ('c->x[8] = c->x[21] ? LD64(c->x[21] + 0x30) : 0;'
             f'  /* {a:#x}: null guard for ldr x8, [x21, #0x30] */')
 
@@ -60,8 +81,7 @@ def _ceus_crash_guard_null_check(gen, a):
 def _ceus_crash_guard_store1(gen, a):
     # 0x7002a8d734: stp x21, x22, [x20]
     # Guard against null x20 pointer
-    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
-    assert w == 0xa9005a95, hex(w)  # stp x21, x22, [x20]
+    _expect_word(gen.nso.image, gen.base, a, 0xa9005a95, '_ceus_crash_guard_store1')  # stp x21, x22, [x20]
     return ('if (c->x[20]) { ST64(c->x[20], c->x[21]); ST64(c->x[20] + 8, c->x[22]); }'
             f'  /* {a:#x}: null guard for stp x21, x22, [x20] */')
 
@@ -69,8 +89,7 @@ def _ceus_crash_guard_store1(gen, a):
 def _ceus_crash_guard_store2(gen, a):
     # 0x7002a8d754: stp x8, x19, [x20, #0x10]
     # Guard against null x20 pointer
-    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
-    assert w == 0xa9014e88, hex(w)  # stp x8, x19, [x20, #0x10]
+    _expect_word(gen.nso.image, gen.base, a, 0xa9014e88, '_ceus_crash_guard_store2')  # stp x8, x19, [x20, #0x10]
     return ('if (c->x[20]) { ST64(c->x[20] + 0x10, c->x[8]); ST64(c->x[20] + 0x18, c->x[19]); }'
             f'  /* {a:#x}: null guard for stp x8, x19, [x20, #0x10] */')
 
@@ -87,8 +106,7 @@ def _ceus_proj_aspect(gen, a):
             a - 4: 0x1e210800,   # fmul s0, s0, s1
             a: 0xbd424268}       # ldr s8, [x19, #0x240]
     for at, word in want.items():
-        w = struct.unpack_from('<I', gen.nso.image, at - gen.base)[0]
-        assert w == word, (hex(at), hex(w))
+        _expect_word(gen.nso.image, gen.base, at, word, '_ceus_proj_aspect')
     return ('{ extern float rt_ceus_proj_aspect(float, float *); float a_, h_; '
             'memcpy(&a_, (const void *)(uintptr_t)(c->x[19] + 0x240), 4); memcpy(&h_, &c->v[0], 4); '
             'a_ = rt_ceus_proj_aspect(a_, &h_); '
@@ -109,3 +127,10 @@ def ceus_patches(build):
             0x7002994e2c: _ceus_proj_aspect,
         }
     return {}
+
+
+def verify_ceus_patches(nso, base, build):
+    """Verify every patch site (including multi-word context) up front before codegen."""
+    gen = SimpleNamespace(nso=nso, base=base)
+    for addr, fn in ceus_patches(build).items():
+        fn(gen, addr)

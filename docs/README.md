@@ -22,6 +22,9 @@
 - [Auto resolution](auto-resolution.md) — how `resolution = dynamic` follows the chosen frame rate, switches, log lines and tests
 - [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
 - [Audio preroll](audio-preroll.md) — lock-free monotonic audio preroll, `CEUS_AUDIO_PREROLL_MS`, and `tools/test_audio_preroll.c`
+- [Switch package importer](ceusimport.md) — `tools/ceusimport` Arceus-only selection, per-package error resilience, `.ncz` peeking, and `tools/test_ceusimport.py`
+- [Vulkan present recovery](present-recovery.md) — stuck-window and `VK_KHR_present_wait` recovery state machine, `CEUS_*_WATCH` switches, retry cap, and `tools/test_present_recover.c`
+- [Build and file checks](build-and-file-checks.md) — pre-build `main` patch-site verification (`tools/test_ceus_patches.py`) and incomplete-RomFS crash explanation (`tools/test_crash_explain.c`)
 
 ## Testing
 

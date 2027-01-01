@@ -573,7 +573,7 @@ class Module:
 # game version is known from the NSO's build ID (tools/game_addresses.py). Pokémon Legends Z-A: tools/za_patches.py.
 HOOKS, PATCHES = {}, {}
 from za_patches import ZA_BUILDS, za_patches
-from ceus_patches import PLA_BUILDS, ceus_patches
+from ceus_patches import PLA_BUILDS, CeusPatchMismatch, ceus_patches, verify_ceus_patches
 
 import json as _json
 import os as _os
@@ -624,6 +624,10 @@ def main():
         RANDO_CODE.clear()
         if args.name == 'main':
             PATCHES.update(ceus_patches(main_build))
+            try:
+                verify_ceus_patches(m.nso, m.base, main_build)
+            except CeusPatchMismatch as e:
+                sys.exit(f'{args.name}: {e}')
             print(f'{args.name}: Pokémon Legends Arceus {PLA_BUILDS[main_build]} (build {main_build}): '
                   f'{len(PATCHES)} game patch(es)')
     elif args.name == 'main':
