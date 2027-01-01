@@ -1,6 +1,6 @@
 # Shadows
 
-Ceus improves sun shadows in three coordinated parts, all implemented at runtime with **no game-code rebuild** (`GAMELIB_ID` is unchanged).
+Ceus improves sun shadows in four coordinated parts, all implemented at runtime with **no game-code rebuild** (`GAMELIB_ID` is unchanged).
 
 ## 1. Sharper shadow maps & GPU-tier defaults (PR #68)
 
@@ -40,14 +40,45 @@ In open field areas, the game fades out sun shadows at `50 m` with a steep power
 - **Synchronized cascade-fit and shader-constant scaling:** Runtime hooks keep both the CPU cascade fitter and the lighting constant buffer strictly synchronized:
   - Open-field shadow fade distance (`50 m`) scales by the configured multiplier (default **`2.0×` → `100 m`** whenever shadow resolution is `>= 2×`; stays **`1.0×`** at `1×` Standard so `1024×1024` texels are not stretched).
   - Interior / cave scenes that already use a `100 m` fade distance stay at `100 m` at `2×` and scale smoothly only at higher multipliers (`> 2×`).
-  - **Near-cascade texel preservation:** Cascade 0's split fraction is divided by the effective distance scale (e.g. `0.33 → 0.165` at `2×`, clamped to `[0.08, 0.95]`), keeping Cascade 0's world-space coverage and texel sharpness identical to vanilla while Cascade 1 expands to cover the extended distance.
+  - **Near-cascade texel preservation (2-cascade mode):** Cascade 0's split fraction is divided by the effective distance scale (e.g. `0.33 → 0.165` at `2×`, clamped to `[0.08, 0.95]`), keeping Cascade 0's world-space coverage and texel sharpness identical to vanilla while Cascade 1 expands to cover the extended distance.
   - **Softer distance cut-off:** When shadow distance is extended, steep fade powers (`> 4.5`) are softened to `4.5` so distant shadows fade gradually without a hard edge while close shadows (`< 50%` distance) remain `> 95%` full strength.
 - **Configuration:**
   - `shadow_distance = auto` (default: `2.0×` when `shadow_resolution >= 2`, `1.0×` at `1×`) or an explicit multiplier in `[1.0, 3.0]` in `ceus.ini`.
   - `CEUS_SHADOW_DISTANCE=<1.0..3.0|auto>` overrides the multiplier at launch.
-- **Scope & limits:** Adding 3–4 cascades or rotating/blending the 16-tap Poisson filter in the receive shader is intentionally left out of the runtime hooks and coordinates cleanly with shader replacement (PR #72).
+
+## 4. Optional four shadow cascades (PR #71)
+
+By default, the game allocates and renders **2** sun shadow cascades even though its render-graph views, material shadow techniques, wind bindings, shadow constant buffers, and both deferred and forward receiver shaders already support up to **4** cascades end to end.
+
+- **Strictly opt-in (default `2`):**
+  - `shadow_cascades = 2` (default) keeps the exact 2-cascade pipeline with **zero extra passes, zero extra VRAM, and bit-identical behavior** for low-end and handheld hardware.
+  - Set `shadow_cascades = 4` in `ceus.ini` or launch with `CEUS_SHADOW_CASCADES=4` (takes effect on next start; `CEUS_SHADOW_CASCADES=2` overrides `ceus.ini` back to 2).
+- **No game-code rebuild:** Implemented purely via runtime hooks (`runtime/nvn/vulkan/exec.c`, `runtime/shadow_math.h`) that request 4 available cascades during graphics startup and synchronize the active cascade level and split distances between the CPU cascade fitter and the lighting constant buffer every frame. Single-cascade lights (e.g. special cutscenes) remain at 1 cascade without running wasted passes.
+- **Practical Split Scheme (PSSM) harmonized with `shadow_distance`:**
+  Instead of the game's narrow built-in cascade split defaults, 4-cascade mode computes logarithmic/uniform Practical Split Scheme thresholds (`lambda = 0.75`, `near = 1.0 m`) from the effective shadow fade distance so each cascade transition is a smooth ~2.1–2.4× step in texel density:
+
+| Effective fade distance | Cascade 0 | Cascade 1 | Cascade 2 | Cascade 3 | Split fractions |
+|---|---|---|---|---|---|
+| `50 m` (1× field) | `0 – 5.3 m` | `5.3 – 11.7 m` | `11.7 – 23.5 m` | `23.5 – 50.0 m` | `0.106 / 0.234 / 0.471 / 1.0` |
+| `100 m` (2× field / caves) | `0 – 8.8 m` | `8.8 – 20.1 m` | `20.1 – 42.5 m` | `42.5 – 100.0 m` | `0.088 / 0.201 / 0.425 / 1.0` |
+| `150 m` (3× extended) | `0 – 12.2 m` | `12.2 – 28.1 m` | `28.1 – 60.3 m` | `60.3 – 150.0 m` | `0.081 / 0.187 / 0.402 / 1.0` |
+
+- **VRAM and GPU pass cost:**
+  4 cascades add **2 extra shadow render passes per frame** and **2× shadow map VRAM** (plus `10 MiB` in the game's native GPU render-target pool). In smooth 45/60 FPS mode, `CEUS_PERF_SHADOW_SKIP` automatically targets only the farthest cascade (cascade 3) on interpolated frames so near and mid cascades always redraw. Soft shadows (`shadow_soft`, PR #72) automatically adapt cascade-edge feathering to all 4 layers.
+
+| `shadow_resolution` | Map size | 2 cascades (default) | 4 cascades (opt-in) |
+|---|---|---|---|
+| `1` (Standard) | `1024×1024` | `10 MiB` | `20 MiB` |
+| `2` (High) | `2048×2048` | `40 MiB` | `80 MiB` |
+| `4` (Ultra) | `4096×4096` | `160 MiB` | `320 MiB` |
+
+- **Limits:**
+  - Changing `shadow_cascades` requires restarting the game because the shadow texture arrays, render views, and material techniques are allocated once at graphics startup.
+  - At `shadow_resolution = 4` + `shadow_cascades = 4` (`320 MiB` shadow arrays + 4 full `4096×4096` passes), a mid/high-end discrete GPU (`>= 8 GB` VRAM) is recommended; handhelds and integrated GPUs should stay on `shadow_cascades = 2`.
 
 ## Verification
 
-- `python tools/test_shadows.py` — GPU-tier defaults, depth-clamp receiver-Z/bias invariants, cascade-split & fade-curve math, `ceus.ini` roundtrip, and env overrides.
+- `python tools/test_shadows.py` — GPU-tier defaults, depth-clamp receiver-Z/bias invariants, 2/4-cascade split & fade-curve math, receiver cascade selection, VRAM calculations, `ceus.ini` roundtrip, and env overrides.
+- `python tools/test_shader_replace.py` — single-shader replacement, soft-shadow Vogel disk PCF, and 2/4-cascade SPIR-V compilation + `spirv-val` validation.
 - `python tools/test_settings.py`, `python tools/test_settings_api.py`, `python tools/test_options_screen.py`, `python tools/test_video_settings.py` — settings parser, registry, options screen, and launcher parity.
+- `tools/test_perf_hooks.c` — spin-yield backoff, 2/4-cascade far-shadow skip policy, and grass LOD tiers.

@@ -95,6 +95,7 @@ typedef struct {
     bool shadow_sharp_auto;  // never chosen: follows shadow_res
     bool shadow_tall_casters; // keep shadows from tall and distant casters (depth clamp + caster-bounds near-plane fit)
     float shadow_distance;   // 0 = auto (2x when shadow_res >= 2, else 1x), or explicit 1.0..3.0 distance multiplier
+    int shadow_cascades;     // 2 (default, low-end safe) or 4 (optional 4-cascade shadow map array, next start)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
@@ -250,6 +251,7 @@ const char *video_profile_name(int profile, bool pt);
 int settings_shadow_default_for_gpu(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name);
 float settings_shadow_distance_effective(void);
 bool settings_shadow_tall_casters_effective(void);
+int settings_shadow_cascades_effective(void);
 void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name);
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 bool settings_video_matches_recommended(void);

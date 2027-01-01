@@ -96,6 +96,15 @@ static void test_shadow_skip(void) {
     // NaN matrix: must NOT skip and must not overwrite saved_mat with NaN.
     CHECK(!perf_shadow_skip_decide(&st, true, true, 1, m_nan), "NaN matrix must not skip");
     CHECK(isfinite(st.saved_mat[7]), "NaN matrix must not corrupt saved_mat");
+
+    // 4-cascade mode: farthest cascade (index 3) follows the exact same warmup/skip policy.
+    PerfShadowSkipState st4;
+    perf_shadow_skip_reset(&st4);
+    for (int i = 0; i < PERF_SHADOW_WARMUP_FRAMES; i++) {
+        CHECK(!perf_shadow_skip_decide(&st4, true, true, 3, m0), "4-cascade warmup must not skip cascade 3");
+    }
+    CHECK(perf_shadow_skip_decide(&st4, true, true, 3, m_small), "4-cascade steady inter-frame skips cascade 3");
+    CHECK(!perf_shadow_skip_decide(&st4, true, true, 3, m_small), "4-cascade never skips cascade 3 twice in a row");
 }
 
 static void test_grass_tier(void) {

@@ -97,6 +97,28 @@ static const char *SAMPLE_FS_CASCADE_460 =
     "  c0 = vec4(albedo.rgb * (0.33f * (s0 + s1 + s2)), 1.0f);\n"
     "}\n";
 
+// Representative GLSL 460 4-cascade receiver fragment shader (4 light-view-proj matrices, 3 split thresholds,
+// dynamic cascade index clamped to [0, level - 1], sampling a 4-layer sampler2DArrayShadow).
+static const char *SAMPLE_FS_FOUR_CASCADE_460 =
+    "#version 460\n"
+    "#extension GL_EXT_texture_shadow_lod : require\n"
+    "layout(std140, set = 1, binding = 16) uniform SunShadow { vec4 splits; float fade_dist; float level; };\n"
+    "layout(std140, set = 1, binding = 17) uniform CascadeMats { mat4 light_vp[4]; };\n"
+    "layout(set = 1, binding = 32) uniform sampler2DArrayShadow shadow_arr;\n"
+    "layout(location = 0) in vec4 v_world;\n"
+    "layout(location = 1) in float v_cam_dist;\n"
+    "layout(location = 0) out vec4 c0;\n"
+    "void main() {\n"
+    "  float t = v_cam_dist / max(fade_dist, 1.0f);\n"
+    "  int idx = int(t > splits.x) + int(t > splits.y) + int(t > splits.z);\n"
+    "  idx = min(idx, max(int(level) - 1, 0));\n"
+    "  vec4 lp = light_vp[idx] * v_world;\n"
+    "  vec3 ndc = lp.xyz / max(lp.w, 1e-5f);\n"
+    "  vec2 uv = ndc.xy * 0.5f + 0.5f;\n"
+    "  float lit = texture(shadow_arr, vec4(uv, float(idx), ndc.z));\n"
+    "  c0 = vec4(vec3(lit), 1.0f);\n"
+    "}\n";
+
 // Representative Vulkan GLSL 450 fragment shader (no GL_EXT_texture_shadow_lod) with sampler2DShadow.
 static const char *SAMPLE_FS_2D_450 =
     "#version 450\n"
@@ -381,6 +403,21 @@ int main(void) {
         check(!shader_replace_soft_shadows_enabled(), "CEUS_SOFT_SHADOWS=0 overrides runtime flag");
         check(!shader_replace_apply(SAMPLE_FS_CASCADE_460, STAGE_FRAGMENT, 0x106ull, &r),
               "CEUS_SOFT_SHADOWS=0 leaves shadow shader untouched");
+
+        // 7g. 4-cascade receiver fragment shader: compiles & validates both untouched and with soft-shadow feathering
+        set_env("CEUS_SOFT_SHADOWS", "1");
+        shader_replace_reload_env();
+        size_t n_4c_soft = 0, n_4c_orig = 0;
+        uint32_t *spv_4c_soft = vk_glsl_to_spirv_hash(SAMPLE_FS_FOUR_CASCADE_460, STAGE_FRAGMENT, "fs", 0x107ull, &n_4c_soft);
+        set_env("CEUS_SOFT_SHADOWS", "0");
+        shader_replace_reload_env();
+        uint32_t *spv_4c_orig = vk_glsl_to_spirv_hash(SAMPLE_FS_FOUR_CASCADE_460, STAGE_FRAGMENT, "fs", 0x107ull, &n_4c_orig);
+        check(spv_4c_soft != NULL && spv_4c_orig != NULL, "4-cascade receiver soft-shadow and original both compile");
+        check(validate_spirv(spv_4c_soft, n_4c_soft, "four_cascade_460_soft"), "4-cascade soft-shadow SPIR-V validates");
+        check(validate_spirv(spv_4c_orig, n_4c_orig, "four_cascade_460_orig"), "4-cascade orig SPIR-V validates");
+        check(same_bindings(spv_4c_soft, n_4c_soft, spv_4c_orig, n_4c_orig), "4-cascade bindings unchanged");
+        free(spv_4c_soft);
+        free(spv_4c_orig);
     }
 
     if (g_failures == 0) {
