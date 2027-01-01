@@ -50,17 +50,19 @@ def run():
     ctx = moderngl.create_standalone_context(require=430)
     frame = ctx.simple_framebuffer((64, 64), components=4, dtype='f4')
     frame.use()
-    values = array('f', [0.] * (44 * 4))
+    values = array('f', [0.] * (78 * 4))
     values[3] = 1
     values[16:19] = array('f', [.056, .279, .100])
     values[20:23] = array('f', [.230, .773, .151])
+    values[35] = 1.0  # tall_sunny.w = bend amplitude
+    values[39] = 1.0  # tall_blade.w = translucency strength
     block = ctx.buffer(values)
     block.bind_to_uniform_block(24)
     weights = ctx.texture_array((1, 1, 2), 4, dtype='f4')
     weights.use(0)
     leaf = ctx.texture((1, 1), 1, bytes([160]))
     leaf.use(1)
-    for variant, areas in [(165, {1: [2, 3], 2: [3, 4], 3: [2]}),
+    for variant, areas in [(165, {1: [2, 3], 2: [3, 4], 3: [2], 4: [4]}),
                            (161, {6: [1, 2]}), (157, {6: [2, 3]})]:
         for use_leaf in (0, 1):
             src = GROUND.replace('set = 1, binding = 25', 'binding = 1')
@@ -75,7 +77,7 @@ def run():
                 for slot in range(10):
                     values[2] = area
                     # Disable the tip tint. Low quality uses the mean leaf value.
-                    values[-3] = (2 if slot % 2 else 0) + (64 if use_leaf else 0)
+                    values[76 * 4 + 1] = (2 if slot % 2 else 0) + (64 if use_leaf else 0)
                     block.write(values)
                     selected = areas.get(area, [])
                     channels = array('f', [int(i == slot) for i in range(8)])
@@ -93,7 +95,7 @@ def run():
             # with a full grass weight and the shadow comparison layer off.
             values[2] = next(iter(areas))
             values[23] = 1
-            values[-3] = 2
+            values[76 * 4 + 1] = 2
             block.write(values)
             weights.write(array('f', [int(i == areas[values[2]][0]) for i in range(8)]))
             program['expectedMask'].value = 0

@@ -14,10 +14,11 @@ static uint32_t block_bytes(uint32_t format) {
     }
 }
 
-static size_t expected_payload(const RemasterGroundHeader *h) {
+size_t remaster_ground_expected_bytes(const RemasterGroundHeader *h) {
+    if (!h || memcmp(h->magic, "CGT1", 4) != 0) return 0;
     uint32_t bpb = block_bytes(h->format);
     if (!bpb || !h->width || !h->height || !h->layers || !h->levels) return 0;
-    if (h->width > 4096 || h->height > 4096 || h->layers > 32 || h->levels > 13) return 0;
+    if (h->width > 4096 || h->height > 4096 || h->layers > REMASTER_GROUND_MAX_LAYERS || h->levels > 13) return 0;
     size_t per_layer = 0;
     for (uint32_t lv = 0; lv < h->levels; lv++) {
         uint32_t lw = h->width >> lv ? h->width >> lv : 1;
@@ -58,7 +59,7 @@ bool remaster_ground_load(const char *name, RemasterGroundHeader *hdr, void **ou
         fclose(f);
         return false;
     }
-    size_t want = expected_payload(hdr);
+    size_t want = remaster_ground_expected_bytes(hdr);
     if (!want) {
         fclose(f);
         return false;
