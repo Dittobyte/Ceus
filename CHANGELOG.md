@@ -1,5 +1,36 @@
 # Changelog
 
+## [v0.31.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.1)
+
+- **Faster rendering and less shader stutter:** adds Vulkan graphics pipeline library (GPL) fast-linking with background optimization, GPU compute ASTC texture decoding, and lower per-draw descriptor and command recording overhead.
+- **Smoother 45 and 60 FPS frame pacing:** cuts render-thread stalls and skips redundant far shadow-cascade work on interpolated frames, paired with faster thread wakeups and higher-precision sleep timing on Windows.
+- **Cleaner audio startup:** adds a short silence preroll before playback starts so audio streams open without pops, clicks, or early underruns.
+- **More reliable game import and low-VRAM support:** `ceusimport` skips unrelated or damaged packages in a folder and checks `.ncz` headers before expanding them, RomFS directory indexes are checked on startup, and 4 GB discrete GPUs now turn on Vulkan texture budgeting automatically.
+- **Display recovery and clearer diagnostics:** caps repeated swapchain recovery loops on drivers with broken present-wait behavior, verifies game patch sites before building, and explains incomplete game dumps clearly when RomFS files are missing.
+
+### Performance
+
+- **Vulkan pipeline compilation:** uses `VK_EXT_graphics_pipeline_library` (GPL) to fast-link pipelines with asynchronous library builds off the render thread and background link-time optimization (LTO), cutting first-encounter shader hitches.
+- **Texture decoding and streaming:** decodes ASTC textures on the GPU via compute shaders with a multi-threaded CPU fallback, and speeds up RomFS file loading with parallel reads and gap-only zeroing.
+- **Draw and queue overhead:** trims per-draw descriptor writes and command-recorder traffic, uses lock-free render-queue waits, and skips no-op texture and sampler pool re-registrations.
+- **Frame pacing and CPU scheduling:** skips redundant far shadow-cascade draws on interpolated 45 and 60 FPS frames, improves kernel wait wakeups with targeted signaling, adaptive spinning, and high-resolution sleep timing on Windows, and adds spin-wait backoff during boot and loading screens.
+- **Remaster shader work:** adds early-outs in remaster shaders to skip invisible or unneeded work while keeping the rendered image unchanged.
+
+### Stability and compatibility
+
+- **Game import (`ceusimport`):** selects only Pokémon Legends: Arceus packages when scanning a folder, keeps going past unrelated or damaged packages, and peeks `.ncz` headers before expanding compressed files.
+- **Integrity checks and clearer errors:** validates the RomFS directory hash table on startup, checks game patch sites before building, and prints clear explanations when missing RomFS files point to an incomplete dump.
+- **Low-VRAM discrete GPUs:** automatically enables Vulkan texture memory budgeting on discrete graphics cards with 4 GB of VRAM or less.
+- **Swapchain recovery:** caps repeated present-recovery attempts and falls back cleanly when drivers misbehave with `VK_KHR_present_wait`.
+- **Audio and mod state:** adds a lock-free silence preroll when audio streams open, and writes mod-loader state files atomically with rollback if saving fails.
+
+### For developers and modders
+
+- Set `CEUS_REMASTER_STILL=1` for deterministic composed-still captures when testing remaster changes.
+- Set `CEUS_MODS_OWNERSHIP=1` to print per-file mod ownership summaries (backed by ABI-compatible mod-loader API extensions).
+- Opt into `CEUS_GRASS_DENSITY_LOD=1` or `2` to test distance-based grass density scaling.
+- New documentation pages in `docs/` cover the new internals and switches (see `docs/README.md`, including `docs/vk-gpl.md`, `docs/vk-astc.md`, `docs/vk-replay-performance.md`, `docs/rqueue-pool-performance.md`, `docs/textures-fs-performance.md`, `docs/kernel-performance.md`, `docs/present-recovery.md`, `docs/ceusimport.md`, `docs/build-and-file-checks.md`, and `docs/perf-hooks.md`).
+
 ## [v0.31.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.0)
 
 - **Graphics remaster:** painted water, grass, trees, undergrowth, stone and paths, with leaves, seeds and fireflies in the air. It is off by default. Turn it on with **Settings → Remaster → Graphics remaster**, in the game or in Dittobyte Launcher.
