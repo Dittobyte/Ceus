@@ -1,5 +1,7 @@
 // NVN objects, builders, and state objects (everything except command recording).
 #include <pthread.h>
+#include <stdatomic.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,6 +15,45 @@
 void renderer_sync(void);
 
 static uint64_t next_debug_id = 1;
+static _Atomic uint64_t g_tex_gen = 1;  // monotonic NvnTexture generation (pool registration dedup)
+static _Atomic int g_pool_reg_skip_same = -1;  // CEUS_POOL_REG_SKIP_SAME (default 1)
+static _Atomic uint64_t g_tex_reg_skipped, g_tex_reg_applied;
+static _Atomic uint64_t g_sampler_reg_skipped, g_sampler_reg_applied;
+
+static bool pool_reg_skip_same_on(void) {
+    int v = atomic_load_explicit(&g_pool_reg_skip_same, memory_order_relaxed);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("CEUS_POOL_REG_SKIP_SAME");
+        v = (!e || atoi(e) != 0) ? 1 : 0;
+        atomic_store_explicit(&g_pool_reg_skip_same, v, memory_order_relaxed);
+    }
+    return v != 0;
+}
+
+static void pool_reg_log_maybe(const char *kind, uint64_t skipped, uint64_t applied) {
+    static _Atomic int log_on = -1;
+    int on = atomic_load_explicit(&log_on, memory_order_relaxed);
+    if (__builtin_expect(on < 0, 0)) {
+        const char *e = getenv("CEUS_POOL_REG_LOG");
+        on = (e && atoi(e) != 0) ? 1 : 0;
+        atomic_store_explicit(&log_on, on, memory_order_relaxed);
+    }
+    if (!on) return;
+    uint64_t total = skipped + applied;
+    if (total && (total % 4096) == 0) {
+        LOG("[nvn] %s pool regs: %llu skipped, %llu applied (%.1f%% skipped)\n",
+            kind, (unsigned long long)skipped, (unsigned long long)applied,
+            100.0 * (double)skipped / (double)total);
+    }
+}
+
+void nvn_pool_reg_stats(uint64_t *tex_skipped, uint64_t *tex_applied,
+                        uint64_t *sampler_skipped, uint64_t *sampler_applied) {
+    if (tex_skipped) *tex_skipped = atomic_load_explicit(&g_tex_reg_skipped, memory_order_relaxed);
+    if (tex_applied) *tex_applied = atomic_load_explicit(&g_tex_reg_applied, memory_order_relaxed);
+    if (sampler_skipped) *sampler_skipped = atomic_load_explicit(&g_sampler_reg_skipped, memory_order_relaxed);
+    if (sampler_applied) *sampler_applied = atomic_load_explicit(&g_sampler_reg_applied, memory_order_relaxed);
+}
 
 // ================================================================== device
 // NVNdeviceInfo -> value
@@ -473,6 +514,7 @@ static NvnTexture *texture_from_builder(uint64_t b) {
     t->addr = t->pool ? t->pool->storage + t->pool_offset : 0;
     builder_layout(b, &t->layout);
     t->debug_id = next_debug_id++;
+    t->reg_gen = atomic_fetch_add_explicit(&g_tex_gen, 1, memory_order_relaxed);
     return t;
 }
 
@@ -735,10 +777,20 @@ static NvnDescPool *desc_pool_init(uint64_t guest, uint64_t pool, uint64_t off, 
 }
 
 NVN(nvnTexturePoolInitialize) {
-    desc_pool_init(A(0), A(1), A(2), (int)A(3), sizeof(NvnTexEntry), g_texture_pools);
+    NvnDescPool *d = desc_pool_init(A(0), A(1), A(2), (int)A(3), sizeof(NvnTexEntry), g_texture_pools);
+    if (d && d->count > 0) d->last_reg = calloc((size_t)d->count, sizeof(NvnTexRegShadow));
     RET(1);
 }
-NVN(nvnTexturePoolFinalize) { (void)c; static int seen_; if (!seen_++ && ENV("CEUS_LOG_NOOP")) LOG("[nvn] no-op called: nvnTexturePoolFinalize\n"); }
+NVN(nvnTexturePoolFinalize) {
+    NvnDescPool *d = HOST(NvnDescPool, A(0));
+    if (d && d->last_reg) {
+        pthread_mutex_lock(&g_pool_lock);
+        memset(d->last_reg, 0, sizeof(NvnTexRegShadow) * (size_t)d->count);
+        pthread_mutex_unlock(&g_pool_lock);
+    }
+    static int seen_;
+    if (!seen_++ && ENV("CEUS_LOG_NOOP")) LOG("[nvn] no-op called: nvnTexturePoolFinalize\n");
+}
 NVN(nvnTexturePoolSetDebugLabel) { (void)c; static int seen_; if (!seen_++ && ENV("CEUS_LOG_NOOP")) LOG("[nvn] no-op called: nvnTexturePoolSetDebugLabel\n"); }
 NVN(nvnTexturePoolGetMemoryPool) { RET(G(uint64_t, A(0), 8)); }
 NVN(nvnTexturePoolGetMemoryOffset) { RET(G(uint64_t, A(0), 16)); }
@@ -781,13 +833,32 @@ void nvn_pool_regs_apply(void *arg) {  // (the render thread, in queue order)
 static void register_texture(Cpu *c) {
     NvnDescPool *d = HOST(NvnDescPool, A(0));
     int id = (int)A(1);
-    if (id < 0 || id >= d->count) return;
+    if (!d || id < 0 || id >= d->count) return;
     PoolReg r = {.d = d, .id = id, .tex = HOST(NvnTexture, A(2)), .has_view = A(3) != 0};
     if (r.has_view) memcpy(&r.view, AP(3), sizeof r.view);
-    if (r.has_view) nvn_texture_note_view(r.tex, &r.view);
+    uint64_t reg_gen = r.tex ? r.tex->reg_gen : 0;
     static int immediate = -1;
     if (immediate < 0) immediate = ENV("CEUS_POOL_IMMEDIATE") != NULL;
     pthread_mutex_lock(&g_pool_lock);
+    if (pool_reg_skip_same_on() && d->last_reg) {
+        NvnTexRegShadow *last = &d->last_reg[id];
+        if (last->registered && last->tex == r.tex && last->reg_gen == reg_gen &&
+            last->has_view == r.has_view &&
+            (!r.has_view || memcmp(&last->view, &r.view, sizeof r.view) == 0)) {
+            pthread_mutex_unlock(&g_pool_lock);
+            uint64_t sk = atomic_fetch_add_explicit(&g_tex_reg_skipped, 1, memory_order_relaxed) + 1;
+            pool_reg_log_maybe("texture", sk, atomic_load_explicit(&g_tex_reg_applied, memory_order_relaxed));
+            return;
+        }
+    }
+    if (d->last_reg) {
+        NvnTexRegShadow *last = &d->last_reg[id];
+        last->tex = r.tex;
+        last->reg_gen = reg_gen;
+        last->has_view = r.has_view;
+        if (r.has_view) last->view = r.view;
+        last->registered = true;
+    }
     if (immediate || !rq_on()) pool_reg_apply(&r);
     else {
         if (!g_regs || g_regs->n == g_regs->cap) {
@@ -801,6 +872,9 @@ static void register_texture(Cpu *c) {
         g_regs->r[g_regs->n++] = r;
     }
     pthread_mutex_unlock(&g_pool_lock);
+    if (r.has_view) nvn_texture_note_view(r.tex, &r.view);
+    uint64_t ap = atomic_fetch_add_explicit(&g_tex_reg_applied, 1, memory_order_relaxed) + 1;
+    pool_reg_log_maybe("texture", atomic_load_explicit(&g_tex_reg_skipped, memory_order_relaxed), ap);
     // Its data uploaded ahead of its first draw, on the render thread (textures.c backend_prefetch_texture). Not render
     // targets (NVN flags display 1, compressible 8, linear render target 0x40: the GPU fills those). The image flag (4)
     // is on nearly all of Pokémon Z-A's textures: kept - a GPU write after the upload replaces it, one before skips it.
@@ -829,6 +903,8 @@ static void pool_entries_forget(NvnTexture *t) {
                 ents[i].tex = NULL;
                 ents[i].has_view = false;
                 ents[i].dead_format = t->format + 1;
+                if (d->last_reg && d->last_reg[i].tex == t && d->last_reg[i].reg_gen == t->reg_gen)
+                    memset(&d->last_reg[i], 0, sizeof d->last_reg[i]);
                 t->pool_refs--;
                 n++;
             }
@@ -859,15 +935,27 @@ NVN(nvnSamplerPoolSetDebugLabel) { (void)c; static int seen_; if (!seen_++ && EN
 NVN(nvnSamplerPoolGetMemoryPool) { RET(G(uint64_t, A(0), 8)); }
 NVN(nvnSamplerPoolGetMemoryOffset) { RET(G(uint64_t, A(0), 16)); }
 NVN(nvnSamplerPoolGetSize) { RET(G(uint32_t, A(0), 24)); }
+static void register_sampler_desc(NvnDescPool *d, int id, const NvnSamplerDesc *src) {
+    if (!d || !src || id < 0 || id >= d->count) return;
+    NvnSamplerDesc *dst = &((NvnSamplerDesc *)d->entries)[id];
+    const size_t cmp_sz = offsetof(NvnSamplerDesc, backend);
+    if (pool_reg_skip_same_on() && dst->registered && memcmp(dst, src, cmp_sz) == 0) {
+        uint64_t sk = atomic_fetch_add_explicit(&g_sampler_reg_skipped, 1, memory_order_relaxed) + 1;
+        pool_reg_log_maybe("sampler", sk, atomic_load_explicit(&g_sampler_reg_applied, memory_order_relaxed));
+        return;
+    }
+    memcpy(dst, src, cmp_sz);
+    dst->backend = NULL;
+    dst->registered = true;
+    uint64_t ap = atomic_fetch_add_explicit(&g_sampler_reg_applied, 1, memory_order_relaxed) + 1;
+    pool_reg_log_maybe("sampler", atomic_load_explicit(&g_sampler_reg_skipped, memory_order_relaxed), ap);
+}
+
 NVN(nvnSamplerPoolRegisterSampler) {
-    NvnDescPool *d = HOST(NvnDescPool, A(0));
-    int id = (int)A(1);
-    if (id >= 0 && id < d->count) ((NvnSamplerDesc *)d->entries)[id] = *HOST(NvnSamplerDesc, A(2));
+    register_sampler_desc(HOST(NvnDescPool, A(0)), (int)A(1), HOST(NvnSamplerDesc, A(2)));
 }
 NVN(nvnSamplerPoolRegisterSamplerBuilder) {
-    NvnDescPool *d = HOST(NvnDescPool, A(0));
-    int id = (int)A(1);
-    if (id >= 0 && id < d->count) ((NvnSamplerDesc *)d->entries)[id] = *(NvnSamplerDesc *)(AP(2) + 8);
+    register_sampler_desc(HOST(NvnDescPool, A(0)), (int)A(1), (const NvnSamplerDesc *)(AP(2) + 8));
 }
 
 NvnDescPool *nvn_find_pool(NvnDescPool **reg, uint64_t guest_pool) {

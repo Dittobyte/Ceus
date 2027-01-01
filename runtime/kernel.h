@@ -48,6 +48,11 @@ struct KThread {
     uint64_t wait_since;
     uint64_t sync_handles;
     int32_t sync_count;
+    KObject *sync_objs[16];  // resolved WaitSynchronization targets when sync_count <= 16
+    // per-thread adaptive spin-before-sleep budget (CEUS_KSPIN_US)
+    int64_t spin_ns;
+    uint32_t spin_misses;
+    bool spin_inited;
 };
 
 typedef struct KSharedMem {

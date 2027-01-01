@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <shellapi.h>
@@ -218,20 +219,54 @@ uint64_t plat_thread_cpu_ns(void) {
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
 #endif
 
+static _Atomic int64_t g_timer_late_ns = 450000;  // learned OS waitable-timer overshoot (ns)
+
+static bool precise_sleep_enabled(void) {
+    static _Atomic int enabled = -1;
+    int v = atomic_load_explicit(&enabled, memory_order_relaxed);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("CEUS_PRECISE_SLEEP");
+        v = !e || atoi(e) != 0;
+        atomic_store_explicit(&enabled, v, memory_order_relaxed);
+    }
+    return v != 0;
+}
+
 void plat_sleep_until_ns(uint64_t t) {
     static __thread HANDLE timer;
     if (!timer) {
         timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
     }
+    bool precise = precise_sleep_enabled();
     for (;;) {
         uint64_t now = plat_now_ns();
         if (now >= t) return;
         uint64_t left = t - now;
-        if (left < 200000) { YieldProcessor(); continue; }  // last 0.2 ms: spin (timer slack)
-        LARGE_INTEGER due = {.QuadPart = -(LONGLONG)((left - 100000) / 100)};  // relative, 100 ns units
+        if (!precise) {
+            if (left < 200000) { plat_pause(); continue; }  // last 0.2 ms: spin (timer slack)
+            LARGE_INTEGER due = {.QuadPart = -(LONGLONG)((left - 100000) / 100)};  // relative, 100 ns units
+            if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { Sleep(1); continue; }
+            WaitForSingleObject(timer, INFINITE);
+            continue;
+        }
+        // Cap final busy-spin remainder at 200 us so high timer lateness never causes millisecond spins.
+        if (left <= 200000ull) { plat_pause(); continue; }
+        int64_t late = atomic_load_explicit(&g_timer_late_ns, memory_order_relaxed);
+        if (late < 0) late = 0;
+        if (late > 2000000) late = 2000000;
+        uint64_t lead = (uint64_t)late + 50000ull;
+        uint64_t sleep_ns = left > lead + 100000ull ? left - lead : 100000ull;
+        LARGE_INTEGER due = {.QuadPart = -(LONGLONG)(sleep_ns / 100)};  // relative, 100 ns units
         if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { Sleep(1); continue; }
         WaitForSingleObject(timer, INFINITE);
+        int64_t got = (int64_t)(plat_now_ns() - now) - (int64_t)sleep_ns;
+        if (got >= 0 && got < 2000000) {
+            int64_t next = late + (got - late) / 16;
+            if (next < 0) next = 0;
+            if (next > 2000000) next = 2000000;
+            atomic_store_explicit(&g_timer_late_ns, next, memory_order_relaxed);
+        }
     }
 }
 

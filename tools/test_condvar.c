@@ -23,11 +23,22 @@ void guest_call(Cpu *c, uint64_t addr) { abort(); }
 int ipc_handle_request(Cpu *c, uint32_t handle) { abort(); }
 uint32_t ipc_connect_named_port(const char *name) { abort(); }
 const char *hle_name_at(uint64_t pc) { (void)pc; return NULL; }
+void audio_wait_dump(void) {}
+void *hle_alloc(uint64_t size) { (void)size; abort(); }
+int plat_cpu_count(void) { return 4; }
 
 uint64_t plat_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+void plat_sleep_until_ns(uint64_t target_ns) {
+    uint64_t now = plat_now_ns();
+    if (target_ns <= now) return;
+    uint64_t d = target_ns - now;
+    struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
+    nanosleep(&ts, NULL);
 }
 
 static uint32_t mutex_word, condition_word;

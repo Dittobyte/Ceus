@@ -20,6 +20,7 @@
 #include "shaders.h"
 #include "vk.h"
 #include "record.h"
+#include "exec_perf.h"
 #include "vk_fsr2.h"
 #include "vk_xess.h"
 #include "../renderer.h"
@@ -66,6 +67,28 @@ static uint64_t prof_hook_draws, prof_hook_known;  // (VK_PROF) draws through th
 // CEUS_VK_PROF=1: render-thread time per category in the fps log (exec = whole command lists, draw = draw(),
 // sets = descriptor sets incl. cbuf copies, vtx = index scan + vertex copies, submit = vkQueueSubmit2)
 static int prof = -1;
+
+// Replay CPU optimizations (exec_perf.h; each accepts 0, 1, or "check", default 1)
+static int gcopy_range_mode(void) {
+    static int m = -1;
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_GCOPY_RANGE"), VK_PERF_ON);
+    return m;
+}
+static int frag_skip_mode(void) {
+    static int m = -1;
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_FRAG_SKIP"), VK_PERF_ON);
+    return m;
+}
+static int bind_filter_mode(void) {
+    static int m = -1;
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_BIND_FILTER"), VK_PERF_ON);
+    return m;
+}
+static int drawcut_mode(void) {
+    static int m = -1;
+    if (m < 0) m = vk_perf_parse_mode(getenv("CEUS_VK_DRAWCUT"), VK_PERF_ON);
+    return m;
+}
 static uint64_t prof_exec, prof_draw, prof_sets, prof_vtx, prof_submit, prof_pre, prof_key, prof_dyn, prof_tex, prof_up, prof_gpu;
 static VkQueryPool prof_qp;  // the GPU timer's timestamps (3 per ring slot: start, end, window image acquired)
 static uint64_t prof_win, prof_span, prof_wframes;  // (profiling) the window image's submissions: GPU ns, frame spans, count
@@ -282,7 +305,7 @@ static pthread_mutex_t cq_lock = PTHREAD_MUTEX_INITIALIZER;
 static int64_t cq_offset;  // host ns - GPU ns (the smallest seen)
 // Counter timestamps are in the Switch GPU's ticks (614.4 MHz): the game converts the difference to ns itself
 // (x 625 / 384). Writing ns made every GPU time look 1.63x as long.
-static uint64_t ns_to_gpu_ticks(uint64_t ns) { return (uint64_t)((unsigned __int128)ns * 384 / 625); }
+static uint64_t ns_to_gpu_ticks(uint64_t ns) { return vk_exec_ns_to_gpu_ticks(ns); }
 static bool cq_calibrated;
 static int counter_mode = -1;  // 0 cpu, 1 frozen, 2 gpu
 static uint64_t stat_counters_gpu;
@@ -935,18 +958,30 @@ static VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t al
 
 // Guest memory copied once per submission: draws binding the same range share the copy.
 #define GCOPY_TAB 4096
-static struct { uint64_t addr, size, seq; VkSpan span; uint64_t scanned; } gcopy[GCOPY_TAB];  // (scanned: heap size then, 0 not)
+_Static_assert(GCOPY_TAB == VK_PERF_GCOPY_TAB, "GCOPY_TAB must match VK_PERF_GCOPY_TAB");
+static VkPerfGcopy gcopy_perf;
+static struct { VkSpan span; uint64_t scanned; } gcopy[GCOPY_TAB];  // (scanned: heap size then, 0 not)
 static uint64_t gcopy_gen;  // bumped to drop every shared copy (guest memory written mid-list)
-static void guest_copy_flush(void) { gcopy_gen++; }
+static void guest_copy_flush(void) { gcopy_gen++; vk_perf_gcopy_reset_live(&gcopy_perf, 0); }
+static void guest_copy_flush_range(uint64_t addr, uint64_t size) {
+    if (gcopy_range_mode() == VK_PERF_OFF) { guest_copy_flush(); return; }
+    uint64_t seq = vk_pending_seq() + (gcopy_gen << 40);
+    vk_perf_gcopy_invalidate_range(&gcopy_perf, seq, addr, size);
+}
 // scan: (lazy heap chunks, a uniform buffer of a shader with global memory) the range is also scanned for heap
 // pointers (gc_scan_pointers), once per shared copy: its contents can't change while the copy is shared (again if the
 // heap grew since: pointers past its end were passed over).
 static bool gc_scan_needed(void);
 static uint64_t prof_scan_calls, prof_scan_bytes, prof_scan_skipped;  // (VK_PROF, lazy chunks) pointer scans
 static VkSpan guest_copy_ex(uint64_t addr, uint64_t size, bool scan) {
-    uint64_t seq = vk_pending_seq() + (gcopy_gen << 40), h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
-    uint32_t slot = (uint32_t)(h ^ (h >> 32)) & (GCOPY_TAB - 1);
-    bool hit = gcopy[slot].seq == seq && gcopy[slot].addr == addr && gcopy[slot].size == size;
+    uint64_t seq = vk_pending_seq() + (gcopy_gen << 40);
+    uint32_t slot = vk_perf_gcopy_slot(addr, size);
+    bool hit = vk_perf_gcopy_hit(&gcopy_perf, slot, seq, addr, size);
+    if (hit && gcopy_range_mode() == VK_PERF_CHECK && size > 0 && gcopy[slot].span.ptr) {
+        if (memcmp(gcopy[slot].span.ptr, (const void *)(uintptr_t)addr, (size_t)size) != 0)
+            FATAL("[vk] CEUS_VK_GCOPY_RANGE=check: stale gcopy hit at %llx+%llu (slot %u)\n",
+                  (unsigned long long)addr, (unsigned long long)size, slot);
+    }
     uint64_t heap = 0;
     if (scan) {
         heap = gmem_heap_size();
@@ -958,7 +993,8 @@ static VkSpan guest_copy_ex(uint64_t addr, uint64_t size, bool scan) {
         return gcopy[slot].span;
     }
     VkSpan s = vk_transient_copy((const void *)(uintptr_t)addr, size, 256);
-    gcopy[slot].addr = addr; gcopy[slot].size = size; gcopy[slot].seq = seq; gcopy[slot].span = s; gcopy[slot].scanned = heap;
+    vk_perf_gcopy_store(&gcopy_perf, slot, seq, addr, size);
+    gcopy[slot].span = s; gcopy[slot].scanned = heap;
     return s;
 }
 static VkSpan guest_copy(uint64_t addr, uint64_t size) { return guest_copy_ex(addr, size, false); }
@@ -1166,7 +1202,11 @@ static struct {
     bool prim_restart;
     uint32_t restart_index;
     uint64_t copy_row_stride, copy_image_stride;
+    uint32_t bind_gen[6];
 } st;
+static VkPerfDrawCut drawcut;
+static VkPerfFragSkip frag_skip;
+static VkDescriptorImageInfo frag_skip_fii[64];
 
 uint32_t nvn_window_origin(void);
 uint32_t nvn_depth_mode(void);
@@ -1451,6 +1491,8 @@ static void st_defaults(void) {
     st.ds[1] = 1; st.ds[2] = 2;
     st.poly[1] = 1; st.poly[2] = 2;
     for (int i = 0; i < 8; i++) { st.blend[i][1] = 2; st.blend[i][2] = 1; st.blend[i][3] = 2; st.blend[i][4] = 1; st.blend[i][5] = 1; st.blend[i][6] = 1; }
+    vk_perf_drawcut_reset(&drawcut);
+    vk_perf_frag_forget(&frag_skip);
 }
 
 static VkPipeline pipe_resolve(void *obj, bool wait);
@@ -1584,8 +1626,9 @@ static struct {
     VkBuffer vb[17]; VkDeviceSize vo[17];
     VtxLayout vi;  // (dynamic vertex input)
 } ss;
+static VkPerfBindFilter ss_ds;
 static int ss_on = -1;
-static void ss_forget(void) { ss.known = 0; ss.vb_known = 0; }
+static void ss_forget(void) { ss.known = 0; ss.vb_known = 0; vk_perf_bind_filter_forget(&ss_ds); }
 static bool ss_enabled(void) {
     if (ss_on < 0) { const char *e = ENV("CEUS_VK_STATE_FILTER"); ss_on = !e || atoi(e) != 0; }
     return ss_on;
@@ -2129,7 +2172,7 @@ typedef struct Prog {
     ShaderFp fp[2];             // (stale-program detector, shader_prep.h; compute: [0]; touched by the replay only)
     struct PipeMemo *pmemo;     // (render thread) draw_'s pipeline key memo for this program
     bool reuse;                 // set reuse (stage_set): some uniform buffers are dynamic, sets are kept while their contents repeat
-    struct SetCache *scache[2]; // (render thread) stage_set's last set per set index
+    VkPerfSetCache *scache[2];  // (render thread) stage_set's 4-way LRU set cache per set index
     struct PrepPipe *prep_wait; // (shader preparation, under prep_lock) its records' pipelines, queued once it is built
 } Prog;
 
@@ -6521,7 +6564,7 @@ void vk_exec_reset(void) {
     key_gen++;  // (the key memo: the tables' answers are gone)
     ds_gen++;   // (set reuse: the heap import below is destroyed at once)
     g_cs_n = 0;
-    gcopy_gen++;
+    guest_copy_flush();
     if (gmem_buf) {
 #ifdef __linux__
         bool placed = gmem_placed;
@@ -6715,9 +6758,8 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
 // viewport decision), or NULL.
 static float g_mirror_w;  // mirror mode's composite: its render target width (rscale[65].x; 0 otherwise)
 
-// (set reuse) what a set holds, one entry per descriptor written, in stage_set's order (fixed per program)
-typedef struct { uint32_t binding, type; uint64_t a, b, c; } SetEnt;
-typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; VkDescriptorSet set; SetEnt e[MAX_BIND]; } SetCache;
+// (set reuse) 4-way LRU set cache per program & set index (exec_perf.h)
+_Static_assert(MAX_BIND == VK_PERF_MAX_BIND, "MAX_BIND must match VK_PERF_MAX_BIND");
 
 // dyn / ndyn: the set's dynamic offsets are appended at dyn[*ndyn] (binding order, as vkCmdBindDescriptorSets takes
 // them); NULL for programs without dynamic buffers (compute).
@@ -6853,9 +6895,9 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         *ndyn += (uint32_t)nd;
     }
     extern uint32_t vk_view_gen;
-    SetCache *c = NULL;
-    SetEnt e[MAX_BIND];
-    if (p->reuse && set < 2) {  // the same contents as this program's last set of this index: bind that one again
+    VkPerfSetCache *c = NULL;
+    VkPerfSetEnt e[MAX_BIND];
+    if (p->reuse && set < 2) {  // 4-way LRU cache of recent sets for this program & set index
         if (!p->scache[set]) p->scache[set] = calloc(1, sizeof *p->scache[set]);
         c = p->scache[set];
         memset(e, 0, (size_t)n * sizeof e[0]);  // (padding: compared with memcmp)
@@ -6868,20 +6910,17 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 e[i].a = (uint64_t)(uintptr_t)bi[i].buffer; e[i].b = bi[i].offset; e[i].c = bi[i].range;
             }
         }
-        if (c->set && c->seq == vk_pending_seq() && c->view_gen == vk_view_gen && c->ds_gen == ds_gen && c->n == n &&
-            !memcmp(c->e, e, (size_t)n * sizeof e[0])) {
+        uint64_t hit_ds = vk_perf_scache_lookup(c, vk_pending_seq(), vk_view_gen, ds_gen, n, e);
+        if (hit_ds) {
             prof_sets_reused++;
-            return c->set;
+            return (VkDescriptorSet)(uintptr_t)hit_ds;
         }
     }
     VkDescriptorSet ds = vk_alloc_set(layout);
     for (int i = 0; i < n; i++) w[i].dstSet = ds;
     if (n) rec_UpdateDescriptorSets((uint32_t)n, w);
     prof_sets_new++;
-    if (c) {
-        c->set = ds; c->seq = vk_pending_seq(); c->view_gen = vk_view_gen; c->ds_gen = ds_gen; c->n = n;
-        memcpy(c->e, e, (size_t)n * sizeof e[0]);
-    }
+    if (c) vk_perf_scache_insert(c, vk_pending_seq(), vk_view_gen, ds_gen, n, e, (uint64_t)(uintptr_t)ds);
     return ds;
 }
 
@@ -7869,10 +7908,58 @@ static void draw_(CmdRec *r, bool indexed) {
     vkey.glsl = fkey.glsl = 1;
     vkey.flip_y = fkey.flip_y = nvn_window_origin() == 0;
     vkey.depth_minus_one = nvn_depth_mode() == 0;
-    for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
-    for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
-    vkey.stencil_slots = stencil_slots(0, &vkey.sint_slots);
-    fkey.stencil_slots = stencil_slots(1, &fkey.sint_slots);
+    {
+        int dc_mode = drawcut_mode();
+        if (dc_mode != VK_PERF_OFF && vk_perf_drawcut_attr_hit(&drawcut, st.nattrib)) {
+            drawcut.stat_attr_hits++;
+            memcpy(vkey.attr_kind, drawcut.attr_kind, 16);
+            if (dc_mode == VK_PERF_CHECK) {
+                uint8_t chk[16] = {0};
+                for (int i = 0; i < st.nattrib; i++) chk[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
+                if (memcmp(chk, vkey.attr_kind, 16) != 0)
+                    FATAL("[vk] CEUS_VK_DRAWCUT=check: attr_kind mismatch (nattrib=%d)\n", st.nattrib);
+            }
+        } else {
+            drawcut.stat_attr_misses++;
+            for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
+            if (dc_mode != VK_PERF_OFF) vk_perf_drawcut_attr_store(&drawcut, st.nattrib, vkey.attr_kind);
+        }
+        if (dc_mode != VK_PERF_OFF && vk_perf_drawcut_rt_hit(&drawcut, st.rt.ncolor)) {
+            drawcut.stat_rt_hits++;
+            memcpy(fkey.rt_kind, drawcut.rt_kind, 8);
+            if (dc_mode == VK_PERF_CHECK) {
+                uint8_t chk[8] = {0};
+                for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) chk[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
+                if (memcmp(chk, fkey.rt_kind, 8) != 0)
+                    FATAL("[vk] CEUS_VK_DRAWCUT=check: rt_kind mismatch (ncolor=%d)\n", st.rt.ncolor);
+            }
+        } else {
+            drawcut.stat_rt_misses++;
+            for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
+            if (dc_mode != VK_PERF_OFF) vk_perf_drawcut_rt_store(&drawcut, st.rt.ncolor, fkey.rt_kind);
+        }
+        extern uint32_t vk_view_gen;
+        uint64_t tp = (uint64_t)(uintptr_t)st.tpool;
+        for (int s = 0; s < 2; s++) {
+            uint32_t *out_st = s ? &fkey.stencil_slots : &vkey.stencil_slots;
+            uint32_t *out_si = s ? &fkey.sint_slots : &vkey.sint_slots;
+            if (dc_mode != VK_PERF_OFF && vk_perf_drawcut_slots_hit(&drawcut, s, exec_gen, vk_view_gen, tp)) {
+                drawcut.stat_slots_hits++;
+                *out_st = drawcut.stencil_slots[s];
+                *out_si = drawcut.sint_slots[s];
+                if (dc_mode == VK_PERF_CHECK) {
+                    uint32_t chk_si = 0, chk_st = stencil_slots(s, &chk_si);
+                    if (chk_st != *out_st || chk_si != *out_si)
+                        FATAL("[vk] CEUS_VK_DRAWCUT=check: stage %d slots mismatch (cached %#x/%#x vs %#x/%#x)\n",
+                              s, *out_st, *out_si, chk_st, chk_si);
+                }
+            } else {
+                drawcut.stat_slots_misses++;
+                *out_st = stencil_slots(s, out_si);
+                if (dc_mode != VK_PERF_OFF) vk_perf_drawcut_slots_store(&drawcut, s, exec_gen, vk_view_gen, tp, *out_st, *out_si);
+            }
+        }
+    }
     if (xfb_on && st.program->stages[0].control) {  // the program's transform feedback layout (its control section)
         const uint8_t *ctl = st.program->stages[0].control;
         for (int b = 0; b < 4; b++) {
@@ -8366,35 +8453,66 @@ static void draw_(CmdRec *r, bool indexed) {
     PROF_ADD(prof_sets);
     VkDescriptorImageInfo fii[64];
     uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;
-    for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
-        float sc[2], fr[2]; uint32_t wh[2];
-        texture_info(1, pr->fi, i, &fii[i], sc, wh, fr);
-        if (i == 3 && water_depth && pr->original) {
-            fii[i].imageView = water_depth;
-            fii[i].sampler = vk_default_sampler(false);
-            renderer_texture_scale(st.rt.depth, &sc[0], &sc[1]);
-            renderer_texture_fraction(st.rt.depth, &fr[0], &fr[1]);
-            wh[0] = st.rt.depth->width;
-            wh[1] = st.rt.depth->height;
-        }
-        tex_sc[1][i][0] = sc[0]; tex_sc[1][i][1] = sc[1]; tex_wh[1][i][0] = wh[0]; tex_wh[1][i][1] = wh[1];
-        tex_fr[1][i][0] = fr[0]; tex_fr[1][i][1] = fr[1];
-        // the Hint Sheet (runtime/hle/hint_sheet.c): the dungeon map's icon in place of the first bottle's
-        // (tp read after texture_info: its upload check may have identified the texture just now)
-        NvnTexture *t = FTEX(i);
-        const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
-        extern int texpatch_bottle_kind(int id);
-        if (b && b->tp > 0 && texpatch_bottle_kind(b->tp - 1) == 1) {
-            extern bool hint_sheet_icon_draw(const float *ui, uint32_t ui_size);
-            extern NvnTexture *texpatch_hint_icon(void);
-            NvnTexture *ht;
-            if (hint_sheet_icon_draw((const float *)(uintptr_t)st.ubuf[0][0].addr, (uint32_t)st.ubuf[0][0].size) &&
-                (ht = texpatch_hint_icon())) {
-                static NvnTextureView none;
-                fii[i].imageView = vk_view(ht, &none, false, false, pr->fi->tex[i].type);
+    int fs_mode = frag_skip_mode();
+    extern uint32_t vk_view_gen;
+    VkPerfFragTexKey ftk = {0};
+    ftk.prog = (uint64_t)(uintptr_t)pr;
+    ftk.seq = vk_pending_seq();
+    ftk.frame = frame_id;
+    ftk.water_depth = (uint64_t)(uintptr_t)water_depth;
+    ftk.rt_depth = (uint64_t)(uintptr_t)st.rt.depth;
+    ftk.bind_gen = st.bind_gen[1];
+    ftk.exec_gen = exec_gen;
+    ftk.view_gen = vk_view_gen;
+    ftk.ds_gen = ds_gen;
+    ftk.nfeedback = (uint32_t)nfeedback;
+    ftk.naliases = (uint32_t)naliases;
+    ftk.shadow_sharp = fset.shadow_sharp;
+    int frag_ntex = pr->fi->ntex < 64 ? pr->fi->ntex : 64;
+    bool frag_tex_hit = (fs_mode != VK_PERF_OFF) && vk_perf_frag_tex_match(&frag_skip, &ftk);
+    bool frag_hint_override = false;
+    if (frag_tex_hit && fs_mode == VK_PERF_ON) {
+        frag_skip.stat_tex_hits++;
+    } else {
+        if (frag_tex_hit) frag_skip.stat_tex_hits++;
+        else frag_skip.stat_tex_misses++;
+        for (int i = 0; i < frag_ntex; i++) {
+            float sc[2], fr[2]; uint32_t wh[2];
+            texture_info(1, pr->fi, i, &fii[i], sc, wh, fr);
+            if (i == 3 && water_depth && pr->original) {
+                fii[i].imageView = water_depth;
+                fii[i].sampler = vk_default_sampler(false);
+                renderer_texture_scale(st.rt.depth, &sc[0], &sc[1]);
+                renderer_texture_fraction(st.rt.depth, &fr[0], &fr[1]);
+                wh[0] = st.rt.depth->width;
+                wh[1] = st.rt.depth->height;
+            }
+            tex_sc[1][i][0] = sc[0]; tex_sc[1][i][1] = sc[1]; tex_wh[1][i][0] = wh[0]; tex_wh[1][i][1] = wh[1];
+            tex_fr[1][i][0] = fr[0]; tex_fr[1][i][1] = fr[1];
+            // the Hint Sheet (runtime/hle/hint_sheet.c): the dungeon map's icon in place of the first bottle's
+            // (tp read after texture_info: its upload check may have identified the texture just now)
+            NvnTexture *t = FTEX(i);
+            const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
+            extern int texpatch_bottle_kind(int id);
+            if (b && b->tp > 0 && texpatch_bottle_kind(b->tp - 1) == 1) {
+                frag_hint_override = true;
+                extern bool hint_sheet_icon_draw(const float *ui, uint32_t ui_size);
+                extern NvnTexture *texpatch_hint_icon(void);
+                NvnTexture *ht;
+                if (hint_sheet_icon_draw((const float *)(uintptr_t)st.ubuf[0][0].addr, (uint32_t)st.ubuf[0][0].size) &&
+                    (ht = texpatch_hint_icon())) {
+                    static NvnTextureView none;
+                    fii[i].imageView = vk_view(ht, &none, false, false, pr->fi->tex[i].type);
+                }
             }
         }
+        if (frag_tex_hit && fs_mode == VK_PERF_CHECK && frag_ntex > 0 &&
+            memcmp(fii, frag_skip_fii, (size_t)frag_ntex * sizeof fii[0]) != 0)
+            FATAL("[vk] CEUS_VK_FRAG_SKIP=check: fragment texture info mismatch (ntex=%d)\n", frag_ntex);
+        if (frag_ntex > 0) memcpy(frag_skip_fii, fii, (size_t)frag_ntex * sizeof fii[0]);
+        vk_perf_frag_store_tex(&frag_skip, &ftk, !frag_hint_override);
     }
+    const VkDescriptorImageInfo *use_fii = (frag_tex_hit && fs_mode == VK_PERF_ON) ? frag_skip_fii : fii;
 #undef FTEX
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
     if (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
@@ -8476,12 +8594,51 @@ static void draw_(CmdRec *r, bool indexed) {
     apply_scissor();
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
-    VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn, 0);
+    _Static_assert(RECOLOUR_TINT_FLOATS == VK_PERF_TINT_FLOATS, "RECOLOUR_TINT_FLOATS mismatch");
+    VkPerfFragSetKey fsk = {0};
+    fsk.tex = ftk;
+    fsk.gcopy_gen = gcopy_gen;
+    fsk.gmem_heap = gmem_heap_size();
+    fsk.snap_copies = stat_snap_copies;
+    fsk.gmem_buf = (uint64_t)(uintptr_t)gmem_buf;
+    fsk.gfast_buf = (uint64_t)(uintptr_t)gfast_buf;
+    memcpy(fsk.rs0, rs0, sizeof rs0);
+    fsk.mirror_w = g_mirror_w;
+    fsk.alpha_ref = st.alpha_ref;
+    fsk.fov = fset.fov;
+    fsk.lean = cbuf_lean() ? 1 : 0;
+    memcpy(fsk.tint, tint, sizeof tint);
+    uint32_t v_ndyn = ndyn;
+    bool frag_set_hit = (fs_mode != VK_PERF_OFF) && pr->reuse && vk_perf_frag_set_match(&frag_skip, &fsk);
+    VkDescriptorSet fset_ds;
+    if (frag_set_hit && fs_mode == VK_PERF_ON) {
+        frag_skip.stat_set_hits++;
+        fset_ds = (VkDescriptorSet)(uintptr_t)frag_skip.fset;
+        if (frag_skip.ndyn > 0) {
+            memcpy(dyn + ndyn, frag_skip.dyn, (size_t)frag_skip.ndyn * sizeof(uint32_t));
+            ndyn += frag_skip.ndyn;
+        }
+    } else {
+        if (frag_set_hit) frag_skip.stat_set_hits++;
+        else frag_skip.stat_set_misses++;
+        fset_ds = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, use_fii, dyn, &ndyn, 0);
+        uint32_t f_ndyn = ndyn - v_ndyn;
+        if (frag_set_hit && fs_mode == VK_PERF_CHECK) {
+            if ((uint64_t)(uintptr_t)fset_ds != frag_skip.fset || f_ndyn != frag_skip.ndyn ||
+                (f_ndyn > 0 && memcmp(dyn + v_ndyn, frag_skip.dyn, (size_t)f_ndyn * sizeof(uint32_t)) != 0))
+                FATAL("[vk] CEUS_VK_FRAG_SKIP=check: fragment descriptor set mismatch (ndyn %u vs %u)\n",
+                      f_ndyn, frag_skip.ndyn);
+        }
+        vk_perf_frag_store_set(&frag_skip, &fsk, (uint64_t)(uintptr_t)fset_ds, f_ndyn, dyn + v_ndyn,
+                               pr->reuse && !frag_hint_override);
+    }
     if (prof) prof_sets += SDL_GetTicksNS() - prof_t1_;
-    VkDescriptorSet sets[2] = {vset, fset};
-    if (debris_pipe) debris_draw(cb,debris_pipe,pp,&vl);
-    if (understory_pipe) understory_draw(cb,understory_pipe,pp,&vl);
-    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, ndyn, ndyn ? dyn : NULL);
+    VkDescriptorSet sets[2] = {vset, fset_ds};
+    if (debris_pipe) { debris_draw(cb,debris_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
+    if (understory_pipe) { understory_draw(cb,understory_pipe,pp,&vl); vk_perf_bind_filter_forget(&ss_ds); vk_perf_frag_forget(&frag_skip); }
+    if (vk_perf_bind_filter_need(&ss_ds, bind_filter_mode(), (uint64_t)(uintptr_t)pr->layout,
+                                 (uint64_t)(uintptr_t)sets[0], (uint64_t)(uintptr_t)sets[1], ndyn, dyn))
+        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, ndyn, ndyn ? dyn : NULL);
     if (gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem))
         gmem_chunk_bind(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, GMEM_CHUNK_SET(STAGE_FRAGMENT),
                         (pr->vi->uses_gmem ? 1u << STAGE_VERTEX : 0) | (pr->fi->uses_gmem ? 1u << STAGE_FRAGMENT : 0));
@@ -8679,8 +8836,10 @@ static void draw_(CmdRec *r, bool indexed) {
             if (run_gold[ri]) pot_gold_tint(rtint);
             else recolour_tint_draw(recol, rtint);
             uint32_t rdyn[MAX_BIND], nrdyn = 0;
-            VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, fii, rdyn, &nrdyn, 0);
+            VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, use_fii, rdyn, &nrdyn, 0);
             rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &rset, nrdyn, nrdyn ? rdyn : NULL);
+            vk_perf_bind_filter_forget(&ss_ds);
+            vk_perf_frag_forget(&frag_skip);
         }
         if (raster_discard) {  // (rasterizer discard: the vertex stage runs - transform feedback - and nothing is drawn)
             VkRect2D none = {{0, 0}, {0, 0}};
@@ -10790,6 +10949,7 @@ static void exec_list(uint64_t handle, int depth) {
                     memset(&st.comp.stages[i], 0, sizeof st.comp.stages[i]);
                     st.comp.stage_mask &= ~(1u << i);
                 }
+                st.bind_gen[i]++;
             }
             st.program = st.comp.stage_mask ? &st.comp : NULL;
             break;
@@ -10803,6 +10963,7 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_BIND_VERTEX_ATTRIB:
             st.nattrib = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
             memcpy(st.attrib, x, st.nattrib * 4);
+            vk_perf_drawcut_dirty_attr(&drawcut);
             break;
         case CMD_BIND_VERTEX_STREAM:
             st.nstream = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
@@ -10811,24 +10972,62 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_BIND_VERTEX_BUFFERS:
             for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 16; i++) memcpy(&st.vbuf[r->x[0] + i], (uint8_t *)x + i * 16, 16);
             break;
-        case CMD_BIND_UNIFORM_BUFFERS:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 18 && r->x[0] < 6; i++)
-                memcpy(&st.ubuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+        case CMD_BIND_UNIFORM_BUFFERS: {
+            bool changed = false;
+            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 18 && r->x[0] < 6; i++) {
+                if (memcmp(&st.ubuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16) != 0) {
+                    memcpy(&st.ubuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+                    changed = true;
+                }
+            }
+            if (changed) st.bind_gen[r->x[0]]++;
             break;
-        case CMD_BIND_STORAGE_BUFFERS:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 16 && r->x[0] < 6; i++)
-                memcpy(&st.sbuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+        }
+        case CMD_BIND_STORAGE_BUFFERS: {
+            bool changed = false;
+            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 16 && r->x[0] < 6; i++) {
+                if (memcmp(&st.sbuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16) != 0) {
+                    memcpy(&st.sbuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+                    changed = true;
+                }
+            }
+            if (changed) st.bind_gen[r->x[0]]++;
             break;
-        case CMD_BIND_TEXTURES:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 32 && r->x[0] < 6; i++)
-                memcpy(&st.tex[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
+        }
+        case CMD_BIND_TEXTURES: {
+            bool changed = false;
+            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 32 && r->x[0] < 6; i++) {
+                if (memcmp(&st.tex[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8) != 0) {
+                    memcpy(&st.tex[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                st.bind_gen[r->x[0]]++;
+                vk_perf_drawcut_dirty_slots(&drawcut, (int)r->x[0]);
+            }
             break;
-        case CMD_BIND_IMAGES:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 8 && r->x[0] < 6; i++)
-                memcpy(&st.img[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
+        }
+        case CMD_BIND_IMAGES: {
+            bool changed = false;
+            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 8 && r->x[0] < 6; i++) {
+                if (memcmp(&st.img[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8) != 0) {
+                    memcpy(&st.img[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
+                    changed = true;
+                }
+            }
+            if (changed) st.bind_gen[r->x[0]]++;
             break;
-        case CMD_SET_TEXTURE_POOL: st.tpool = (NvnDescPool *)(uintptr_t)r->x[0]; break;
-        case CMD_SET_SAMPLER_POOL: st.spool = (NvnDescPool *)(uintptr_t)r->x[0]; break;
+        }
+        case CMD_SET_TEXTURE_POOL:
+            st.tpool = (NvnDescPool *)(uintptr_t)r->x[0];
+            for (int s = 0; s < 6; s++) st.bind_gen[s]++;
+            vk_perf_drawcut_dirty_slots(&drawcut, -1);
+            break;
+        case CMD_SET_SAMPLER_POOL:
+            st.spool = (NvnDescPool *)(uintptr_t)r->x[0];
+            for (int s = 0; s < 6; s++) st.bind_gen[s]++;
+            break;
         case CMD_SET_RENDER_TARGETS: {
             const struct { uint64_t tex[8]; NvnTextureView views[8]; uint8_t has_view[8]; uint64_t depth;
                            NvnTextureView dview; uint8_t has_dview; } *rt = x;
@@ -10846,6 +11045,7 @@ static void exec_list(uint64_t handle, int depth) {
             static int always = -1;
             if (always < 0) always = ENV("CEUS_VK_PASS_RESTART") != NULL;
             if (always || memcmp(&prev, &st.rt, sizeof prev)) st.rt_dirty = true;
+            vk_perf_drawcut_dirty_rt(&drawcut);
             break;
         }
         case CMD_SET_VIEWPORTS:
@@ -10869,7 +11069,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_SET_POLYGON_OFFSET: memcpy(st.poly_offset, r->f, sizeof st.poly_offset); break;
-        case CMD_SET_ALPHA_REF: st.alpha_ref = r->f[0]; break;
+        case CMD_SET_ALPHA_REF: st.alpha_ref = r->f[0]; st.bind_gen[1]++; break;
         case CMD_SET_DEPTH_CLAMP: st.depth_clamp = r->x[0] & 1; break;
         case CMD_SET_PRIMITIVE_RESTART: st.prim_restart = r->x[0] != 0; st.restart_index = (uint32_t)r->x[1]; break;
         case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
@@ -10910,6 +11110,7 @@ static void exec_list(uint64_t handle, int depth) {
             st.rt = saved;
             memcpy(st.scissor[0], sc, sizeof sc);
             st.rt_dirty = true;
+            vk_perf_drawcut_dirty_rt(&drawcut);
             break;
         }
         case CMD_CLEAR_DEPTH_STENCIL:
@@ -10993,7 +11194,8 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         case CMD_UPDATE_UNIFORM_BUFFER:
             memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
-            guest_copy_flush();  // (cbuf copies shared within the submission are stale now)
+            guest_copy_flush_range(r->x[0] + r->x[2], r->x[3]);
+            for (int s = 0; s < 6; s++) st.bind_gen[s]++;
             break;
         case CMD_FENCE_SYNC: {
             static int fence_flush = -1;

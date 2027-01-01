@@ -446,9 +446,11 @@ static void create_image(NvnTexture *t, TexBackend *b) {
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     // An integrated GPU whose "video memory" is a small carve-out of the RAM (#281: Ryzen 7 5700U, heap 0 = 256 MB,
     // budget 243 MB) got the game's ~4000 textures there anyway: 629 MB in it, 2.5x its budget, and after ~5 min a
-    // 6.4 s frame, corrupted draws and device lost. Such a GPU reads system memory the same way (it is all RAM), so
-    // there the textures stay within the heap's budget and the rest goes to system memory (VMA picks the next memory
-    // type). Only when the largest device-local heap is under 1 GB; CEUS_VK_TEX_BUDGET=0 off, =1 on any GPU.
+    // 6.4 s frame, corrupted draws and device lost. Low-VRAM discrete GPUs (<= 4 GB, e.g. GTX 1060 3 GB / GTX 1650
+    // 4 GB, issue #66) also hit out-of-device-memory failures when textures overflow the local heap. Keeping textures
+    // within the heap's budget spills the excess cleanly into system memory (VMA picks the next memory type; if every
+    // heap is over budget we still retry without WITHIN_BUDGET_BIT). Auto-enabled for integrated GPUs with largest
+    // device-local heap < 1 GB and discrete GPUs with largest device-local heap <= 4 GB; CEUS_VK_TEX_BUDGET=0 off, =1 on.
     static int within = -1;
     if (within < 0) {
         const char *e = getenv("CEUS_VK_TEX_BUDGET");
@@ -457,10 +459,16 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         VkDeviceSize big = 0;
         for (uint32_t h = 0; h < mp.memoryHeapCount; h++)
             if ((mp.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[h].size > big) big = mp.memoryHeaps[h].size;
-        within = e ? atoi(e) != 0
-                   : g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && big < (1ull << 30);
-        if (within) LOG("[vk] textures kept within the video memory budget (largest device-local heap %llu MB): the rest in system memory\n",
-                        (unsigned long long)(big >> 20));
+        bool igpu_small = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && big < (1ull << 30);
+        bool dgpu_low_vram = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && big <= (4ull << 30);
+        within = (e && *e) ? atoi(e) != 0 : (igpu_small || dgpu_low_vram);
+        if (within) {
+            const char *why = (e && *e) ? "CEUS_VK_TEX_BUDGET"
+                              : dgpu_low_vram ? "low-VRAM discrete GPU <= 4 GB"
+                              : "small integrated GPU heap < 1 GB";
+            LOG("[vk] textures kept within the video memory budget (%s; largest device-local heap %llu MB): the rest in system memory\n",
+                why, (unsigned long long)(big >> 20));
+        }
     }
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                                   .flags = within ? VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT : 0};
@@ -1010,19 +1018,58 @@ static void upload_pending(TexBackend *b) {
 // A load's new textures (Pokémon Z-A starting a battle: 870 of them, 125 MB in one frame, 87 ms of the render thread)
 // were each unpacked (block-linear -> linear rows) into the upload ring on the spot. The copy into the image is
 // recorded right away but runs on the GPU only after its submission, so the unpacking only has to be done by then: the
-// plain cases (no RGB expansion, ASTC decode or texture patch) are queued here, and vk_tex_unpack_finish (exec.c
-// vk_submit_extra, before the submission) runs the queue on a few threads. CEUS_TEX_UNPACK_THREADS=<n>: how many
-// (default half the CPU's, at most 6; 0: on the spot, as before).
-typedef struct { const uint8_t *src; uint8_t *dst; uint32_t wb, hb, d, bpb, bh, bd, row, stride; bool linear; } Unpack;
+// plain cases (no RGB expansion or texture patch), as well as CPU ASTC decodes (CEUS_TEX_ASTC_MT, default 1), are
+// queued here, and vk_tex_unpack_finish (exec.c vk_submit_extra, before the submission) runs the queue on a few
+// threads. CEUS_TEX_UNPACK_THREADS=<n>: how many (default half the CPU's, scaled by core count; 0: on the spot).
+typedef struct {
+    const uint8_t *src;
+    uint8_t *dst;
+    uint32_t wb, hb, d, bpb, bh, bd, row, stride;
+    uint32_t w, h;
+    uint8_t astc_bw, astc_bh;
+    bool linear, astc_srgb;
+} Unpack;
+
+#define UP_SCRATCH_CAP (16u << 20)  // reusable per-worker scratch buffer cap (16 MiB)
+typedef struct {
+    uint8_t *blocks;
+    size_t blocks_cap;
+    uint8_t *rgba;
+    size_t rgba_cap;
+} UpScratch;
+
+static UpScratch up_render_scratch;
 static Unpack *up_q;
 static size_t up_n, up_cap;
-static uint64_t up_bytes;
+static uint64_t up_bytes, up_astc_bytes;
 static pthread_mutex_t up_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t up_go = PTHREAD_COND_INITIALIZER, up_done = PTHREAD_COND_INITIALIZER;
 static _Atomic size_t up_next;
 static size_t up_total;  // (up_lock; read by the helpers after they took it)
 static int up_busy;
 static uint32_t up_gen;
+
+static void up_scratch_free(UpScratch *sc) {
+    free(sc->blocks);
+    free(sc->rgba);
+    sc->blocks = sc->rgba = NULL;
+    sc->blocks_cap = sc->rgba_cap = 0;
+}
+
+static uint8_t *up_scratch_get(uint8_t **buf, size_t *cap, size_t need, bool *owned) {
+    if (buf && cap && need <= UP_SCRATCH_CAP) {
+        if (need > *cap) {
+            uint8_t *p = realloc(*buf, need);
+            if (!p) return NULL;
+            *buf = p;
+            *cap = need;
+        }
+        *owned = false;
+        return *buf;
+    }
+    *owned = true;
+    return malloc(need);
+}
 
 static int unpack_threads(void) {
     static int n = -1;
@@ -1038,17 +1085,53 @@ static int unpack_threads(void) {
     return n;
 }
 
-static void unpack_one(const Unpack *u) {
+static int astc_mt_enabled(void) {
+    static _Atomic int on = -1;
+    int v = atomic_load_explicit(&on, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = ENV("CEUS_TEX_ASTC_MT");
+        v = (!e || !*e) ? 1 : (atoi(e) != 0);
+        atomic_store_explicit(&on, v, memory_order_relaxed);
+    }
+    return v;
+}
+
+static void unpack_one(const Unpack *u, UpScratch *sc) {
+    if (u->astc_bw) {
+        size_t blk_sz = (size_t)u->wb * u->hb * 16;
+        size_t rgba_sz = (size_t)u->w * u->h * 4;
+        bool blk_owned = false, rgba_owned = false;
+        uint8_t *blocks = up_scratch_get(sc ? &sc->blocks : NULL, sc ? &sc->blocks_cap : NULL, blk_sz, &blk_owned);
+        if (!blocks) return;
+        if (u->linear) {
+            for (uint32_t y = 0; y < u->hb; y++)
+                memcpy(blocks + (uint64_t)y * u->wb * 16, u->src + (uint64_t)y * u->stride, u->wb * 16);
+        } else {
+            tegra_deswizzle(u->src, blocks, u->wb, u->hb, 1, 16, u->bh, u->bd);
+        }
+        // Decode into cached RAM first, then stream sequentially into write-combined staging memory.
+        uint8_t *rgba = up_scratch_get(sc ? &sc->rgba : NULL, sc ? &sc->rgba_cap : NULL, rgba_sz, &rgba_owned);
+        if (rgba) {
+            astc_decode_ldr(blocks, u->w, u->h, u->astc_bw, u->astc_bh, u->astc_srgb, rgba);
+            memcpy(u->dst, rgba, rgba_sz);
+        } else {
+            astc_decode_ldr(blocks, u->w, u->h, u->astc_bw, u->astc_bh, u->astc_srgb, u->dst);
+        }
+        if (blk_owned) free(blocks);
+        if (rgba_owned) free(rgba);
+        return;
+    }
     if (u->linear) for (uint32_t y = 0; y < u->hb; y++) memcpy(u->dst + (uint64_t)y * u->row, u->src + (uint64_t)y * u->stride, u->row);
     else tegra_deswizzle(u->src, u->dst, u->wb, u->hb, u->d, u->bpb, u->bh, u->bd);
 }
 
-static void unpack_some(void) {  // (the queue's next items, until none are left)
-    for (size_t i; (i = atomic_fetch_add(&up_next, 1)) < up_total;) unpack_one(&up_q[i]);
+static void unpack_some(UpScratch *sc) {  // (the queue's next items, until none are left)
+    for (size_t i; (i = atomic_fetch_add(&up_next, 1)) < up_total;) unpack_one(&up_q[i], sc);
 }
 
 static void *unpack_helper(void *arg) {
     (void)arg;
+    UpScratch sc = {0};
     uint32_t seen = 0;
     for (;;) {
         pthread_mutex_lock(&up_lock);
@@ -1056,19 +1139,21 @@ static void *unpack_helper(void *arg) {
         seen = up_gen;
         up_busy++;
         pthread_mutex_unlock(&up_lock);
-        unpack_some();
+        unpack_some(&sc);
         pthread_mutex_lock(&up_lock);
         if (--up_busy == 0) pthread_cond_signal(&up_done);
         pthread_mutex_unlock(&up_lock);
     }
+    up_scratch_free(&sc);
     return NULL;
 }
 
 void vk_tex_unpack_finish(void) {
     if (!up_n) return;
     int n = unpack_threads();
-    if (up_bytes < (2u << 20) || n < 2) {  // (a few small ones: not worth waking anyone)
-        for (size_t i = 0; i < up_n; i++) unpack_one(&up_q[i]);
+    bool wake = n >= 2 && up_n >= 2 && (up_bytes >= (2u << 20) || up_astc_bytes >= (64u << 10));
+    if (!wake) {  // (a few small ones: not worth waking anyone)
+        for (size_t i = 0; i < up_n; i++) unpack_one(&up_q[i], &up_render_scratch);
     } else {
         static bool started;
         if (!started) {
@@ -1081,13 +1166,13 @@ void vk_tex_unpack_finish(void) {
         up_gen++;
         pthread_cond_broadcast(&up_go);
         pthread_mutex_unlock(&up_lock);
-        unpack_some();  // (this thread too)
+        unpack_some(&up_render_scratch);  // (this thread too)
         pthread_mutex_lock(&up_lock);
         while (up_busy) pthread_cond_wait(&up_done, &up_lock);
         up_total = 0;
         pthread_mutex_unlock(&up_lock);
     }
-    up_n = 0, up_bytes = 0;
+    up_n = 0, up_bytes = 0, up_astc_bytes = 0;
 }
 
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
@@ -1205,13 +1290,44 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
             LevelLayout l = tegra_level(&t->layout, lv);
             if (b->astc_bw) {  // blocks -> linear block rows -> RGBA8 texels
                 const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
-                uint8_t *blocks = malloc((uint64_t)l.wb * l.hb * 16);
-                if (linear) for (uint32_t y = 0; y < l.hb; y++) memcpy(blocks + (uint64_t)y * l.wb * 16, src + (uint64_t)y * t->stride, l.wb * 16);
-                else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, 16, l.block_height_log2, l.block_depth_log2);
-                if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, l.wb * 16);
-                VkSpan s = vk_transient((uint64_t)l.w * l.h * 4, 16);
-                astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
-                free(blocks);
+                bool patch = b->tp > 0 && layer == 0;
+                uint64_t out_sz = (uint64_t)l.w * l.h * 4;
+                VkSpan s = vk_transient(out_sz, 16);
+                Unpack u = {
+                    .src = src, .dst = s.ptr,
+                    .wb = l.wb, .hb = l.hb, .d = 1, .bpb = 16,
+                    .bh = l.block_height_log2, .bd = l.block_depth_log2,
+                    .row = l.wb * 16, .stride = t->stride,
+                    .w = l.w, .h = l.h,
+                    .astc_bw = b->astc_bw, .astc_bh = b->astc_bh,
+                    .linear = linear, .astc_srgb = b->astc_srgb,
+                };
+                if (!patch && astc_mt_enabled() && unpack_threads()) {
+                    if (up_n == up_cap) up_q = realloc(up_q, sizeof *up_q * (up_cap = up_cap ? up_cap * 2 : 256));
+                    up_q[up_n++] = u;
+                    up_bytes += out_sz;
+                    up_astc_bytes += out_sz;
+                } else if (!patch) {
+                    unpack_one(&u, &up_render_scratch);
+                } else {
+                    size_t blk_sz = (size_t)l.wb * l.hb * 16;
+                    bool blk_owned = false, rgba_owned = false;
+                    uint8_t *blocks = up_scratch_get(&up_render_scratch.blocks, &up_render_scratch.blocks_cap, blk_sz, &blk_owned);
+                    if (blocks) {
+                        if (linear) for (uint32_t y = 0; y < l.hb; y++) memcpy(blocks + (uint64_t)y * l.wb * 16, src + (uint64_t)y * t->stride, l.wb * 16);
+                        else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, 16, l.block_height_log2, l.block_depth_log2);
+                        texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, l.wb * 16);
+                        uint8_t *rgba = up_scratch_get(&up_render_scratch.rgba, &up_render_scratch.rgba_cap, (size_t)out_sz, &rgba_owned);
+                        if (rgba) {
+                            astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, rgba);
+                            memcpy(s.ptr, rgba, (size_t)out_sz);
+                        } else {
+                            astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
+                        }
+                        if (blk_owned) free(blocks);
+                        if (rgba_owned) free(rgba);
+                    }
+                }
                 VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
                                         .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv), l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
@@ -1226,12 +1342,18 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
             VkSpan s = vk_transient((uint64_t)out_row * l.hb * l.d, 16);
             uint8_t *lin = expand ? malloc(sz) : s.ptr;
             const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
-            Unpack u = {src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2, row, t->stride, linear};
+            Unpack u = {
+                .src = src, .dst = lin,
+                .wb = l.wb, .hb = l.hb, .d = l.d, .bpb = fi->bpb,
+                .bh = l.block_height_log2, .bd = l.block_depth_log2,
+                .row = row, .stride = t->stride,
+                .linear = linear,
+            };
             if (!expand && !(b->tp > 0 && layer == 0) && unpack_threads()) {  // (done before the submission: above)
                 if (up_n == up_cap) up_q = realloc(up_q, sizeof *up_q * (up_cap = up_cap ? up_cap * 2 : 256));
                 up_q[up_n++] = u;
                 up_bytes += sz;
-            } else unpack_one(&u);
+            } else unpack_one(&u, &up_render_scratch);
             if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, lin, l.w, l.h, row);
             if (expand) {  // RGB8 -> RGBA8
                 uint8_t *o = s.ptr;

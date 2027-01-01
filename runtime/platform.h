@@ -45,6 +45,17 @@ int plat_protect(uint64_t addr, uint64_t size, int prot);  // 0 on success
 // ---- time
 uint64_t plat_now_ns(void);                // monotonic
 void plat_sleep_until_ns(uint64_t t);      // precise wait for plat_now_ns() >= t
+static inline void plat_pause(void) {      // spin-wait hint for short lock/wait polls
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ volatile("yield");
+#elif defined(_WIN32)
+    YieldProcessor();
+#else
+    (void)0;
+#endif
+}
 void plat_thread_realtime(uint64_t period_ns);  // periodic timing thread (vsync): don't coalesce its timers
 int plat_thread_realtime_check(uint64_t period_ns);  // (the calling thread, after a late wait) 0 the policy holds, 1 it was
                                                      // gone and is set again, -1 can't tell; only macOS looks

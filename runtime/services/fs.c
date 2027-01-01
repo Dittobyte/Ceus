@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -22,6 +23,7 @@
 #include "../settings.h"
 #include "../ipc.h"
 #include "../romfs_build.h"
+#include "romfs_check.h"
 #include "../input_bind.h"
 #include "../lab.h"
 #include "../modloader_host.h"
@@ -47,10 +49,21 @@ static bool g_base_open;
 static int g_base_fd = -1;  // (an older version's romfs.bin)
 static pthread_mutex_t g_base_lock = PTHREAD_MUTEX_INITIALIZER;
 #define BASE_FDS 32  // files kept open (macOS allows 256 open files by default)
-static struct { int file, fd; uint64_t used; } g_base_fds[BASE_FDS];
+static struct { int file, fd, in_use; uint64_t used; } g_base_fds[BASE_FDS];
 static uint64_t g_base_tick;
 
-static int base_file_fd(int i) {  // (g_base_lock held)
+static int fs_parallel_read_enabled(void) {
+    static _Atomic int on = -1;
+    int v = atomic_load_explicit(&on, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("CEUS_FS_PARALLEL_READ");
+        v = (!e || !*e) ? 1 : (atoi(e) != 0);
+        atomic_store_explicit(&on, v, memory_order_relaxed);
+    }
+    return v;
+}
+
+static int base_file_fd(int i) {  // (g_base_lock held; CEUS_FS_PARALLEL_READ=0 path)
     int slot = 0;
     for (int k = 0; k < BASE_FDS; k++) {
         if (g_base_fds[k].fd > 0 && g_base_fds[k].file == i) { g_base_fds[k].used = ++g_base_tick; return g_base_fds[k].fd; }
@@ -60,6 +73,66 @@ static int base_file_fd(int i) {  // (g_base_lock held)
     int fd = open(g_base.files[i].path, O_RDONLY);
     g_base_fds[slot].file = i, g_base_fds[slot].fd = fd > 0 ? fd : 0, g_base_fds[slot].used = ++g_base_tick;
     return fd;
+}
+
+// Exclusive-lease FD acquisition: holds g_base_lock only to claim/reserve a cache slot, never across open/close/pread.
+// Each leased slot has in_use == 1 so concurrent readers (even on the same file) get distinct OS handles — avoiding
+// synchronous HANDLE serialization on Windows while keeping full POSIX/Windows thread safety.
+static int base_file_acquire(int i, int *slot_out) {
+    *slot_out = -1;
+    pthread_mutex_lock(&g_base_lock);
+    int evict = -1;
+    for (int k = 0; k < BASE_FDS; k++) {
+        if (g_base_fds[k].fd > 0 && g_base_fds[k].file == i && g_base_fds[k].in_use == 0) {
+            g_base_fds[k].in_use = 1;
+            g_base_fds[k].used = ++g_base_tick;
+            int fd = g_base_fds[k].fd;
+            *slot_out = k;
+            pthread_mutex_unlock(&g_base_lock);
+            return fd;
+        }
+        if (g_base_fds[k].in_use == 0 && (evict < 0 || g_base_fds[k].used < g_base_fds[evict].used))
+            evict = k;
+    }
+    int old_fd = 0;
+    if (evict >= 0) {
+        old_fd = g_base_fds[evict].fd;
+        g_base_fds[evict].fd = 0;
+        g_base_fds[evict].in_use = 1;
+        g_base_fds[evict].file = i;
+        g_base_fds[evict].used = ++g_base_tick;
+    }
+    pthread_mutex_unlock(&g_base_lock);
+    if (old_fd > 0) close(old_fd);
+    int fd = open(g_base.files[i].path, O_RDONLY);
+    if (fd == 0) {  // (0 marks a free slot: keep stdin's fd out of the cache)
+        int d = dup(fd);
+        close(fd);
+        fd = d;
+    }
+    if (evict >= 0) {
+        pthread_mutex_lock(&g_base_lock);
+        if (fd > 0) {
+            g_base_fds[evict].fd = fd;
+            *slot_out = evict;
+        } else {
+            g_base_fds[evict].fd = 0;
+            g_base_fds[evict].in_use = 0;
+            g_base_fds[evict].used = 0;
+        }
+        pthread_mutex_unlock(&g_base_lock);
+    }
+    return fd;
+}
+
+static void base_file_release(int fd, int slot) {
+    if (slot >= 0) {
+        pthread_mutex_lock(&g_base_lock);
+        if (g_base_fds[slot].in_use > 0) g_base_fds[slot].in_use--;
+        pthread_mutex_unlock(&g_base_lock);
+    } else if (fd >= 0) {
+        close(fd);
+    }
 }
 
 static uint64_t base_size(void) {
@@ -75,14 +148,7 @@ static uint64_t base_size(void) {
 static ssize_t base_pread(void *dst_, uint64_t n, uint64_t off) {
     if (g_base_fd >= 0) return pread(g_base_fd, dst_, n, (off_t)off);
     uint8_t *dst = dst_;
-    memset(dst, 0, n);
     uint64_t end = off + n;
-    if (off < ROMFS_DATA_START) memcpy(dst, g_base.header + off, (end < ROMFS_DATA_START ? end : ROMFS_DATA_START) - off);
-    uint64_t ta = g_base.tables_off, tb = ta + g_base.tables_size;
-    if (off < tb && end > ta) {
-        uint64_t a = off > ta ? off : ta, b = end < tb ? end : tb;
-        memcpy(dst + (a - off), g_base.tables + (a - ta), b - a);
-    }
     // the files overlapping [off, end): the first by binary search, then in order
     int lo = 0, hi = g_base.nfiles - 1, first = g_base.nfiles;
     while (lo <= hi) {
@@ -90,19 +156,57 @@ static ssize_t base_pread(void *dst_, uint64_t n, uint64_t off) {
         if (g_base.files[mid].start + g_base.files[mid].size > off) first = mid, hi = mid - 1;
         else lo = mid + 1;
     }
-    pthread_mutex_lock(&g_base_lock);
+    if (!fs_parallel_read_enabled()) {
+        memset(dst, 0, n);
+        if (off < ROMFS_DATA_START) memcpy(dst, g_base.header + off, (end < ROMFS_DATA_START ? end : ROMFS_DATA_START) - off);
+        uint64_t ta = g_base.tables_off, tb = ta + g_base.tables_size;
+        if (off < tb && end > ta) {
+            uint64_t a = off > ta ? off : ta, b = end < tb ? end : tb;
+            memcpy(dst + (a - off), g_base.tables + (a - ta), b - a);
+        }
+        pthread_mutex_lock(&g_base_lock);
+        for (int i = first; i < g_base.nfiles && g_base.files[i].start < end; i++) {
+            const RomfsLayoutFile *f = &g_base.files[i];
+            uint64_t a = off > f->start ? off : f->start, b = end < f->start + f->size ? end : f->start + f->size;
+            if (a >= b) continue;
+            int fd = base_file_fd(i);
+            if (fd <= 0 || pread(fd, dst + (a - off), b - a, (off_t)(a - f->start)) != (ssize_t)(b - a)) {
+                pthread_mutex_unlock(&g_base_lock);
+                LOG("[fs] can't read %s\n", f->path);
+                return -1;
+            }
+        }
+        pthread_mutex_unlock(&g_base_lock);
+        return (ssize_t)n;
+    }
+    RomfsGapCursor gc;
+    romfs_gap_init(&gc, dst, off, n);
+    if (off < ROMFS_DATA_START) {
+        uint64_t b = end < ROMFS_DATA_START ? end : ROMFS_DATA_START;
+        romfs_gap_cover(&gc, off, b);
+        memcpy(dst, g_base.header + off, (size_t)(b - off));
+    }
     for (int i = first; i < g_base.nfiles && g_base.files[i].start < end; i++) {
         const RomfsLayoutFile *f = &g_base.files[i];
         uint64_t a = off > f->start ? off : f->start, b = end < f->start + f->size ? end : f->start + f->size;
         if (a >= b) continue;
-        int fd = base_file_fd(i);
-        if (fd <= 0 || pread(fd, dst + (a - off), b - a, (off_t)(a - f->start)) != (ssize_t)(b - a)) {
-            pthread_mutex_unlock(&g_base_lock);
+        romfs_gap_cover(&gc, a, b);
+        int slot = -1;
+        int fd = base_file_acquire(i, &slot);
+        ssize_t got = fd > 0 ? pread(fd, dst + (a - off), (size_t)(b - a), (off_t)(a - f->start)) : -1;
+        base_file_release(fd, slot);
+        if (got != (ssize_t)(b - a)) {
             LOG("[fs] can't read %s\n", f->path);
             return -1;
         }
     }
-    pthread_mutex_unlock(&g_base_lock);
+    uint64_t ta = g_base.tables_off, tb = ta + g_base.tables_size;
+    if (off < tb && end > ta) {
+        uint64_t a = off > ta ? off : ta, b = end < tb ? end : tb;
+        romfs_gap_cover(&gc, a, b);
+        memcpy(dst + (a - off), g_base.tables + (a - ta), (size_t)(b - a));
+    }
+    romfs_gap_finish(&gc);
     return (ssize_t)n;
 }
 
@@ -159,7 +263,7 @@ static int game_nfiles;
 // files', never all at once. They used to stay open until reboot, which ran into the open-file limit (256 for a
 // macOS app) mid-play: saves failed to stage ("could not be saved") and seed-file reads came back as zeros.
 #define OV_FDS 64
-static struct { int ov, fd; uint64_t used; } g_ov_fds[OV_FDS];
+static struct { int ov, fd, in_use; uint64_t used; } g_ov_fds[OV_FDS];
 static uint64_t g_ov_tick;
 static pthread_mutex_t g_ov_lock = PTHREAD_MUTEX_INITIALIZER;
 int fs_overlay_open_fds(void) {  // (tests)
@@ -170,8 +274,13 @@ int fs_overlay_open_fds(void) {  // (tests)
     return n;
 }
 static void ov_fds_close(void) {  // (g_ov_lock held)
-    for (int k = 0; k < OV_FDS; k++) if (g_ov_fds[k].fd > 0) close(g_ov_fds[k].fd);
-    memset(g_ov_fds, 0, sizeof g_ov_fds);
+    for (int k = 0; k < OV_FDS; k++) {
+        if (g_ov_fds[k].fd > 0 && g_ov_fds[k].in_use == 0) {
+            close(g_ov_fds[k].fd);
+            g_ov_fds[k].fd = 0;
+            g_ov_fds[k].used = 0;
+        }
+    }
 }
 // replacement file i's fd, opened on demand (-1, logged once per file, if it can't be opened; g_ov_lock held)
 static int ov_file_fd(int i) {
@@ -203,6 +312,75 @@ static int ov_file_fd(int i) {
     }
     g_ov_fds[slot].ov = i, g_ov_fds[slot].fd = fd, g_ov_fds[slot].used = ++g_ov_tick;
     return fd;
+}
+
+// Exclusive-lease overlay FD acquisition: keeps g_ov_lock off open/close/pread.
+static int ov_file_acquire(int i, int *slot_out) {
+    *slot_out = -1;
+    pthread_mutex_lock(&g_ov_lock);
+    int evict = -1;
+    for (int k = 0; k < OV_FDS; k++) {
+        if (g_ov_fds[k].fd > 0 && g_ov_fds[k].ov == i && g_ov_fds[k].in_use == 0) {
+            g_ov_fds[k].in_use = 1;
+            g_ov_fds[k].used = ++g_ov_tick;
+            int fd = g_ov_fds[k].fd;
+            *slot_out = k;
+            pthread_mutex_unlock(&g_ov_lock);
+            return fd;
+        }
+        if (g_ov_fds[k].in_use == 0 && (evict < 0 || g_ov_fds[k].used < g_ov_fds[evict].used))
+            evict = k;
+    }
+    int old_fd = 0;
+    if (evict >= 0) {
+        old_fd = g_ov_fds[evict].fd;
+        g_ov_fds[evict].fd = 0;
+        g_ov_fds[evict].in_use = 1;
+        g_ov_fds[evict].ov = i;
+        g_ov_fds[evict].used = ++g_ov_tick;
+    }
+    pthread_mutex_unlock(&g_ov_lock);
+    if (old_fd > 0) close(old_fd);
+    int fd = open(ov[i].path, O_RDONLY);
+    if (fd < 0 && (errno == EMFILE || errno == ENFILE)) {
+        int error = errno;
+        pthread_mutex_lock(&g_ov_lock);
+        ov_fds_close();
+        pthread_mutex_unlock(&g_ov_lock);
+        fd = open(ov[i].path, O_RDONLY);
+        if (fd < 0) errno = error;
+    }
+    if (fd == 0) {
+        int d = dup(fd);
+        close(fd);
+        fd = d;
+    }
+    if (fd < 0) {
+        pthread_mutex_lock(&g_ov_lock);
+        if (evict >= 0) { g_ov_fds[evict].fd = 0; g_ov_fds[evict].in_use = 0; g_ov_fds[evict].used = 0; }
+        if (!ov[i].warned) LOG("[fs] ERROR: can't open randomizer file %s (%s): the game reads zeros there\n", ov[i].path,
+                               strerror(errno));
+        ov[i].warned = true;
+        pthread_mutex_unlock(&g_ov_lock);
+        return -1;
+    }
+    if (evict >= 0) {
+        pthread_mutex_lock(&g_ov_lock);
+        g_ov_fds[evict].fd = fd;
+        *slot_out = evict;
+        pthread_mutex_unlock(&g_ov_lock);
+    }
+    return fd;
+}
+
+static void ov_file_release(int fd, int slot) {
+    if (slot >= 0) {
+        pthread_mutex_lock(&g_ov_lock);
+        if (g_ov_fds[slot].in_use > 0) g_ov_fds[slot].in_use--;
+        pthread_mutex_unlock(&g_ov_lock);
+    } else if (fd >= 0) {
+        close(fd);
+    }
 }
 
 // Reboot: the next seed builds its own index / overlay when the game opens the RomFS again.
@@ -742,7 +920,7 @@ static void rom_index(void) {
     uint64_t h[10];
     if (base_pread(h, sizeof h, 0) != (ssize_t)sizeof h) return;
     // header: size, dir hash (off,size), dir meta (off,size), file hash (off,size), file meta (off,size), data off
-    uint64_t doff = h[3], dsz = h[4], foff = h[7], fsz = h[8];
+    uint64_t dhoff = h[1], dhsz = h[2], doff = h[3], dsz = h[4], foff = h[7], fsz = h[8];
     rom_data_off = h[9];
     // (sizes from the file's own header: a damaged one asking for GBs fails the allocation instead of reading into NULL)
     uint8_t *dmeta = dsz <= (256u << 20) ? malloc(dsz) : NULL, *fmeta = fsz <= (256u << 20) ? malloc(fsz) : NULL;
@@ -751,6 +929,21 @@ static void rom_index(void) {
             (unsigned long long)dsz, (unsigned long long)fsz);
         free(dmeta); free(fmeta);
         return;
+    }
+    // Issue #73: validate that the root directory entry (offset 0) is reachable from its dir_hash bucket.
+    bool dir_hash_ok = false;
+    uint32_t root_bucket = 0, first_entry = ROMFS_EMPTY_ENTRY;
+    if (dhsz >= 4 && dhsz <= (64u << 20)) {
+        uint32_t *dhash = malloc((size_t)dhsz);
+        if (dhash && base_pread(dhash, dhsz, dhoff) == (ssize_t)dhsz) {
+            dir_hash_ok = romfs_check_root_dir_hash(dhash, (uint32_t)(dhsz / 4), dmeta, dsz,
+                                                    &root_bucket, &first_entry);
+        }
+        free(dhash);
+    }
+    if (!dir_hash_ok) {
+        LOG("[fs] ERROR: RomFS directory hash table is damaged (root unreachable; bucket=%u first=0x%x) — re-import the game with base + 1.1.1 update\n",
+            root_bucket, first_entry);
     }
     int cap = 4096;
     rom_files = malloc(sizeof(RomFile) * cap);
@@ -810,7 +1003,9 @@ static void rom_index(void) {
     dd_index();
     free(dmeta);
     free(fmeta);
-    LOG("[fs] romfs index: %d files\n", rom_nfiles);
+    LOG("[fs] romfs index: %d files (source=%s, ov_n=%d, npatches=%d, dir_hash=%s)\n",
+        rom_nfiles, g_base_fd >= 0 ? "romfs.bin" : "romfs/", ov_n, npatches,
+        dir_hash_ok ? "ok" : "DAMAGED");
 }
 
 static void *mem_find(const void *buf, size_t blen, const void *pat, size_t plen) {
@@ -1008,16 +1203,34 @@ static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off) {
                 uint64_t want = in < ov[i].size ? (n < ov[i].size - in ? n : ov[i].size - in) : 0;
                 r = 0;
                 if (want) {
-                    pthread_mutex_lock(&g_ov_lock);
-                    int fd = ov_file_fd(i);
-                    r = fd < 0 ? -1 : pread(fd, dst + done, want, (off_t)in);
-                    if (fd >= 0 && r != (ssize_t)want && !ov[i].warned) {
-                        LOG("[fs] ERROR: short read of randomizer file %s at %llu (%lld of %llu bytes, %s): zeros "
-                            "there\n", ov[i].path, (unsigned long long)in, (long long)r, (unsigned long long)want,
-                            r < 0 ? strerror(errno) : "file changed?");
-                        ov[i].warned = true;
+                    if (fs_parallel_read_enabled()) {
+                        int slot = -1;
+                        int fd = ov_file_acquire(i, &slot);
+                        r = fd < 0 ? -1 : pread(fd, dst + done, want, (off_t)in);
+                        int err = errno;
+                        ov_file_release(fd, slot);
+                        if (fd >= 0 && r != (ssize_t)want) {
+                            pthread_mutex_lock(&g_ov_lock);
+                            if (!ov[i].warned) {
+                                LOG("[fs] ERROR: short read of randomizer file %s at %llu (%lld of %llu bytes, %s): zeros "
+                                    "there\n", ov[i].path, (unsigned long long)in, (long long)r, (unsigned long long)want,
+                                    r < 0 ? strerror(err) : "file changed?");
+                                ov[i].warned = true;
+                            }
+                            pthread_mutex_unlock(&g_ov_lock);
+                        }
+                    } else {
+                        pthread_mutex_lock(&g_ov_lock);
+                        int fd = ov_file_fd(i);
+                        r = fd < 0 ? -1 : pread(fd, dst + done, want, (off_t)in);
+                        if (fd >= 0 && r != (ssize_t)want && !ov[i].warned) {
+                            LOG("[fs] ERROR: short read of randomizer file %s at %llu (%lld of %llu bytes, %s): zeros "
+                                "there\n", ov[i].path, (unsigned long long)in, (long long)r, (unsigned long long)want,
+                                r < 0 ? strerror(errno) : "file changed?");
+                            ov[i].warned = true;
+                        }
+                        pthread_mutex_unlock(&g_ov_lock);
                     }
-                    pthread_mutex_unlock(&g_ov_lock);
                 }
                 extern void enemy_random_filter(const char *host, uint64_t off, uint8_t *dst, uint64_t n);
                 if (r > 0) enemy_random_filter(ov[i].path, in, dst + done, (uint64_t)r);  // (enemy mode Random)

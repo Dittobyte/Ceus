@@ -54,10 +54,11 @@ typedef struct {
 #define RQ_CAP 1024  // items queued at most (power of two)
 #define RQ_HIST 4096
 static Item items[RQ_CAP];
-static uint64_t gpu_seq_of[RQ_HIST];  // per item number: the backend submission it ended with
-static uint8_t kind_of[RQ_HIST];      // (hang dump) per item number: its kind
+static _Atomic uint64_t gpu_seq_of[RQ_HIST];  // per item number: the backend submission it ended with
+static uint8_t kind_of[RQ_HIST];              // (hang dump) per item number: its kind
 static uint64_t enq_ns[RQ_HIST], done_ns[RQ_HIST];  // (CEUS_LOG_PACE fence stats) per item: queued, translated
-static uint64_t q_enq, q_done, q_cur;  // items queued / finished / in progress (0: none)
+static _Atomic uint64_t q_enq, q_done;  // items queued / finished (0: none)
+static uint64_t q_cur;                  // item in progress (0: none)
 static int presents_pending;
 static uint64_t last_present_q;  // (CEUS_LOG_PACE fence stats) the latest present's item
 extern __thread uint64_t rq_fence_q;
@@ -66,10 +67,23 @@ static uint64_t exec_frame;  // (the render thread) the frame whose lists it run
 static _Atomic uint64_t presents_done, cur_since;  // (hang dump) presents the thread finished; when q_cur started
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv_work = PTHREAD_COND_INITIALIZER, cv_done = PTHREAD_COND_INITIALIZER;
+static bool render_sleeping;  // (lock) render thread is currently blocked in cv_work wait
+static int done_waiters;      // (lock) threads currently blocked in cv_done wait
+static _Atomic int rq_fast_sync = -1;  // CEUS_RQ_FAST_SYNC (default 1): lock-free fast path + waiter-gated wake-after-unlock
 static pthread_t thread;
 static _Atomic bool started;
 static _Atomic int on = -1;
 static _Atomic bool stopping, parked;  // (quitting: rq_stop) the thread is to stop / has stopped between items
+
+static bool rq_fast_sync_on(void) {
+    int v = atomic_load_explicit(&rq_fast_sync, memory_order_relaxed);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("CEUS_RQ_FAST_SYNC");
+        v = (!e || atoi(e) != 0) ? 1 : 0;
+        atomic_store_explicit(&rq_fast_sync, v, memory_order_relaxed);
+    }
+    return v != 0;
+}
 
 static void *run(void *arg);
 static _Atomic uint64_t render_cpu_ns;
@@ -177,15 +191,23 @@ void rq_watch(const char *what, uint64_t arg) {
 static void wait_until(pthread_cond_t *cv, bool (*ready)(uint64_t), uint64_t arg, bool guest, const char *what) {
     uint64_t t0 = 0;
     bool warned = false;
-    bool noted = what && !ready(arg);
-    if (noted) rq_watch(what, arg);
+    bool waited = false;
+    bool is_done = (cv == &cv_done);
+    bool is_work = (cv == &cv_work);
     while (!ready(arg)) {
         if (guest && g_rt_unwind) break;
+        if (!waited) {
+            waited = true;
+            if (what) rq_watch(what, arg);
+            if (is_done) done_waiters++;
+        }
+        if (is_work) render_sleeping = true;
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += 50000000;
         if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
         pthread_cond_timedwait(cv, &lock, &ts);
+        if (is_work) render_sleeping = false;
         if (!what) continue;
         uint64_t now = plat_now_ns();
         if (!t0) t0 = now;
@@ -194,20 +216,37 @@ static void wait_until(pthread_cond_t *cv, bool (*ready)(uint64_t), uint64_t arg
             static int n;
             if (n++ < 20)
                 LOG("[rq] %s: waiting %llu ms (queued %llu, done %llu, running %llu, presents pending %d)\n", what,
-                    (unsigned long long)((now - t0) / 1000000), (unsigned long long)q_enq, (unsigned long long)q_done,
+                    (unsigned long long)((now - t0) / 1000000),
+                    (unsigned long long)atomic_load_explicit(&q_enq, memory_order_relaxed),
+                    (unsigned long long)atomic_load_explicit(&q_done, memory_order_relaxed),
                     (unsigned long long)q_cur, presents_pending);
         }
     }
-    if (noted) rq_watch(NULL, 0);
+    if (waited) {
+        if (is_done) done_waiters--;
+        if (what) rq_watch(NULL, 0);
+    }
 }
 
-static bool has_room(uint64_t a) { (void)a; return q_enq - q_done < RQ_CAP; }
+static bool has_room(uint64_t a) {
+    (void)a;
+    return atomic_load_explicit(&q_enq, memory_order_relaxed) -
+           atomic_load_explicit(&q_done, memory_order_relaxed) < RQ_CAP;
+}
 static bool no_present(uint64_t a) { (void)a; return presents_pending == 0; }
-static bool all_done(uint64_t a) { (void)a; return q_done == q_enq; }
+static bool all_done(uint64_t a) {
+    (void)a;
+    return atomic_load_explicit(&q_done, memory_order_relaxed) ==
+           atomic_load_explicit(&q_enq, memory_order_relaxed);
+}
 // (each waiter its own item: with one shared target, a waiter for a later item let one for an earlier item go on
 // before its list was translated, and the other way round)
-static bool item_done(uint64_t q) { return q_done >= q; }
-static bool has_work(uint64_t a) { (void)a; return q_done < q_enq || atomic_load(&stopping); }
+static bool item_done(uint64_t q) { return atomic_load_explicit(&q_done, memory_order_relaxed) >= q; }
+static bool has_work(uint64_t a) {
+    (void)a;
+    return atomic_load_explicit(&q_done, memory_order_relaxed) <
+           atomic_load_explicit(&q_enq, memory_order_relaxed) || atomic_load(&stopping);
+}
 
 static void lock_timed(void) {  // (CEUS_LOG_PACE: the game thread's time waiting for this lock)
     if (pthread_mutex_trylock(&lock) == 0) return;
@@ -227,29 +266,33 @@ static uint64_t enqueue(const Item *it, const uint64_t *fences, int nfences) {
     void *regs = nvn_pool_regs_take();
     if (regs) {
         if (!has_room(0)) { t0 = plat_now_ns(); wait_until(&cv_done, has_room, 0, false, "queue full"); }
-        uint64_t rq = ++q_enq;
+        uint64_t rq = atomic_load_explicit(&q_enq, memory_order_relaxed) + 1;
         items[rq % RQ_CAP] = (Item){.kind = IT_CALL, .fn = nvn_pool_regs_apply, .data = regs};
         kind_of[rq % RQ_HIST] = IT_CALL;
         enq_ns[rq % RQ_HIST] = plat_now_ns();
+        atomic_store_explicit(&q_enq, rq, memory_order_release);
     }
     if (!has_room(0)) { if (!t0) t0 = plat_now_ns(); wait_until(&cv_done, has_room, 0, false, "queue full"); }
     if (it->kind == IT_PRESENT) {
         if (!t0) t0 = plat_now_ns();
         wait_until(&cv_done, no_present, 0, true, "present (the previous one to finish)");
         presents_pending++;
-        last_present_q = q_enq + 1;
+        last_present_q = atomic_load_explicit(&q_enq, memory_order_relaxed) + 1;
     }
     if (t0) g_blocked_ns += plat_now_ns() - t0;  // (the pacer: as nextDrawable's wait was)
-    uint64_t q = ++q_enq;
+    uint64_t q = atomic_load_explicit(&q_enq, memory_order_relaxed) + 1;
     items[q % RQ_CAP] = *it;
     kind_of[q % RQ_HIST] = (uint8_t)it->kind;
     enq_ns[q % RQ_HIST] = plat_now_ns();
+    atomic_store_explicit(&q_enq, q, memory_order_release);
     if (nfences) {
         extern void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
         for (int i = 0; i < nfences; i++) nvn_sync_set_seq(fences[i], q);
     }
-    pthread_cond_signal(&cv_work);
+    bool wake_render = !rq_fast_sync_on() || render_sleeping;
+    if (render_sleeping) render_sleeping = false;
     pthread_mutex_unlock(&lock);
+    if (wake_render) pthread_cond_signal(&cv_work);
     return q;
 }
 
@@ -267,7 +310,7 @@ static void *run(void *arg) {
             pthread_cond_broadcast(&cv_done);
             for (;;) pthread_cond_wait(&cv_work, &lock);
         }
-        uint64_t q = q_done + 1;
+        uint64_t q = atomic_load_explicit(&q_done, memory_order_relaxed) + 1;
         Item it = items[q % RQ_CAP];
         q_cur = q;
         atomic_store_explicit(&cur_since, plat_now_ns(), memory_order_relaxed);
@@ -325,7 +368,7 @@ static void *run(void *arg) {
             }
         }
         pthread_mutex_lock(&lock);
-        gpu_seq_of[q % RQ_HIST] = gs;
+        atomic_store_explicit(&gpu_seq_of[q % RQ_HIST], gs, memory_order_relaxed);
         done_ns[q % RQ_HIST] = plat_now_ns();
         if (it.kind == IT_PRESENT) {
             presents_pending--;
@@ -333,9 +376,10 @@ static void *run(void *arg) {
             exec_frame = it.frame + (it.advance ? 1 : 0);
         }
         q_cur = 0;
-        q_done = q;
-        pthread_cond_broadcast(&cv_done);
+        atomic_store_explicit(&q_done, q, memory_order_release);
+        bool wake_done = !rq_fast_sync_on() || done_waiters > 0;
         pthread_mutex_unlock(&lock);
+        if (wake_done) pthread_cond_broadcast(&cv_done);
     }
     return NULL;
 }
@@ -433,11 +477,22 @@ void rq_upload(NvnTexture *t, int kind, void *data, uint32_t w, uint32_t h, uint
 // ---- waiting
 
 uint64_t rq_wait_item(uint64_t q) {
+    if (rq_fast_sync_on() && q > 0) {
+        uint64_t done = atomic_load_explicit(&q_done, memory_order_acquire);
+        if (done >= q) {
+            uint64_t gs = atomic_load_explicit(&gpu_seq_of[q % RQ_HIST], memory_order_relaxed);
+            atomic_thread_fence(memory_order_acquire);
+            uint64_t enq = atomic_load_explicit(&q_enq, memory_order_acquire);
+            if (enq >= q && enq - q < RQ_HIST) return gs;
+        }
+    }
     uint64_t t0 = plat_now_ns(), gs;
     lock_timed();
-    if (q > q_enq) q = q_enq;
+    uint64_t enq = atomic_load_explicit(&q_enq, memory_order_relaxed);
+    if (q > enq) q = enq;
     wait_until(&cv_done, item_done, q, true, "fence (its list not translated yet)");
-    gs = q_done >= q ? gpu_seq_of[q % RQ_HIST] : renderer_issued_seq();  // (gave up: whatever is queued)
+    uint64_t done = atomic_load_explicit(&q_done, memory_order_relaxed);
+    gs = done >= q ? atomic_load_explicit(&gpu_seq_of[q % RQ_HIST], memory_order_relaxed) : renderer_issued_seq();  // (gave up: whatever is queued)
     pthread_mutex_unlock(&lock);
     g_rq_wait_ns += plat_now_ns() - t0;
     return gs;
@@ -448,8 +503,10 @@ uint64_t rq_wait_item(uint64_t q) {
 bool rq_fence_info(uint64_t q, uint64_t *behind, bool *untranslated) {
     lock_timed();
     rq_fence_q = q;
-    *behind = q_enq > q ? q_enq - q : 0;
-    *untranslated = q_done < q;
+    uint64_t enq = atomic_load_explicit(&q_enq, memory_order_relaxed);
+    uint64_t done = atomic_load_explicit(&q_done, memory_order_relaxed);
+    *behind = enq > q ? enq - q : 0;
+    *untranslated = done < q;
     bool cur = q > last_present_q;
     pthread_mutex_unlock(&lock);
     return cur;
@@ -468,8 +525,9 @@ void rq_fence_times(uint64_t wait_start, uint64_t *translate_ns, uint64_t *head_
 }
 
 uint64_t rq_fence_seq(void) {
+    if (rq_fast_sync_on()) return atomic_load_explicit(&q_enq, memory_order_acquire);
     lock_timed();
-    uint64_t q = q_enq;
+    uint64_t q = atomic_load_explicit(&q_enq, memory_order_relaxed);
     pthread_mutex_unlock(&lock);
     return q;
 }
@@ -480,8 +538,9 @@ uint64_t rq_frame(void) { return exec_frame; }
 // so far; everything, with the render thread off (lists are translated as they are submitted)
 uint64_t rq_done_seq(void) {
     if (atomic_load(&on) <= 0 || !atomic_load(&started)) return UINT64_MAX;
+    if (rq_fast_sync_on()) return atomic_load_explicit(&q_done, memory_order_acquire);
     lock_timed();
-    uint64_t d = q_done;
+    uint64_t d = atomic_load_explicit(&q_done, memory_order_relaxed);
     pthread_mutex_unlock(&lock);
     return d;
 }
@@ -513,11 +572,13 @@ void rq_stop(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += 3;
+    done_waiters++;
     while (!atomic_load(&parked))
         if (pthread_cond_timedwait(&cv_done, &lock, &ts) != 0 && !atomic_load(&parked)) {
             LOG("[rq] quit: the render thread did not stop in 3 s (running item %llu)\n", (unsigned long long)q_cur);
             break;
         }
+    done_waiters--;
     pthread_mutex_unlock(&lock);
 }
 
@@ -534,7 +595,9 @@ static void hang_state(const char *pfx) {
     extern uint64_t renderer_present_count(void);
     bool locked = false;
     for (int i = 0; i < 100 && !(locked = pthread_mutex_trylock(&lock) == 0); i++) usleep(1000);
-    uint64_t enq = q_enq, done = q_done, cur = q_cur, cs = atomic_load(&cur_since);
+    uint64_t enq = atomic_load_explicit(&q_enq, memory_order_relaxed);
+    uint64_t done = atomic_load_explicit(&q_done, memory_order_relaxed);
+    uint64_t cur = q_cur, cs = atomic_load(&cur_since);
     int pp = presents_pending;
     if (locked) pthread_mutex_unlock(&lock);
     LOG("%s render thread %s; queued %llu, done %llu, running %llu%s%s (for %llu ms), presents pending %d, "

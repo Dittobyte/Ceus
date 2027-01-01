@@ -25,6 +25,10 @@
 - [Switch package importer](ceusimport.md) — `tools/ceusimport` Arceus-only selection, per-package error resilience, `.ncz` peeking, and `tools/test_ceusimport.py`
 - [Vulkan present recovery](present-recovery.md) — stuck-window and `VK_KHR_present_wait` recovery state machine, `CEUS_*_WATCH` switches, retry cap, and `tools/test_present_recover.c`
 - [Build and file checks](build-and-file-checks.md) — pre-build `main` patch-site verification (`tools/test_ceus_patches.py`) and incomplete-RomFS crash explanation (`tools/test_crash_explain.c`)
+- [Kernel sync and sleep performance](kernel-performance.md) — targeted `WaitSynchronization` wakes, deferred wake-after-unlock, adaptive spin (`CEUS_KSPIN_US`), opt-in `CEUS_KTRACE`, EWMA `CEUS_PRECISE_SLEEP`, and `tools/test_kernel_perf.c`
+- [Render queue and pool registration performance](rqueue-pool-performance.md) — lock-free `rqueue` completion fast path (`CEUS_RQ_FAST_SYNC`), no-op texture/sampler pool registration skip (`CEUS_POOL_REG_SKIP_SAME`), and `tools/test_rqueue_pool_perf.c`
+- [Vulkan replay CPU performance](vk-replay-performance.md) — selective uniform range invalidation (`CEUS_VK_GCOPY_RANGE`), fragment descriptor fast-skip (`CEUS_VK_FRAG_SKIP`), redundant bind filter (`CEUS_VK_BIND_FILTER`), 4-way `SetCache` LRU, dirty draw keys (`CEUS_VK_DRAWCUT`), and `tools/test_vk_exec_perf.c`
+- [Texture ASTC and RomFS performance](textures-fs-performance.md) — multi-threaded ASTC decode offload (`CEUS_TEX_ASTC_MT`), discrete `<= 4 GB` VRAM budget guard (`CEUS_VK_TEX_BUDGET`), RomFS `dir_hash` root validation, parallel RomFS reads (`CEUS_FS_PARALLEL_READ`), and `tools/test_romfs_perf.c`
 
 ## Testing
 

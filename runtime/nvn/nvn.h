@@ -31,6 +31,7 @@ typedef struct NvnTexture {
     uint64_t pool_offset;
     void *backend;  // renderer-side texture
     uint64_t debug_id;
+    uint64_t reg_gen;    // monotonic generation stamped at nvnTextureInitialize (pool registration dedup)
     uint32_t pool_refs;  // texture pool entries that name it (cleared when it is finalized: runtime/nvn/objects.c)
     bool format_views;   // named through a view in a format the backend can only give with a flag (Metal: PixelFormatView)
     char label[64];
@@ -44,6 +45,7 @@ typedef struct {
     float border[4];
     void *backend;
     uint32_t backend_gen;  // (Vulkan textures.c vk_sampler: the sampler settings backend was made with)
+    bool registered;       // slot initialized by nvnSamplerPoolRegisterSampler[Builder] (objects.c)
 } NvnSamplerDesc;
 _Static_assert(8 + sizeof(NvnSamplerDesc) <= 64, "NvnSamplerDesc must fit an NVNsamplerBuilder");
 
@@ -72,10 +74,19 @@ typedef struct {
 // A draw named a texture pool slot whose texture was finalized (runtime/nvn/objects.c): logged, a few times
 void nvn_dead_slot_sampled(const NvnTexEntry *e, uint32_t slot);
 
+typedef struct {
+    NvnTexture *tex;
+    uint64_t reg_gen;
+    NvnTextureView view;
+    bool has_view;
+    bool registered;
+} NvnTexRegShadow;
+
 typedef struct NvnDescPool {
     uint64_t addr;
     int count;
     void *entries;  // NvnTexEntry[] or NvnSamplerDesc[]
+    NvnTexRegShadow *last_reg;  // (g_pool_lock) latest queued/applied texture registration per slot (NULL for sampler pools)
 } NvnDescPool;
 
 typedef struct NvnShaderStage {
