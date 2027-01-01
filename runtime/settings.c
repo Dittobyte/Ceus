@@ -346,6 +346,7 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_water")) s->remaster_water = atoi(val) != 0;
         else if (!strcmp(key, "remaster_water_vibrance")) s->remaster_water_vibrance = slider_value(val, s->remaster_water_vibrance, 0, 200, 5);
         else if (!strcmp(key, "remaster_grass")) s->remaster_grass = atoi(val) != 0;
+        else if (!strcmp(key, "remaster_light")) s->remaster_light = atoi(val) != 0;
         else if (!strcmp(key, "remaster_grass_wind")) s->painted_grass.wind = slider_value(val, s->painted_grass.wind, 0, 2, .05);
         else if (!strcmp(key, "remaster_grass_gust")) s->painted_grass.gust = slider_value(val, s->painted_grass.gust, 300, 2000, 50);
         else if (!strcmp(key, "remaster_grass_speed")) s->painted_grass.speed = slider_value(val, s->painted_grass.speed, 0, 300, 2);
@@ -363,6 +364,7 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "tex_hd")) s->tex_hd = atoi(val) != 0;
         else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); s->shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); s->shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
+        else if (!strcmp(key, "game_ao")) s->game_ao = atoi(val) != 0;
         else if (!strcmp(key, "ambient_occlusion")) { int v = atoi(val); s->gtao = v < 0 ? 0 : v > 3 ? 3 : v; }
         else if (!strcmp(key, "ambient_occlusion_strength")) { int v = atoi(val); s->gtao_strength = v < 25 ? 25 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "indirect_light")) { int v = atoi(val); s->ssgi = v < 0 ? 0 : v > 3 ? 3 : v; }
@@ -480,6 +482,7 @@ static bool read_settings(const char *path, Settings *s) {
 
 static Settings g_builtin;  // g_settings before the file
 
+static _Atomic bool game_ao_enabled, light_enabled;  // (read by the game and render threads)
 // Render and shader compilation threads must see the two switches together.
 static _Atomic bool water_enabled;
 static _Atomic int water_vibrance = 70;
@@ -495,17 +498,21 @@ GrassSettings settings_grass(void) {
 }
 
 void settings_remaster_publish(void) {
+    game_ao_enabled = g_settings.game_ao;
     water_vibrance = g_settings.remaster_water_vibrance;
     water_enabled = g_settings.remaster && g_settings.remaster_water;
     pthread_mutex_lock(&grass_lock);
     grass_snapshot = g_settings.painted_grass;
     pthread_mutex_unlock(&grass_lock);
     grass_enabled = g_settings.remaster && g_settings.remaster_grass;
+    light_enabled = g_settings.remaster && g_settings.remaster_light;
 }
 
+bool settings_game_ao(void) { return game_ao_enabled; }
 int settings_water_vibrance(void) { return water_vibrance; }
 bool settings_remaster_water(void) { return water_enabled; }
 bool settings_remaster_grass(void) { return grass_enabled; }
+bool settings_remaster_light(void) { return light_enabled; }
 
 void settings_load(void) {
     static bool loaded;
@@ -595,6 +602,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "remaster_water = %d\n", g_settings.remaster_water);
     fprintf(f, "remaster_water_vibrance = %d\n", g_settings.remaster_water_vibrance);
     fprintf(f, "remaster_grass = %d\n", g_settings.remaster_grass);
+    fprintf(f, "remaster_light = %d\n", g_settings.remaster_light);
     fprintf(f, "remaster_grass_wind = %g\n", g_settings.painted_grass.wind);
     fprintf(f, "remaster_grass_gust = %d\n", g_settings.painted_grass.gust);
     fprintf(f, "remaster_grass_speed = %d\n", g_settings.painted_grass.speed);
@@ -620,6 +628,7 @@ static void write_settings(FILE *f) {
     fprintf(f, "tex_hd = %d\n", g_settings.tex_hd);
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
     fprintf(f, "shadow_sharpness = %d\n", g_settings.shadow_sharp);
+    fprintf(f, "game_ao = %d\n", g_settings.game_ao);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.gtao);
     fprintf(f, "ambient_occlusion_strength = %d\n", g_settings.gtao_strength);
     fprintf(f, "indirect_light = %d\n", g_settings.ssgi);

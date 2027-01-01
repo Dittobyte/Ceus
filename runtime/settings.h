@@ -69,6 +69,7 @@ typedef struct {
     bool hud_decoupling; // HUD Decoupling: isolate 3D scene from 2D interface via hdr_snapshot for clean interpolation
     bool remaster, remaster_water, remaster_grass;
     int remaster_water_vibrance;
+    bool remaster_light;  // painted light: cool shade, golden low sun, layered distance (nvn/vulkan/light.inc)
     GrassSettings painted_grass;
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
@@ -78,6 +79,7 @@ typedef struct {
     int vsync;           // 0: Mailbox, 1: FIFO, 2: Immediate
     int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
+    bool game_ao;        // the game's own ambient occlusion, which it ships switched off (hle/light_values.c)
     int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
     int ssgi;            // indirect light (screen-space GI): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c ssgi_apply)
@@ -184,9 +186,11 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_remaster_publish(void);
+bool settings_game_ao(void);
 bool settings_remaster_water(void);
 int settings_water_vibrance(void);
 bool settings_remaster_grass(void);
+bool settings_remaster_light(void);
 GrassSettings settings_grass(void);
 void settings_save(void);
 // What a new player starts with, which "Restore Defaults" gives: the built-in values, and over them those of the

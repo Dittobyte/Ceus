@@ -31,6 +31,8 @@ bool remaster_frame(RemasterFrame *f);
 bool remaster_shaders_enabled(void);
 void remaster_shaders_debug(int mode);
 const char *remaster_fragment(uint64_t fs_hash, const char *original);
+const char *remaster_light_source(const char *name);  // "light_sun.frag", "light_look.frag"
+bool remaster_scene_open(void);  // in one of the open areas: false in caves and rooms (ha_area03_s02...), menus before the game, while loading
 uint64_t remaster_revision(void);
 bool remaster_reload_due(uint64_t now_ms);
 void remaster_reload(void *unused);  // shader worker

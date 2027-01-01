@@ -49,6 +49,7 @@ static const struct { const char *name; bool code, master, bad, incompat; } k_ch
 static int g_ncheats = 6;
 void ceus_cheats_load(void) {}
 int ceus_cheats_count(void) { return g_ncheats; }
+bool light_ao_available(void) { return true; }  // (hle/light_values.c)
 const char *ceus_cheats_name(int i) { return k_cheats[i].name; }
 bool ceus_cheats_is_code(int i) { return k_cheats[i].code; }
 bool ceus_cheats_is_master(int i) { return k_cheats[i].master; }
@@ -444,8 +445,15 @@ static void test_rows(bool list) {
     assert(!info("ceus.remaster_grass_vibrance").enabled);
     assert(settings_remaster_water());
     ceus_settings_set("ceus.remaster_grass", 1);
+    assert(info("ceus.remaster_light").enabled && !settings_remaster_light());  // (off until chosen)
+    assert(ceus_settings_set("ceus.remaster_light", 1) == 0 && settings_remaster_light());
     ceus_settings_set("ceus.remaster", 0);
-    assert(!settings_remaster_water() && !settings_remaster_grass());
+    assert(!settings_remaster_water() && !settings_remaster_grass() && !settings_remaster_light());
+    assert(!info("ceus.remaster_light").enabled);
+    ceus_settings_set("ceus.remaster_light", 0);
+    assert(info("ceus.game_ao").enabled && !settings_game_ao());  // (its own setting, without the remaster)
+    assert(ceus_settings_set("ceus.game_ao", 1) == 0 && settings_game_ao());
+    assert(ceus_settings_set("ceus.game_ao", 0) == 0 && !settings_game_ao());
     // side effects and conditions
     ceus_settings_flush();
     UNTIL(g_prompts_made && g_draw_applied && g_cheats_saved);

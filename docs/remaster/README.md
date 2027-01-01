@@ -7,12 +7,13 @@ title: Graphics remaster
 Ceus can replace a fragment shader or a vertex and fragment pair in the Vulkan
 renderer on Windows and Linux. The feature is experimental and off by default.
 In Graphics, enable **Graphics remaster** and choose which surfaces to paint.
-These settings in `ceus.ini` enable both.
+These settings in `ceus.ini` enable all of them. Painted light is off unless you choose it.
 
 ```ini
 remaster = 1
 remaster_water = 1
 remaster_grass = 1
+remaster_light = 1
 ```
 
 Switch a part off during play to restore its original draws. When enabling it
@@ -22,6 +23,8 @@ mid-game, restart once for the character contacts and rings that need startup ho
 
 - [Painted water](water.md) covers the seven layers, the faster shader and the debug views.
 - [Painted grass](grass.md) covers plant selection, tufts, ground, settings and tests.
+- [Painted light](light.md) covers the sky, shade, dusk and distance, its test switches and limits.
+- [Ambient occlusion](ambient-occlusion.md) covers the game's own corner shadows, a setting of its own outside the remaster switch.
 - [Area colours](areas.md) describes `areas.ini`, live overrides and the layer mask.
 - [Comparing captures](shots.md) shows how to run `tools/remaster/shots.py`, trace draws and compare frames.
 
@@ -38,7 +41,7 @@ make B=build/remaster remaster-check
 
 The [Linux build](../linux.md) uses the same embedding rules. The make target
 `remaster-check` needs Python 3 and grep. It checks the generated includes in
-`$B/inc` for both default areas and the water, grass and ground shader files. It exits with an error if
+`$B/inc` for both default areas and the water, grass, ground and light shader files. It exits with an error if
 any are missing. It does not compile the GLSL.
 
 Releases carry the configuration and shaders in the executable. For live editing,

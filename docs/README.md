@@ -31,6 +31,8 @@
 ## Graphics remaster
 
 - [Remaster overview](remaster/README.md) — graphics remaster index
+- [Painted light](remaster/light.md) — cool shade, golden low sun, layered distance: setting, test switches, limits
+- [Ambient occlusion](remaster/ambient-occlusion.md) — the game's own corner shadows, switched on by a setting
 - [Painted grass](remaster/grass.md) — mesh replacement, area palettes, leaf packing and offline tests
 - [Water](remaster/water.md) — water remaster notes
 - [Areas](remaster/areas.md) — area remaster notes

@@ -5,7 +5,9 @@
 - **Graphics remaster:** painted water and painted grass in place of the original. It is off by default. Turn it on with **Settings → Graphics → Graphics remaster**, in the game or in Dittobyte Launcher.
 - **Water:** new colors, light patterns on the bed, and waves of foam that roll in along the coast. **Water vibrance** sets how strong the colors are.
 - **Grass:** new blades, matching ground and gusts of wind. Choose Fresh, Meadow, Late summer or Dry. Change grass vibrance, height, distance and wind.
-- Open **Settings > Graphics** in the game to adjust water and grass separately. The launcher has the main switch. New values show as soon as you close the menu, without a restart.
+- **Light:** a clear blue sky and soft blue shade by day, a violet and gold dusk, and layers of air over the distance. It is off by default. Set **Settings > Graphics > Light** to **Painted**.
+- **Ambient occlusion:** soft shadows in corners and under objects, using an effect the game contains but never turns on. It is off by default and works without the graphics remaster.
+- Open **Settings > Graphics** in the game to adjust water, grass and light separately. The launcher has the main switch. New values show as soon as you close the menu, without a restart.
 - **Settings menu:** slider handles now follow every step, and no longer show in the wrong place in some rows. The values themselves were always right.
 
 ### Water
@@ -20,6 +22,10 @@
 
 **[Watch the video: grass before and after](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-grass.mp4)**
 
+### Light and ambient occlusion
+
+The painted light covers all open areas and the village, from morning to dusk. Night, caves and rooms keep the game's own light. Characters, Pokémon and the HUD keep their colors. **Ambient occlusion** is now a single **Off / On** setting and replaces the two earlier ambient occlusion settings, which had no effect in this game.
+
 ### Settings
 
 ![Grass settings in the game's Graphics tab](https://github.com/Dittobyte/Ceus/releases/download/v0.31.0/Ceus-0.31.0-settings.jpg)
@@ -28,7 +34,7 @@ The options are grayed out while **Graphics remaster** is off. Hiding grass keep
 
 ### For modders
 
-`docs/remaster/` explains how the painted water and grass work, which values set their look in each area, and how to take comparison pictures.
+`docs/remaster/` explains how the painted water, grass and light work, which values set their look in each area, and how to take comparison pictures.
 
 ## [v0.30.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.30.0)
 

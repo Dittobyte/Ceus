@@ -29,6 +29,7 @@
 #include "../shader_prep.h"
 #include "../../settings.h"
 #include "../../remaster/remaster.h"
+#include "../../hle/light_values.h"
 #include "../../remaster/remaster_grass.h"
 #include "../../remaster/grass_tuft.h"
 
@@ -1654,6 +1655,7 @@ static int content_extent(int e, bool scalable, float sc, float al) {
 
 static bool heap_whole_userptr(void);
 static void gtao_apply_pending(void);
+static void light_apply_pending(void);  // (light.inc)
 static void water_apply_pending(void);
 static void gtao_forget(NvnTexture *t);  // (vk_exec_texture_destroyed: the AO and water passes' saved targets)
 static void begin_pass(void) {
@@ -1661,6 +1663,7 @@ static void begin_pass(void) {
     vk_end_pass();
     gtao_apply_pending();  // (the lighting pass just ended: its image times the ambient occlusion)
     water_apply_pending();  // (the water drawn: its reflections)
+    light_apply_pending();  // (painted light: the sun share after the lighting, the look after the tone map)
     if (dl_on == 2) renderer_flush();  // (CEUS_VK_DEVLOST_TRACE=2: each pass its own submission)
     else {
         // Submit the frame in chunks (as Metal, renderer.m begin_pass): the game puts a whole frame in one command
@@ -7577,6 +7580,7 @@ static bool fsr2_copy(Prog *pr);
 static bool water_is_surface(Prog *pr);
 static void water_before(void);
 static bool remaster_depth_active;
+static void light_note(Prog *pr, uint64_t frame);
 static void remaster_depth_frame(bool water_enabled);
 static VkImageView remaster_depth_before(Prog *pr);
 // A draw into a reshaped (wider / taller than 16:9) pass at the uniform scale, centred: UI keeps its 16:9 layout.
@@ -7815,6 +7819,7 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     begin_pass();
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
+    light_note(pr, frame_id);
     VkCommandBuffer cb = vk_cmd();
 
     uint32_t mode = (uint32_t)r->x[0];
@@ -9270,8 +9275,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F)
-static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
-    static TexBackend img[11];
+static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {  // (11: light.inc)
+    static TexBackend img[12];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h || d->format != f)) {
         vk_views_forget(d);
@@ -9987,6 +9992,8 @@ static VkImageView remaster_depth_before(Prog *pr) {
     return vk_image_view(&remaster_depth, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, (VkComponentMapping){0}, VK_IMAGE_ASPECT_DEPTH_BIT);
 }
 
+#include "light.inc"
+
 static void water_before(void) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
@@ -10030,6 +10037,8 @@ static void water_apply_pending(void) {
 
 static void gtao_forget(NvnTexture *t) {
     if (gtao.target == t) gtao.target = NULL;
+    if (light.lit == t) light.lit = NULL;
+    if (light.picture == t) light.picture = NULL;
     if (water.target == t || water.depth == t) water.pending = false, water.target = water.depth = NULL;
 }
 
