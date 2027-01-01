@@ -34,7 +34,7 @@
 - [Painted grass](remaster/grass.md) — mesh replacement, area palettes, leaf packing and offline tests
 - [Water](remaster/water.md) — water remaster notes
 - [Areas](remaster/areas.md) — area remaster notes
-- [Shots](remaster/shots.md) — water and grass comparisons, capture routes and running clips
+- [Shots](remaster/shots.md) — water and grass comparisons, capture routes, wind timing and running clips
 
 ## Older notes
 

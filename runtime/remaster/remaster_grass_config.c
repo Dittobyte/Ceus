@@ -12,7 +12,7 @@ static const char *const names[] = {
 };
 enum { AREAS = sizeof names / sizeof *names, FILE_LIMIT = 32768 };
 
-enum { WIND, SHAPE, SHADE, SUNNY, BLADE, TALL_SHADE, TALL_SUNNY, TALL_BLADE, OTHER, TINT, GROUPS };
+enum { WIND, SHAPE, SHADE, SUNNY, BLADE, TALL_SHADE, TALL_SUNNY, TALL_BLADE, OTHER, TINT, FRESH, MEADOW, LATE_SUMMER, DRY, VARIATION, GROUPS };
 typedef struct { float v[GROUPS][4]; } Look;
 static Look looks[AREAS], fallback;
 static int mode, layers;
@@ -21,6 +21,9 @@ static const struct {
     int group, slot, count;
     float min, max;
 } fields[] = {
+    {"fresh", FRESH, 0, 2, 0, 2}, {"meadow", MEADOW, 0, 2, 0, 2},
+    {"late_summer", LATE_SUMMER, 0, 2, 0, 2}, {"dry", DRY, 0, 2, 0, 2},
+    {"variation", VARIATION, 0, 3, 0, 1},
     {"albedo", OTHER, 2, 1, 0, 2}, {"tint", TINT, 0, 3, 0, 4},
     {"ground_red", OTHER, 3, 1, 0, 2},
     {"shade", SHADE, 0, 3, 0, 4}, {"sunny", SUNNY, 0, 3, 0, 4},
@@ -163,6 +166,30 @@ static void update(float dt) {
     parse(text, true);
 }
 
+// Adjust only green pigments. Fade the effect out towards frost and brown soil.
+static void grass_colour(float *rgb, int vibrance, const float *preset) {
+    float green = rgb[1] - fmaxf(rgb[0], rgb[2]);
+    if (green <= 0 || (vibrance == 100 && !preset[0] && preset[1] == 1)) return;
+    float amount = fminf(1, 5 * green / rgb[1]);
+    float y = .2126f * rgb[0] + .7152f * rgb[1] + .0722f * rgb[2];
+    float shift = amount * preset[0] * green;
+    float red = shift * .75f;
+    float blue = -shift * .22f;
+    rgb[0] += red;
+    rgb[2] += blue;
+    rgb[1] -= (.2126f * red + .0722f * blue) / .7152f;
+    float saturation = 1 + amount * (vibrance * .01f * preset[1] - 1);
+    for (int j = 0; j < 3; j++)
+        rgb[j] = fminf(1, fmaxf(0, y + (rgb[j] - y) * saturation));
+    // Restore luminance after clipping, as for water vibrance.
+    float clipped = .2126f * rgb[0] + .7152f * rgb[1] + .0722f * rgb[2];
+    if (clipped > y) {
+        for (int j = 0; j < 3; j++) rgb[j] *= y / clipped;
+    } else if (clipped < y && clipped < 1) {
+        for (int j = 0; j < 3; j++) rgb[j] += (1 - rgb[j]) * ((y - clipped) / (1 - clipped));
+    }
+}
+
 void remaster_grass_config_fill(RemasterGrass *g, int area) {
     static int last = -1;
     static Look start, current;
@@ -189,6 +216,10 @@ void remaster_grass_config_fill(RemasterGrass *g, int area) {
     g->shade[0] *= current.v[OTHER][3];
     // The area file gives the values at the player's default slider positions.
     GrassSettings player = settings_grass();
+    for (int i = SHADE; i <= TALL_BLADE; i++)
+        grass_colour(out[i], player.vibrance, current.v[FRESH + player.colour]);
+    for (int i = 0; i < 3; i++)
+        g->variation[i] = current.v[VARIATION][i] * fminf(1, player.vibrance * .01f);
     g->wind[1] = fminf(2, g->wind[1] * (float)player.wind / .3f);
     g->wind[2] *= player.speed / 72.f;
     g->wind[3] *= player.gust / 1750.f;

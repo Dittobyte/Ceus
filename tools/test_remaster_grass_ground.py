@@ -49,7 +49,7 @@ def run():
     ctx = moderngl.create_standalone_context(require=430)
     frame = ctx.simple_framebuffer((64, 64), components=4, dtype='f4')
     frame.use()
-    values = array('f', [0.] * (43 * 4))
+    values = array('f', [0.] * (44 * 4))
     values[3] = 1
     values[16:19] = array('f', [.056, .279, .100])
     values[20:23] = array('f', [.230, .773, .151])

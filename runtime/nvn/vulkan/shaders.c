@@ -191,7 +191,7 @@ static bool frame_layout(const uint32_t *spv, size_t n, uint32_t type, const uin
     static const uint16_t grass_offsets[] = {
 #define FIELD(x) offsetof(RemasterGrass, x)
         FIELD(time), FIELD(eye), FIELD(wind), FIELD(shape), FIELD(shade), FIELD(sunny), FIELD(blade_shade),
-        FIELD(tall_shade), FIELD(tall_sunny), FIELD(tall_blade), FIELD(body), FIELD(trail), FIELD(debug)
+        FIELD(tall_shade), FIELD(tall_sunny), FIELD(tall_blade), FIELD(body), FIELD(trail), FIELD(variation), FIELD(debug)
 #undef FIELD
     };
     const uint16_t *offsets = grass ? grass_offsets : water_offsets;

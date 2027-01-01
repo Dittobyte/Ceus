@@ -26,6 +26,7 @@ static const char *const k_enemy_colour_keys[N_ENEMY_COLOUR_MODES] = {"off", "se
 const char *const g_draw_distances[N_DRAW_DISTANCES] = {"Standard (1x)", "High (2.5x)", "Ultra (4x)"};
 static const char *const k_draw_distance_keys[N_DRAW_DISTANCES] = {"standard", "high", "ultra"};
 const char *const g_screen_filters[N_SCREEN_FILTERS] = {"Off", "Game Boy", "Game Boy Color", "Grayscale", "Hisui Vibrant", "Hisui Cinematic"};
+static const char *const grass_colours[] = {"fresh", "meadow", "late_summer", "dry"};
 static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameboy", "gameboy_color", "grayscale", "hisui_vibrant", "hisui_cinematic"};
 
 unsigned g_gpu_vendor;
@@ -70,7 +71,7 @@ Settings g_settings = {
     .remaster_water = true,
     .remaster_water_vibrance = 70,
     .remaster_grass = true,
-    .painted_grass = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 225, .ground = true},
+    .painted_grass = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 225, .vibrance = 100, .colour = 1, .ground = true},
     .hud_decoupling = true,
     .tex_hd = true,
     .screen_filter = 4,       // Hisui Vibrant (Recommended)
@@ -350,6 +351,11 @@ static bool read_settings(const char *path, Settings *s) {
         else if (!strcmp(key, "remaster_grass_speed")) s->painted_grass.speed = slider_value(val, s->painted_grass.speed, 0, 300, 2);
         else if (!strcmp(key, "remaster_grass_distance")) s->painted_grass.distance = slider_value(val, s->painted_grass.distance, 8, 36, 1);
         else if (!strcmp(key, "remaster_grass_height")) s->painted_grass.height = slider_value(val, s->painted_grass.height, 50, 500, 5);
+        else if (!strcmp(key, "remaster_grass_vibrance")) s->painted_grass.vibrance = slider_value(val, s->painted_grass.vibrance, 0, 200, 5);
+        else if (!strcmp(key, "remaster_grass_colour")) {
+            s->painted_grass.colour = 1;
+            for (int i = 0; i < 4; i++) if (!strcmp(val, grass_colours[i])) s->painted_grass.colour = i;
+        }
         else if (!strcmp(key, "remaster_grass_ground")) s->painted_grass.ground = slider_value(val, s->painted_grass.ground, 0, 1, 1) != 0;
         else if (!strcmp(key, "aniso16")) s->aniso16 = atoi(val) != 0;
         else if (!strcmp(key, "operation_mode")) s->opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
@@ -594,6 +600,8 @@ static void write_settings(FILE *f) {
     fprintf(f, "remaster_grass_speed = %d\n", g_settings.painted_grass.speed);
     fprintf(f, "remaster_grass_distance = %d\n", g_settings.painted_grass.distance);
     fprintf(f, "remaster_grass_height = %d\n", g_settings.painted_grass.height);
+    fprintf(f, "remaster_grass_vibrance = %d\n", g_settings.painted_grass.vibrance);
+    fprintf(f, "remaster_grass_colour = %s\n", grass_colours[g_settings.painted_grass.colour]);
     fprintf(f, "remaster_grass_ground = %d\n", g_settings.painted_grass.ground);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "hdr = %d\n", g_settings.hdr);

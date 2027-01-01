@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static GrassSettings player = {.wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 200, .ground = true};
+static GrassSettings player = {.vibrance = 100, .wind = .3, .gust = 1750, .speed = 72, .distance = 32, .height = 200, .ground = true};
 GrassSettings settings_grass(void) { return player; }
 
 bool rt_resource(const char *name, const char *dev, char *out, size_t n) {
@@ -52,8 +52,31 @@ int main(int argc, char **argv) {
                 NEAR(g.blade_shade[0], .085f * .66f);
             }
         }
+        for (int i = 0; i < 3; i++) assert(g.variation[i] > 0);
+        float fresh = g.sunny[0];
+        float luma = .2126f * fresh + .7152f * g.sunny[1] + .0722f * g.sunny[2];
+        for (int colour = 1; colour <= 3; colour++) {
+            player.colour = colour;
+            remaster_grass_config_fill(&g, 6);
+            assert(g.sunny[0] > fresh);
+            fresh = g.sunny[0];
+            NEAR(.2126f * fresh + .7152f * g.sunny[1] + .0722f * g.sunny[2], luma);
+            assert(g.tall_sunny[0] < fresh);
+        }
+        player.vibrance = 0;
+        remaster_grass_config_fill(&g, 6);
+        for (int i = 0; i < 3; i++) NEAR(g.variation[i], 0);
+        NEAR(g.sunny[0], luma);
+        NEAR(g.sunny[2], luma);
+        player.vibrance = 200;
+        remaster_grass_config_fill(&g, 5);
+        NEAR(g.sunny[2], 1.16f * .32f);
+        remaster_grass_config_fill(&g, 2);
+        NEAR(g.sunny[0], .560f * .66f);
+        remaster_grass_config_fill(&g, 6);
+        NEAR(.2126f * g.sunny[0] + .7152f * g.sunny[1] + .0722f * g.sunny[2], luma);
         float phase = g.blade_shade[3];
-        player = (GrassSettings){.wind = 2, .gust = 300, .speed = 0, .distance = 8, .height = 200};
+        player = (GrassSettings){.vibrance = 100, .wind = 2, .gust = 300, .speed = 0, .distance = 8, .height = 200};
         g.time[0] = 7345;
         g.time[1] = .1f;
         remaster_grass_config_fill(&g, 6);

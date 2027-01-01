@@ -63,6 +63,7 @@ class GrassShots(unittest.TestCase):
                 self.assertIn("frame_rate = 60", ini)
                 self.assertIn("remaster_grass_height = 200", ini)
                 self.assertIn("remaster_grass_wind = 0", ini)
+                self.assertEqual(game.extra_env.get("CEUS_CAPTURE_WIND"), "1" if len(seen) == 2 else None)
                 seen.append(("remaster_grass = 1" in ini, game.extra_env["CEUS_GRASS_DEBUG"]))
                 csv = Path(game.extra_env["CEUS_SMOOTH60_CSV"])
                 csv.write_text("frame,cam_x,cam_y,cam_z,cam_fx,cam_fy,cam_fz,player_x,player_y,player_z\n"

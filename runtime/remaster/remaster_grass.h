@@ -20,6 +20,7 @@ typedef struct {
     float tall_shade[4], tall_sunny[4], tall_blade[4];  // tall_shade.w is the height scale
     float body[REMASTER_GRASS_BODIES][4];    // feet xyz, radius (zero if unused)
     float trail[REMASTER_GRASS_BODIES][4];   // previous feet xyz, pressure
+    float variation[4];                      // patches, clumps, individual tufts, reserved
     float debug[4];                          // mode, layer mask, quality, unscaled plant height
 } RemasterGrass;
 
