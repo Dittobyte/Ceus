@@ -16,6 +16,12 @@ void remaster_particles_set_flower_provider(ParticleFlowerProvider fn) {
     flower_provider = fn;
 }
 
+bool remaster_particles_storm_enabled(void) {
+    const char *e = getenv("CEUS_STORM_PARTICLES");
+    if (e && *e) return atoi(e) != 0;
+    return true;
+}
+
 static float approach(float a, float b, float step) {
     return a + fmaxf(-step, fminf(step, b - a));
 }
@@ -395,7 +401,11 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
     //   1408..1663: Regional secondary (Fieldlands backlit specks / Mirelands mud bubbles / Coastlands sand / Icelands ice glints)
     //   1664..1855: Flower petals (everywhere near flowers)
     //   1856..2111: Waterfall foot mist (when waterfalls nearby)
-    const unsigned ambient_slots = 2112;
+    //   2112..2623: Wind-slanted storm precipitation (rain streaks / blizzard snow streaks & diamond glints; only in rain/snow when CEUS_STORM_PARTICLES!=0)
+    bool is_storm_weather = view->weather == PWEATHER_RAIN || view->weather == PWEATHER_RAINSTORM ||
+                            view->weather == PWEATHER_SNOW || view->weather == PWEATHER_SNOWSTORM;
+    const unsigned storm_slots = (is_storm_weather && remaster_particles_storm_enabled()) ? PARTICLE_STORM_SLOTS : 0;
+    const unsigned ambient_slots = 2112 + storm_slots;
     // Zero GPU instances for splashes/steps when no recent events are alive
     float now = v->time[0];
     bool splash_alive = (s->splash_active_until > now && (s->splash_active_until - now) < 5.0f);
