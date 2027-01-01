@@ -147,6 +147,10 @@ static struct {
     bool moved[TAB_WIDGETS], no_tabs;  // no_tabs: this screen isn't as expected, so it goes without
     uint64_t own[MAX_OWN];   // the game's rows
     char number[128];        // while FN_DRAW_SLIDER runs for a row of ours: the text for its number
+    int key_serial;          // last seen ceus_settings_key_last_result serial
+    char key_msg_id[96];     // entry id for key_msg feedback in the info box
+    char key_msg[128];       // conflict/swap/cancel/timeout/reserved note
+    bool info_dirty;         // refresh the info box on the next sync
 } S;
 static uint64_t g_menu;      // the pause menu the screen was opened from, until that is over
 static Row g_rows[MAX_ROWS], g_new[MAX_ROWS];
@@ -279,10 +283,16 @@ static int wrap(const uint16_t *t, int n, uint16_t *out) {
 static int info_text(const char *id, uint16_t out[1200]) {
     CeusSettingInfo e;
     if (!ceus_settings_info(id, &e)) return 0;
-    const char *note = !e.enabled ? TR("Not available right now.", "Indisponível agora.") :
-                       e.restart_pending ? TR("Restart the game to use this.", "Reinicie o jogo para usar isso.") : "";
-    uint16_t t[600], tail[64];
-    int n = cut(t, utf16(e.description, t, 511, true)), ntail = utf16(note, tail, 60, false), whole = n;
+    char cap_id[96] = "";
+    const char *note = "";
+    if (e.type == CEUS_SETTING_KEY && ceus_settings_key_capture_active(cap_id, (int)sizeof cap_id, NULL) && !strcmp(cap_id, id))
+        note = TR("Esc cancels.", "Esc cancela.");
+    else if (e.type == CEUS_SETTING_KEY && S.key_msg[0] && !strcmp(S.key_msg_id, id))
+        note = S.key_msg;
+    else if (!e.enabled) note = TR("Not available right now.", "Indisponível agora.");
+    else if (e.restart_pending) note = TR("Restart the game to use this.", "Reinicie o jogo para usar isso.");
+    uint16_t t[600], tail[160];
+    int n = cut(t, utf16(e.description, t, 511, true)), ntail = utf16(note, tail, 150, false), whole = n;
     for (;;) {
         int k = n;
         if (n < whole) t[k++] = 0x2026;
@@ -327,6 +337,9 @@ static void row_set(Row *r, const CeusSettingInfo *e) {
         }
         break;
     }
+    case CEUS_SETTING_KEY:
+        r->form = FORM_ACTION;
+        break;
     default:
         r->form = FORM_ACTION;
         if (!r->value[0]) snprintf(r->value, sizeof r->value, "%s", TR("Press A", "Aperte A"));
@@ -643,8 +656,17 @@ static void sync(Cpu *c, uint64_t view) {
         build(c, view, at, first);
         return;
     }
-    if (!memcmp(g_rows, g_new, (size_t)n * sizeof *g_rows)) return;
-    bool info = g_rows[sel].enabled != g_new[sel].enabled || g_rows[sel].restart_pending != g_new[sel].restart_pending;
+    if (!memcmp(g_rows, g_new, (size_t)n * sizeof *g_rows)) {
+        if (S.info_dirty && S.state) {
+            S.info_dirty = false;
+            CALL(c, FN_SHOW_INFO, S.state, S.kind + (uint64_t)sel);
+        }
+        return;
+    }
+    bool info = S.info_dirty || g_rows[sel].enabled != g_new[sel].enabled ||
+                g_rows[sel].restart_pending != g_new[sel].restart_pending ||
+                (g_rows[sel].type == CEUS_SETTING_KEY && strcmp(g_rows[sel].value, g_new[sel].value));
+    S.info_dirty = false;
     memcpy(g_rows, g_new, (size_t)n * sizeof *g_rows);
     uint64_t panel = call_named(c, FN_FIND_PANEL, view, &k_panel);
     if (ok(panel, PANEL_SIZE)) CALL(c, FN_PANEL_REFRESH, panel);
@@ -775,6 +797,7 @@ GAME_HOOK(options_build_list, MAIN_BASE + FN_BUILD_LIST) {
     if (!good) { give_up(view, "the game's rows aren't the ones expected"); return; }
     S.nown = (int)m.count;
     S.on = S.opened = true;
+    ceus_settings_key_last_result(NULL, 0, NULL, 0, &S.key_serial);
     settings_picture_still(STILL_S);
     tabs_read();
     TRACE("opened: %d rows of the game, %d pages\n", S.nown, S.npages);
@@ -822,12 +845,17 @@ GAME_HOOK(options_event, MAIN_BASE + FN_EVENT) {
     if (here) S.state = state;
     if (event != EVENT_SELECTED && (kind >= ROW_KIND_MIN || (here && S.page))) {  // never the game's: Y would reset its options
         uint64_t result = 0;
+        if (ceus_settings_key_capture_active(NULL, 0, NULL)) {
+            c->x[0] = 0;
+            return;
+        }
         Row *r = here ? row_of(kind) : NULL;
         if (event == EVENT_DEFAULTS && here && S.page) {
             // From the last one: an entry that another one shows goes back before that one hides it. Then again for
             // those that only now can be changed.
             for (int i = S.nrows - 1; i >= 0; i--) ceus_settings_reset(g_rows[i].id);
             for (int i = 0; i < S.nrows; i++) ceus_settings_reset(g_rows[i].id);
+            S.key_msg[0] = 0;
             TRACE("page %d back to its defaults\n", S.page);
             S.changed = true;
             result = 1;
@@ -881,13 +909,51 @@ GAME_HOOK(options_key_guide, MAIN_BASE + FN_KEY_GUIDE) {
 static void confirm(Cpu *c, uint64_t view) {
     Row *r = row_of(LD32(view + VIEW_KIND));
     if (!r) return;
-    bool action = r->type == CEUS_SETTING_ACTION;
+    bool action = r->type == CEUS_SETTING_ACTION || r->type == CEUS_SETTING_KEY;
     char id[96];
     memcpy(id, r->id, sizeof id);
+    if (r->type == CEUS_SETTING_KEY) S.key_msg[0] = 0, S.info_dirty = true;
     int e = ceus_settings_activate(id);
     TRACE("%s confirmed: %d\n", id, e);
     S.changed = true;
     if (e == CEUS_SETTINGS_OK || e == CEUS_SETTINGS_PRESS_AGAIN) call_named(c, FN_SOUND, 0, action ? &k_snd_decide : &k_snd_page);
+}
+
+static bool key_poll_result(Cpu *c) {
+    char rid[96] = "", conf[128] = "";
+    int serial = 0, kind = ceus_settings_key_last_result(rid, (int)sizeof rid, conf, (int)sizeof conf, &serial);
+    if (serial == S.key_serial) return false;
+    S.key_serial = serial;
+    snprintf(S.key_msg_id, sizeof S.key_msg_id, "%s", rid);
+    switch (kind) {
+    case CEUS_KEY_CAP_SWAPPED:
+        snprintf(S.key_msg, sizeof S.key_msg, TR("Swapped with %s.", "Trocado com %s."), conf);
+        call_named(c, FN_SOUND, 0, &k_snd_page);
+        break;
+    case CEUS_KEY_CAP_SHARED:
+        snprintf(S.key_msg, sizeof S.key_msg, TR("Also used by %s.", "Também usado por %s."), conf);
+        call_named(c, FN_SOUND, 0, &k_snd_page);
+        break;
+    case CEUS_KEY_CAP_SET:
+        S.key_msg[0] = 0;
+        call_named(c, FN_SOUND, 0, &k_snd_page);
+        break;
+    case CEUS_KEY_CAP_RESERVED:
+        snprintf(S.key_msg, sizeof S.key_msg, "%s", TR("Reserved key.", "Tecla reservada."));
+        break;
+    case CEUS_KEY_CAP_CANCELLED:
+        snprintf(S.key_msg, sizeof S.key_msg, "%s", TR("Cancelled.", "Cancelado."));
+        break;
+    case CEUS_KEY_CAP_TIMEOUT:
+        snprintf(S.key_msg, sizeof S.key_msg, "%s", TR("Timed out.", "Tempo esgotado."));
+        break;
+    default:
+        S.key_msg[0] = 0;
+        break;
+    }
+    S.changed = true;
+    S.info_dirty = true;
+    return true;
 }
 
 GAME_HOOK(options_pad, MAIN_BASE + FN_PAD) {
@@ -895,12 +961,14 @@ GAME_HOOK(options_pad, MAIN_BASE + FN_PAD) {
     if (mine(view) && ok(pad, PAD_SIZE) && LD64(view + VIEW_CALLBACK) && !LD8(view + VIEW_CLOSING)) {
         settings_picture_still(STILL_S);
         if (S.sliding) cursor_follow(c, view);
-        uint64_t pressed = LD64(pad + PAD_PRESSED);
+        bool capturing = ceus_settings_key_capture_active(NULL, 0, NULL);
+        bool key_done = key_poll_result(c);
+        uint64_t pressed = capturing ? 0 : LD64(pad + PAD_PRESSED);
         if (pressed & (PRESS_X | PRESS_ZR)) S.turn = 1;
         else if (pressed & PRESS_ZL) S.turn = -1;
         bool a = !S.turn && S.page && (pressed & PRESS_CONFIRM);
         // (now and then without a reason too: values also change elsewhere, and "Press again" runs out)
-        bool look = S.changed || S.generation != ceus_settings_generation() || ++S.passes % POLL == 0;
+        bool look = S.changed || capturing || key_done || S.generation != ceus_settings_generation() || ++S.passes % POLL == 0;
         if ((S.turn || a || look) && (CALL(c, FN_NO_ANIMATION, view) & 1)) {
             if (a) confirm(c, view), look = true;
             if (look || S.turn) sync(c, view);
@@ -919,6 +987,7 @@ GAME_HOOK(options_pad, MAIN_BASE + FN_PAD) {
 GAME_HOOK(options_view_end, MAIN_BASE + FN_VIEW_END) {
     if (S.view && c->x[0] == S.view) {
         TRACE("closed\n");
+        ceus_settings_key_capture_cancel();
         if (S.on) ceus_settings_flush();
         if (S.on && !S.menu) settings_picture_still(MENU_GONE_S);
         memset(&S, 0, sizeof S);
@@ -946,4 +1015,4 @@ static bool ready(void) {  // all or nothing: half of them would show rows nobod
            options_key_guide_original && options_view_end_original;
 }
 
-RT_ON_RESET(options_reset) { memset(&S, 0, sizeof S), g_menu = 0; }
+RT_ON_RESET(options_reset) { ceus_settings_key_capture_cancel(); memset(&S, 0, sizeof S), g_menu = 0; }

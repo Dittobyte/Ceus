@@ -4,8 +4,9 @@
 // Threads: SDL events arrive on the main thread and are queued; the menu is laid out and drawn on the
 // render thread inside backend_present, after the game image, into the same drawable.
 //
-// In Pokémon Legends: Arceus the menu only has what can't be a row in the game's own settings screen: rebinding,
-// shortcuts and live information. Settings go there (runtime/ceus_settings_rows.c), never in both places.
+// In Pokémon Legends: Arceus the menu only has what can't be a row in the game's own settings screen: shortcuts,
+// live information and (with CEUS_DEV=1) the console. Settings and key bindings go there
+// (runtime/ceus_settings_rows.c), never in both places.
 #ifdef __APPLE__
 #import <Metal/Metal.h>
 #endif
@@ -37,10 +38,12 @@ extern "C" {
 #include "../hle.h"
 #include "../modloader_host.h"
 #include "../settings.h"
+#include "../settings_api.h"
 #include "../perfmon.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
 #include "menu.h"
 void input_reset(void);
+bool input_key_capture_event(const SDL_Event *e);  // runtime/hle/input.c: in-game CEUS_SETTING_KEY capture
 const char *rt_version(void);
 void save_editor_draw(float scale);  // save_editor.mm
 extern "C" int game_in_play(void);  // hle/warp.c
@@ -106,6 +109,8 @@ static void set_open(bool open) {
     g_open.store(open);
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
+    ceus_settings_key_capture_cancel();
+    ceus_settings_key_set_suppressed(open);
     if (open) {
         save_editor_on_open();
         static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the
@@ -182,14 +187,20 @@ extern "C" bool menu_input_captured(void) { return capturing(); }
 bool menu_handle_event(const SDL_Event *e) {
     static bool back_down, start_down;
     if (g_open.load() && bind_capture_event(e)) return true;  // Controls tab waiting for a new binding: it takes the press
+    if (!g_open.load() && g_kbd.load() != 1 && input_key_capture_event(e)) return true;  // in-game settings key capture
     if (e->type == SDL_EVENT_KEY_DOWN) g_last_pad = false;
     if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_last_pad = true;
     if (g_kbd.load() == 1 && e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {  // Enter confirms, Esc cancels
-        if (e->key.scancode == SDL_SCANCODE_RETURN || e->key.scancode == SDL_SCANCODE_KP_ENTER) { g_kbd = 2; return true; }
-        if (e->key.scancode == SDL_SCANCODE_ESCAPE) { g_kbd = 3; return true; }
+        if (e->key.scancode == SDL_SCANCODE_RETURN || e->key.scancode == SDL_SCANCODE_KP_ENTER) {
+            g_kbd = 2; ceus_settings_key_set_suppressed(capturing()); return true;
+        }
+        if (e->key.scancode == SDL_SCANCODE_ESCAPE) {
+            g_kbd = 3; ceus_settings_key_set_suppressed(capturing()); return true;
+        }
     }
     if (g_kbd.load() == 1 && e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == SDL_GAMEPAD_BUTTON_START) {
         g_kbd = 2;
+        ceus_settings_key_set_suppressed(capturing());
         return true;
     }
     // typing (a text field, the on-screen keyboard, the name entry): keys are text, not menu shortcuts
@@ -323,7 +334,7 @@ static bool g_page_fresh;  // the page shown hasn't been entered yet: the first 
 static bool g_page_focus_next;  // (that page has no option rows: its first control takes the cursor next frame)
 static int g_shown_tab = -1000;  // the page drawn last (its id)
 void menu_tabs_focus(bool first_tab) {
-    g_focus_tab = first_tab ? 8 : -100, g_focus_frames = 0, g_page_fresh = g_page_fresh_seen = true;
+    g_focus_tab = first_tab ? (g_game_is_la ? 8 : 10) : -100, g_focus_frames = 0, g_page_fresh = g_page_fresh_seen = true;
 }
 int g_tab_request_ext = -1;
 
@@ -658,7 +669,8 @@ static void tab_info(void) {
                TR("Performance overlay: F10.\nFullscreen: F11 or Alt+Enter.\nScreenshot: F12.",
                   "Monitor de desempenho: F10.\nTela cheia: F11 ou Alt+Enter.\nCaptura de tela: F12."));
     opt_button(TR("Settings", "Configurações"),
-               TR("They are in the game's own settings screen.", "Ficam na tela de configurações do próprio jogo."));
+               TR("Settings and key bindings are in the game's own settings screen.",
+                  "Configurações e teclas ficam na tela de configurações do próprio jogo."));
     opt_section(TR("Mods", "Mods"));
     opt_button(modloader_active() ? TR("Mods are on", "Mods ativos") : TR("No mods", "Nenhum mod"),
                TR("Turn them on or off in the Mods tab of the game's own settings screen.",
@@ -777,6 +789,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     g_kbd_max = max_len > 0 && max_len < (int)sizeof g_kbd_text / 4 ? max_len : 8;
     input_reset();
     g_kbd = 1;
+    ceus_settings_key_set_suppressed(true);
     // (test) CEUS_KBD_AUTO=<text>: answer at once
     if (getenv("CEUS_KBD_AUTO")) { snprintf(g_kbd_text, sizeof g_kbd_text, "%s", getenv("CEUS_KBD_AUTO")); g_kbd = 2; }
     // Re-present only while the game itself doesn't: a game with its own render thread (Pokémon Z-A) keeps presenting
@@ -800,6 +813,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     bool ok = g_kbd.load() == 2 && g_kbd_text[0];
     if (ok) snprintf(out, cap, "%s", g_kbd_text);
     g_kbd = 0;
+    ceus_settings_key_set_suppressed(capturing());
     input_reset();
     return ok;
 }
@@ -850,7 +864,6 @@ static void tabs_body(float scale) {
     int ntabs = 0;
     menu_la_tabs = g_game_is_la;
     if (!menu_la_tabs) {
-        tabs[ntabs++] = {TR("Controls", "Controles"), 8};
         tabs[ntabs++] = {TR("Information", "Informações"), 10};
         static const char *dev = getenv("CEUS_DEV");
         if (dev && !strcmp(dev, "1")) tabs[ntabs++] = {"Console", 11};

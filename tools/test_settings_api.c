@@ -21,6 +21,30 @@ void (*_Atomic g_during_save)(void);  // runs once, in the middle of writing ceu
 bool g_za_frame_hook = true, g_discord = true, g_cheat_on[8];
 int16_t g_bind_mouse[MOUSEB_COUNT] = {BIND_ZR, BIND_ZL, -1, -1, -1};
 static const int16_t k_mouse_def[MOUSEB_COUNT] = {BIND_ZR, BIND_ZL, -1, -1, -1};
+static const int16_t k_pad_def[BIND_PAD_COUNT] = {
+    SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST,
+    SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PADB_LTRIGGER, PADB_RTRIGGER, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK,
+    SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN};
+static const int16_t k_key_def[BIND_KEY_COUNT] = {
+    SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_I, SDL_SCANCODE_F, SDL_SCANCODE_KP_0,
+    SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_1, SDL_SCANCODE_3, SDL_SCANCODE_RETURN, SDL_SCANCODE_BACKSPACE,
+    SDL_SCANCODE_LEFT, SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT, SDL_SCANCODE_DOWN,
+    SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_5,
+    SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6};
+int16_t g_bind_pad[BIND_PAD_COUNT] = {
+    SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST,
+    SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PADB_LTRIGGER, PADB_RTRIGGER, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK,
+    SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN};
+int16_t g_bind_key[BIND_KEY_COUNT] = {
+    SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L, SDL_SCANCODE_I, SDL_SCANCODE_F, SDL_SCANCODE_KP_0,
+    SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_1, SDL_SCANCODE_3, SDL_SCANCODE_RETURN, SDL_SCANCODE_BACKSPACE,
+    SDL_SCANCODE_LEFT, SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT, SDL_SCANCODE_DOWN,
+    SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_5,
+    SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6};
+int bind_pad_default(int slot) { return slot >= 0 && slot < BIND_PAD_COUNT ? k_pad_def[slot] : -1; }
+int bind_key_default(int slot) { return slot >= 0 && slot < BIND_KEY_COUNT ? k_key_def[slot] : 0; }
 void menu_apply_fullscreen(void) { g_fullscreen_applied++; }
 void launcher_prompts_refresh(void) { g_prompts_made++; }
 void input_apply_background(void) { g_background++; }
@@ -379,6 +403,7 @@ static void test_rows(bool list) {
             if (list) printf("  %-34s %-34s = %s%s | %s\n", i.id, i.label, i.value_text, i.flags & CEUS_SETTING_RESTART ? " [restart]" : "", i.description);
             assert(i.description[0] && strcmp(i.label, i.id));
             if (i.type == CEUS_SETTING_ACTION) continue;
+            if (i.type == CEUS_SETTING_KEY) { assert(i.value_text[0]); continue; }
             if (i.value != i.default_value && strncmp(i.id, "ceus.hdr", 8)) { fprintf(stderr, "%s: %g, default %g\n", i.id, i.value, i.default_value); abort(); }
             // every value sticks and reads back, then the default
             int n = i.type == CEUS_SETTING_TOGGLE ? 2 : i.type == CEUS_SETTING_CHOICE ? i.choice_count : (int)lround((i.max - i.min) / i.step) + 1;
@@ -393,7 +418,7 @@ static void test_rows(bool list) {
             ceus_settings_set(i.id, i.default_value);
         }
     }
-    assert(total == 77);
+    assert(total == 101);
     printf("%d entries\n", total);
     if (list) return;
     // Verify restart flag is on the exact expected set of Ceus rows (excluding cheats).
@@ -637,14 +662,20 @@ static void test_defaults(void) {
             for (int m = 0; m < t.entry_count; m++) {
                 assert(ceus_settings_entry_info(t.id, step == 1 ? t.entry_count - 1 - m : m, &i));
                 if (i.type == CEUS_SETTING_ACTION) continue;
+                if (i.type == CEUS_SETTING_KEY) {
+                    if (step) ceus_settings_reset(i.id);
+                    else if (!strcmp(i.id, "ceus.bind.a")) ceus_settings_key_set(i.id, "Space", "R");
+                    continue;
+                }
                 double away = i.type == CEUS_SETTING_SLIDER ? (i.default_value == i.max ? i.min : i.max) :
                               i.type == CEUS_SETTING_TOGGLE ? !i.default_value : i.default_value ? 0 : 1;
                 if (step) ceus_settings_reset(i.id);
                 else ceus_settings_set(i.id, away);
             }
+    assert(g_bind_key[BIND_A] == SDL_SCANCODE_K && g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_EAST);
     for (int k = 0; ceus_settings_tab_info(k, &t); k++)
         for (int n = 0; ceus_settings_entry_info(t.id, n, &i); n++) {
-            if (i.type == CEUS_SETTING_ACTION) continue;
+            if (i.type == CEUS_SETTING_ACTION || i.type == CEUS_SETTING_KEY) continue;
             if (i.enabled && i.visible && i.value != i.default_value) { fprintf(stderr, "%s: %g, not %g\n", i.id, i.value, i.default_value); abort(); }
             printf("%s=%g\n", i.id, i.default_value);
         }

@@ -94,6 +94,8 @@ Sub-rows are greyed out while **Graphics remaster** (or their parent part) is of
 | Mouse camera speed | `mouse_sens` | 0.10–5.00, step 0.05 (1.00 default) | Mouse camera sensitivity. | Live | `runtime/hle/input.c` |
 | Mouse: left / right / middle / back / forward button | `bind_mouse_*` | Switch button or unbound (left=ZR, right=ZL) | Button pressed by each mouse button (when Mouse camera is Always). | Live | `runtime/hle/input.c`, `runtime/hle/bindings.c` |
 | Reset mouse buttons *(game only)* | *(action)* | — | Resets mouse button bindings to defaults. | Live | `runtime/ceus_settings_rows.c` |
+| Switch buttons (`Button A`–`D-pad Down`) | `bind_key_*`, `bind_pad_*`, `bind_mouse_*` | Any non-reserved key, mouse or controller button | Rebinds each Switch input in game ("Press a key..."). Collisions between Ceus controls swap cleanly; Esc or 5 s cancels. | Live | `runtime/ceus_settings_rows.c`, `runtime/hle/options_screen.c`, `runtime/hle/bindings.c` |
+| Keyboard stick keys (`Left/Right stick Up/Down/Left/Right`) | `bind_key_ls_*`, `bind_key_rs_*` | Any non-reserved keyboard key | Rebinds keyboard stick directions in game. | Live | `runtime/ceus_settings_rows.c`, `runtime/hle/bindings.c` |
 
 ## Game
 

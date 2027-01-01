@@ -76,6 +76,7 @@ A mod without `mod.toml` has the name of its folder with `fs-` in front. Both Di
 - [Making a mod](making-a-mod.md): the folder, `mod.toml` and settings
 - [Changing the game's files](changing-files.md): values, texts, pictures, and how mods share a file
 - [Code mods](code-mods.md): programs that run with the game
+- [Key binds for mods](key-binds.md): custom keyboard, mouse, and controller keys in the settings screen
 
 ## The loader's version
 
