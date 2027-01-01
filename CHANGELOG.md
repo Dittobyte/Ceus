@@ -3,7 +3,10 @@
 ## [v0.32.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.1)
 
 - **Fix startup crash on field load:** restores the built-in Vulkan `gfast_merge.comp` compute shader that was accidentally removed during the 0.32.0 settings cleanup.
+- **Procedural painterly bushes across all six outdoor areas:** adds compact, grounded fine-leaf woodland shrubs beside trees, forest edges, and boulders with biome-matched shading, wind shake, and actor sightline fades.
 - Includes everything from [v0.32.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.0).
+
+![Procedural painterly bushes before and after](https://github.com/Dittobyte/Ceus/releases/download/media/Ceus-0.32.1-bushes.jpg)
 
 ## [v0.32.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.0)
 
