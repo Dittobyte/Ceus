@@ -24,11 +24,18 @@ static shaderc_shader_kind kind_of(int stage) {
 
 // SPIR-V disk cache: cache/spirv/<hash of stage + source>.spv, so a known shader costs a file read instead of a
 // GLSL compile (the driver's pipeline cache only covers the step after this one).
-static uint64_t src_hash(const char *src, int stage) {
+// cache_tag == 0 keeps the exact original hash; non-zero differentiates replaced / rewritten shaders from originals.
+uint64_t vk_glsl_cache_hash(const char *src, int stage, uint64_t cache_tag) {
     uint64_t h = (0xcbf29ce484222325ull ^ (uint64_t)stage) + 3;  // + version of the post-processing (no_contraction)
     if (g_vkc.api < VK_API_VERSION_1_3) h ^= (uint64_t)g_vkc.api << 32;  // (SPIR-V 1.5 for Vulkan 1.2: other files)
+    if (cache_tag) { h ^= cache_tag; h *= 0x100000001B3ull; }
     for (const char *p = src; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001B3ull; }
     return h;
+}
+
+static VkShaderReplaceHook g_replace_hook;
+void vk_shaders_set_replace_hook(VkShaderReplaceHook hook) {
+    g_replace_hook = hook;
 }
 
 static uint32_t *cache_load(uint64_t h, size_t *nwords) {
@@ -114,13 +121,9 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
     return out;
 }
 
-// SPIR-V words of src, or NULL (error logged with the source). *nwords set on success. Thread-safe: one shaderc
-// compiler per thread (a shared one behind a lock serialised all the pipeline workers).
-// No spirv-opt by default: it rewrote the depth pre-pass and colour-pass vertex shaders differently enough that
-// their depths stopped matching (EQUAL test: black holes in foliage), and it was most of the compile time; the
-// driver optimises anyway. CEUS_VK_OPT=1 turns it back on (experiments).
-uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
-    uint64_t h = src_hash(src, stage);
+static uint32_t *compile_glsl_raw(const char *src, int stage, const char *name, uint64_t cache_tag,
+                                  bool quiet_err, char *err_buf, size_t err_cap, size_t *nwords) {
+    uint64_t h = vk_glsl_cache_hash(src, stage, cache_tag);
     static int nocache = -1;
     if (nocache < 0) nocache = ENV("CEUS_VK_NO_SPIRV_CACHE") != NULL;
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
@@ -135,21 +138,64 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     shaderc_compilation_result_t r = shaderc_compile_into_spv(comp, src, strlen(src), kind_of(stage), name, "main", o);
     shaderc_compile_options_release(o);
     if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success) {
-        static int nlog;
-        if (!strcmp(name, "remaster")) {
-            const char *error = shaderc_result_get_error_message(r);
-            LOG("[remaster] using original: %.*s\n", (int)strcspn(error, "\r\n"), error);
-        } else if (nlog++ < 20) LOG("[shader] %s: GLSL compile failed:\n%s\n%s\n", name, shaderc_result_get_error_message(r), src);
+        const char *error = shaderc_result_get_error_message(r);
+        if (err_buf && err_cap)
+            snprintf(err_buf, err_cap, "%.*s", (int)strcspn(error ? error : "", "\r\n"), error ? error : "unknown error");
+        if (!quiet_err) {
+            static int nlog;
+            if (!strcmp(name, "remaster")) {
+                LOG("[remaster] using original: %.*s\n", (int)strcspn(error, "\r\n"), error);
+            } else if (nlog++ < 20) LOG("[shader] %s: GLSL compile failed:\n%s\n%s\n", name, error, src);
+        }
     } else {
         size_t n = shaderc_result_get_length(r);
-        out = malloc(n);
-        memcpy(out, shaderc_result_get_bytes(r), n);
-        *nwords = n / 4;
-        if (stage == STAGE_VERTEX) out = no_contraction(out, nwords);
-        if (!nocache) cache_store(h, out, *nwords);
+        const uint32_t *words = (const uint32_t *)shaderc_result_get_bytes(r);
+        if (n < 20 || (n % 4) != 0 || words[0] != 0x07230203u) {
+            if (err_buf && err_cap) snprintf(err_buf, err_cap, "invalid SPIR-V output (%zu bytes)", n);
+        } else {
+            out = malloc(n);
+            memcpy(out, words, n);
+            *nwords = n / 4;
+            if (stage == STAGE_VERTEX) out = no_contraction(out, nwords);
+            if (!nocache) cache_store(h, out, *nwords);
+        }
     }
     shaderc_result_release(r);
     return out;
+}
+
+static bool is_translated_shader(const char *name, uint64_t program_hash) {
+    if (program_hash != 0) return true;
+    return name && (!strcmp(name, "vs") || !strcmp(name, "fs") || !strcmp(name, "cs"));
+}
+
+// SPIR-V words of src, or NULL (error logged with the source). *nwords set on success. Thread-safe: one shaderc
+// compiler per thread (a shared one behind a lock serialised all the pipeline workers).
+// No spirv-opt by default: it rewrote the depth pre-pass and colour-pass vertex shaders differently enough that
+// their depths stopped matching (EQUAL test: black holes in foliage), and it was most of the compile time; the
+// driver optimises anyway. CEUS_VK_OPT=1 turns it back on (experiments).
+uint32_t *vk_glsl_to_spirv_hash(const char *src, int stage, const char *name, uint64_t program_hash, size_t *nwords) {
+    VkShaderReplaceHook hook = g_replace_hook;
+    if (hook && is_translated_shader(name, program_hash)) {
+        char *replaced = NULL;
+        uint64_t tag = 0;
+        char label[128] = "";
+        if (hook(src, stage, program_hash, &replaced, &tag, label, sizeof label) && replaced) {
+            char err[256] = "";
+            uint32_t *out = compile_glsl_raw(replaced, stage, label[0] ? label : name, tag ? tag : 1ull,
+                                             true, err, sizeof err, nwords);
+            free(replaced);
+            if (out) return out;
+            LOG("[shader_replace] %s (%s %016llx) failed to compile, falling back to original: %s\n",
+                label[0] ? label : "replacement", name ? name : "sh", (unsigned long long)program_hash,
+                err[0] ? err : "compile error");
+        }
+    }
+    return compile_glsl_raw(src, stage, name, 0, false, NULL, 0, nwords);
+}
+
+uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
+    return vk_glsl_to_spirv_hash(src, stage, name, 0, nwords);
 }
 
 VkShaderModule vk_module(const uint32_t *spv, size_t nwords) {
@@ -722,138 +768,6 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float lobe = max(-(0.25 - 1.0 / 16.0), min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * pc.a.x * nz;\n"
                "  o = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 1.0);\n"
                "}\n";
-    }
-    // ---- screen-space indirect light (exec.c ssgi_apply), with GTAO's camera and push constants (gtao_common):
-    // prm.x the reach in metres, prm.y the strength, prj.z debug (1: the bounce light alone), prj.w the slices.
-    // ssgi.frag (half size; t0 = the scene depth, t1 = the lit image): per slice and side, marching away from the pixel,
-    // each surface seen above the horizon so far lights it with its own lit colour over the angle it newly covers
-    // (cos-weighted: the band between the old and the new horizon, cos a_old - cos a_new) - one bounce of the game's
-    // light from what is on screen. Sky (no depth) and things past the reach give nothing: the game's own ambient
-    // light covers them. Out .rgb: the cos-weighted mean incoming light (x the albedo: the light it reflects).
-    if (!strcmp(name, "ssgi.frag")) {
-        *stage = STAGE_FRAGMENT;
-        static char *src;
-        if (!src) {
-            static const char body[] =
-                "vec3 pos_at(vec2 uv) { return wpos(uv, depth_at(t0, uv)); }\n"
-                "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
-                "void main() {\n"
-                "  vec2 uv = gl_FragCoord.xy / pc.sz.xy;\n"
-                "  float d = depth_at(t0, uv);\n"
-                "  vec4 P4 = wpos4(uv, d);\n"
-                "  if (abs(P4.w) < 1e-7) { o = vec4(0.0); return; }\n"
-                "  vec3 P = P4.xyz / P4.w;\n"
-                "  float dist = length(pc.cam.xyz - P);\n"
-                "  if (!(dist > 0.05 && dist < 300.0)) { o = vec4(0.0); return; }\n"
-                "  vec3 V = (pc.cam.xyz - P) / dist;\n"
-                "  vec2 px = 1.0 / pc.sz.zw;\n"
-                "  vec3 Pl = pos_at(uv - vec2(px.x * 2.0, 0.0)), Pr = pos_at(uv + vec2(px.x * 2.0, 0.0));\n"
-                "  vec3 Pu = pos_at(uv - vec2(0.0, px.y * 2.0)), Pd = pos_at(uv + vec2(0.0, px.y * 2.0));\n"
-                "  vec3 dx = length(Pr - P) < length(P - Pl) ? Pr - P : P - Pl;\n"
-                "  vec3 dy = length(Pd - P) < length(P - Pu) ? Pd - P : P - Pu;\n"
-                "  vec3 N = normalize(cross(dy, dx));\n"
-                "  if (dot(N, V) < 0.0) N = -N;\n"
-                "  float radius = pc.prm.x;\n"
-                "  vec2 rUV = 0.5 * radius / (dist * pc.prj.xy);\n"
-                "  if (rUV.x * pc.sz.x < 2.0) { o = vec4(0.0); return; }\n"
-                "  rUV = min(rUV, vec2(0.25));\n"  // (close up: at most a quarter of the screen)
-                "  float n0 = ign(gl_FragCoord.xy), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0);\n"
-                "  int SLICES = int(pc.prj.w), STEPS = SLICES * 3;\n"
-                "  vec3 sum = vec3(0.0);\n"
-                "  for (int s = 0; s < SLICES; s++) {\n"
-                "    float phi = (float(s) + n0) * PI / float(SLICES);\n"
-                "    vec2 dir = vec2(cos(phi), sin(phi));\n"
-                "    for (int side = -1; side <= 1; side += 2) {\n"
-                "      float hs = 0.0;\n"  // (the horizon so far: the sine of its elevation above the surface)
-                "      for (int j = 0; j < STEPS; j++) {\n"
-                "        float t = (float(j) + fract(n1 + float(j) * 0.618034)) / float(STEPS);\n"
-                "        t = t * t;\n"
-                "        vec2 su = uv + float(side) * dir * (rUV * t + 2.0 / pc.sz.xy);\n"
-                "        if (any(lessThan(su, vec2(0.0))) || any(greaterThan(su, vec2(1.0)))) break;\n"
-                "        float sd = depth_at(t0, su);\n"
-                "        vec4 Q4 = wpos4(su, sd);\n"
-                "        if (abs(Q4.w) < 1e-7) continue;\n"
-                "        vec3 dq = Q4.xyz / Q4.w - P;\n"
-                "        float l = length(dq);\n"
-                "        if (l < 1e-3 || l > radius) continue;\n"
-                "        float e = dot(dq / l, N);\n"
-                "        if (e <= hs) continue;\n"
-                "        float band = sqrt(max(1.0 - hs * hs, 0.0)) - sqrt(max(1.0 - e * e, 0.0));\n"
-                "        float fall = 1.0 - l / radius;\n"
-                "        sum += textureLod(t1, su, 0.0).rgb * band * fall;\n"
-                "        hs = e;\n"
-                "      }\n"
-                "    }\n"
-                "  }\n"
-                "  o = vec4(sum / float(2 * SLICES), 1.0);\n"
-                "}\n";
-            size_t n = strlen(gtao_common) + strlen(body) + 1;
-            src = malloc(n);
-            snprintf(src, n, "%s%s", gtao_common, body);
-        }
-        return src;
-    }
-    if (!strcmp(name, "ssgi_blur.frag")) {  // t0 = the raw bounce light, t1 = the scene depth: a 5x5 depth-aware average
-        *stage = STAGE_FRAGMENT;
-        static char *src;
-        if (!src) {
-            static const char body[] =
-                "void main() {\n"
-                "  vec2 uv = gl_FragCoord.xy / pc.sz.xy;\n"
-                "  vec4 c4 = wpos4(uv, depth_at(t1, uv));\n"
-                "  if (abs(c4.w) < 1e-7) { o = vec4(0.0); return; }\n"
-                "  float cd = length(c4.xyz / c4.w - pc.cam.xyz);\n"
-                "  vec3 sum = vec3(0.0);\n"
-                "  float wsum = 0.0;\n"
-                "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
-                "    vec2 u = uv + vec2(x, y) / pc.sz.xy;\n"
-                "    vec4 p4 = wpos4(u, depth_at(t1, u));\n"
-                "    float sd = abs(p4.w) < 1e-7 ? 1e9 : length(p4.xyz / p4.w - pc.cam.xyz);\n"
-                "    float w = exp(-abs(sd - cd) / (0.03 * cd + 0.01)) * (1.0 / (1.0 + float(x * x + y * y) * 0.25));\n"
-                "    sum += texelFetch(t0, clamp(ivec2(gl_FragCoord.xy) + ivec2(x, y), ivec2(0), ivec2(pc.sz.xy) - 1), 0).rgb * w;\n"
-                "    wsum += w;\n"
-                "  }\n"
-                "  o = vec4(sum / max(wsum, 1e-6), 1.0);\n"
-                "}\n";
-            size_t n = strlen(gtao_common) + strlen(body) + 1;
-            src = malloc(n);
-            snprintf(src, n, "%s%s", gtao_common, body);
-        }
-        return src;
-    }
-    // t0 = the filtered bounce light (half size), t1 = the scene depth, t2 = the G-buffer's albedo: drawn with an
-    // additive blend onto the lit image (debug: the bounce light alone, replacing it)
-    if (!strcmp(name, "ssgi_apply.frag")) {
-        *stage = STAGE_FRAGMENT;
-        static char *src;
-        if (!src) {
-            static const char body[] =
-                "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
-                "void main() {\n"
-                "  vec2 uv = gl_FragCoord.xy / pc.sz.zw;\n"
-                "  vec4 c4 = wpos4(uv, depth_at(t1, uv));\n"
-                "  float cd = abs(c4.w) < 1e-7 ? 1e9 : length(c4.xyz / c4.w - pc.cam.xyz);\n"
-                "  vec2 hp = uv * pc.sz.xy - 0.5, b = floor(hp), fr = hp - b;\n"
-                "  vec3 v = vec3(0.0);\n"
-                "  float ws = 0.0;\n"
-                "  for (int k = 0; k < 4; k++) {\n"
-                "    vec2 o2 = vec2(k & 1, k >> 1), tc = b + o2;\n"
-                "    vec2 tuv = (tc + 0.5) / pc.sz.xy;\n"
-                "    vec4 t4 = wpos4(tuv, depth_at(t1, tuv));\n"
-                "    float td = abs(t4.w) < 1e-7 ? 1e9 : length(t4.xyz / t4.w - pc.cam.xyz);\n"
-                "    float bw = (o2.x > 0.5 ? fr.x : 1.0 - fr.x) * (o2.y > 0.5 ? fr.y : 1.0 - fr.y) + 1e-3;\n"
-                "    float w = bw * exp(-abs(td - cd) / (0.02 * cd + 0.02));\n"
-                "    v += w * texelFetch(t0, clamp(ivec2(tc), ivec2(0), ivec2(pc.sz.xy) - 1), 0).rgb; ws += w;\n"
-                "  }\n"
-                "  v = ws > 1e-5 ? v / ws : texture(t0, uv).rgb;\n"
-                "  if (pc.prj.z != 0.0) { o = vec4(v, 1.0); return; }\n"
-                "  o = vec4(texture(t2, uv).rgb * v * pc.prm.y, 1.0);\n"
-                "}\n";
-            size_t n = strlen(gtao_common) + strlen(body) + 1;
-            src = malloc(n);
-            snprintf(src, n, "%s%s", gtao_common, body);
-        }
-        return src;
     }
     return NULL;
 }

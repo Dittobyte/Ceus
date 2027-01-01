@@ -18,6 +18,7 @@
 
 #include "../../kernel.h"
 #include "shaders.h"
+#include "shader_replace.h"
 #include "vk.h"
 #include "vk_gpl.h"
 #include "record.h"
@@ -1636,6 +1637,7 @@ void vk_settings_frame(void) {
 }
 
 void vk_exec_init(void) {
+    shader_replace_set_soft_shadows(g_settings.shadow_soft);
     vk_settings_frame();
     maxwell_disk_cache = true;  // (translate.c: the game's translations kept in cache/maxwell)
     // The straight-line shader form (translate.c glsl_flatten, v0.1.10) off on AMD GPUs: an RX 7600 and an RX 9070 XT
