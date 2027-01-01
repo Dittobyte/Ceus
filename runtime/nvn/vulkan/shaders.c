@@ -336,6 +336,9 @@ static int reflect(const uint32_t *spv, size_t n, VkBindingInfo *out, int max, c
                  binding[id] == REMASTER_GROUND_NORMAL_BINDING ||
                  binding[id] == REMASTER_GROUND_ROUGH_BINDING)) {
                 if (flags[t] != (1 | 16)) bad = true;  // float sampler2DArray
+            } else if (op[t] == OP_TYPE_SAMPLED_IMAGE && io->ground && !vertex &&
+                binding[id] == REMASTER_GROUND_CARPET_BINDING) {
+                if (flags[t] != 1) bad = true;  // float sampler2D
             } else if (op[t] == OP_TYPE_SAMPLED_IMAGE) {
                 if (binding[id] < 32) { bad = true; break; }
                 int i = binding[id] - 32;

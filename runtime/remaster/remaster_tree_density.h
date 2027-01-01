@@ -51,3 +51,11 @@ void remaster_tree_free(RemasterTreeField *f);
 void remaster_debris_select(int area);
 void remaster_debris_clear(void);
 size_t remaster_debris_nearby(const float eye[3], float radius, RemasterTreeSource *out, size_t capacity, int percent);
+
+enum {
+    REMASTER_LEAF_CARPET_SIDE = 512,
+    REMASTER_LEAF_CARPET_PIX = 512 * 512,
+};
+// Published per-area 512x512 canopy-litter density (0..255, 256 KiB R8_UNORM).
+// Accepts runtime area IDs (1..5 fields, 6 Village) as well as internal 0..5.
+uint64_t remaster_tree_leaf_carpet(int area, uint64_t previous, uint8_t *out_512x512);

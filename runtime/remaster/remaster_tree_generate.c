@@ -307,6 +307,8 @@ static uint64_t grass_version[3], grass_serial;
 static uint8_t lawn_cells[6][PIX];
 static float lawn_extent[6];
 static uint64_t lawn_version[6], lawn_serial;
+static uint8_t leaf_carpet_cells[6][REMASTER_LEAF_CARPET_PIX];
+static uint64_t leaf_carpet_version[6], leaf_carpet_serial;
 
 uint64_t remaster_tree_lawn(int area, uint64_t previous, uint8_t *density, float *extent) {
     int slot = area == 6 ? 0 : (area >= 1 && area <= 5 ? area : -1);
@@ -322,6 +324,18 @@ uint64_t remaster_tree_lawn(int area, uint64_t previous, uint8_t *density, float
     return version;
 }
 
+uint64_t remaster_tree_leaf_carpet(int area, uint64_t previous, uint8_t *out_512x512) {
+    int slot = (area == 0 || area == 6) ? 0 : (area >= 1 && area <= 5 ? area : -1);
+    if (slot < 0 || !out_512x512)
+        return 0;
+    pthread_mutex_lock(&grass_lock);
+    uint64_t version = leaf_carpet_version[slot];
+    if (version && version != previous)
+        memcpy(out_512x512, leaf_carpet_cells[slot], REMASTER_LEAF_CARPET_PIX);
+    pthread_mutex_unlock(&grass_lock);
+    return version;
+}
+
 uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *extent) {
     if (area < 1 || area > 3 || !bits)
         return 0;
@@ -332,6 +346,201 @@ uint64_t remaster_tree_grass(int area, uint64_t previous, uint8_t *bits, float *
         memcpy(bits, grass_cells[area - 1], PIX / 4);
     pthread_mutex_unlock(&grass_lock);
     return version;
+}
+
+// Canopy-litter radius (m) and litter density weight by standing tree model.
+// Strongest under deciduous/autumn/birch/rowan/oak/round crowns, lighter pine-needle
+// scatter under conifers, zero under bare trunks, poles, stumps and fallen logs.
+static bool leaf_carpet_tree_profile(const char *model, int area, float *out_radius, float *out_weight) {
+    if (!model || !*model || !standing(model))
+        return false;
+    if (!strcmp(model, "plants_area02_tree05") || !strcmp(model, "plants_area02_tree10") ||
+        !strcmp(model, "plants_area02_tree11") || !strcmp(model, "plants_area03_tree02") ||
+        !strcmp(model, "plants_area03_tree03") || !strcmp(model, "plants_area05_tree04"))
+        return false;
+    if (!strcmp(model, "plants_area02_tree02")) {
+        *out_radius = 7.0f; *out_weight = 1.00f; return true; // Mirelands rowan
+    }
+    if (!strcmp(model, "plants_area02_tree01")) {
+        *out_radius = 7.4f; *out_weight = 0.98f; return true; // Mirelands autumn round
+    }
+    if (!strcmp(model, "plants_area02_tree09")) {
+        *out_radius = 6.0f; *out_weight = 0.92f; return true; // Mirelands golden spire
+    }
+    if (!strcmp(model, "plants_area02_tree06")) {
+        *out_radius = 6.2f; *out_weight = 0.90f; return true; // Mirelands autumn slim
+    }
+    if (!strcmp(model, "plants_tree02") || !strcmp(model, "plants_tree03")) {
+        *out_radius = 6.6f; *out_weight = 0.96f; return true; // Birch
+    }
+    if (!strcmp(model, "plants_area01_tree01") || !strcmp(model, "plants_tree04") ||
+        !strcmp(model, "plants_tree05")) {
+        *out_radius = 7.6f; *out_weight = 0.92f; return true; // Oak
+    }
+    if (!strcmp(model, "plants_area01_tree02")) {
+        *out_radius = 7.0f; *out_weight = 0.90f; return true; // Fieldlands round
+    }
+    if (!strcmp(model, "plants_tree01") || !strcmp(model, "plants_area04_tree01") ||
+        !strcmp(model, "plants_area04_tree02")) {
+        *out_radius = 5.4f; *out_weight = 0.48f; return true; // Conifer pine needles
+    }
+    if (!strcmp(model, "plants_area05_tree01") || !strcmp(model, "plants_area05_tree03")) {
+        *out_radius = 4.8f; *out_weight = 0.34f; return true; // Snowfir / snowcrown needles
+    }
+    *out_radius = 6.2f;
+    *out_weight = area == 5 ? 0.36f : 0.78f;
+    return true;
+}
+
+static uint32_t leaf_carpet_hash(uint32_t x) {
+    x = (x ^ (x >> 16)) * 0x7feb352du;
+    x = (x ^ (x >> 15)) * 0x846ca68bu;
+    return x ^ (x >> 16);
+}
+
+static void leaf_carpet_splat(float *accum, float tx, float tz, float radius, float weight) {
+    if (!(tx >= 0.f && tx <= 1025.f && tz >= 0.f && tz <= 1025.f) || radius <= 0.5f || weight <= 0.01f)
+        return;
+    const int SIDE = REMASTER_LEAF_CARPET_SIDE;
+    const float cell_m = 1025.f / (float)SIDE;
+    uint32_t h0 = leaf_carpet_hash(((uint32_t)(tx * 16.f) * 73856093u) ^ ((uint32_t)(tz * 16.f) * 19349663u));
+    uint32_t h1 = leaf_carpet_hash(h0 + 0x9e3779b9u);
+    float ang0 = (float)(h0 & 0xffffu) * (6.2831853f / 65536.f);
+    float phase3 = (float)((h0 >> 16) & 0xffffu) * (6.2831853f / 65536.f);
+    float aspect = 0.86f + 0.30f * ((float)(h1 & 0xffffu) * (1.f / 65536.f));
+    float ca = cosf(ang0), sa = sinf(ang0);
+    float inv_a = 1.f / aspect, inv_b = aspect;
+
+    float max_r = radius * 1.42f * fmaxf(aspect, inv_a);
+    int x0 = (int)floorf((tx - max_r) / cell_m);
+    int x1 = (int)ceilf((tx + max_r) / cell_m);
+    int z0 = (int)floorf((tz - max_r) / cell_m);
+    int z1 = (int)ceilf((tz + max_r) / cell_m);
+    if (x0 < 0) x0 = 0;
+    if (x1 >= SIDE) x1 = SIDE - 1;
+    if (z0 < 0) z0 = 0;
+    if (z1 >= SIDE) z1 = SIDE - 1;
+
+    for (int iz = z0; iz <= z1; ++iz) {
+        float dz = ((float)iz + 0.5f) * cell_m - tz;
+        float *row = accum + iz * SIDE;
+        for (int ix = x0; ix <= x1; ++ix) {
+            float dx = ((float)ix + 0.5f) * cell_m - tx;
+            float rx = (dx * ca + dz * sa) * inv_a;
+            float rz = (-dx * sa + dz * ca) * inv_b;
+            float d2 = rx * rx + rz * rz;
+            float d = sqrtf(d2);
+            // Gentle 2- and 3-lobe angular irregularity so overlapping canopies form organic drifts.
+            float lobe = 1.0f;
+            if (d > 1e-3f) {
+                float inv_d = 1.f / d;
+                float cx = rx * inv_d, cz = rz * inv_d;
+                float c2 = cx * cx - cz * cz;
+                float s2 = 2.f * cx * cz;
+                float c3 = cx * (4.f * cx * cx - 3.f);
+                lobe = 1.0f + 0.12f * (c2 * cosf(phase3) + s2 * sinf(phase3)) + 0.07f * c3;
+            }
+            float u = d / (radius * lobe);
+            if (u >= 1.38f)
+                continue;
+            float g = weight * expf(-2.35f * u * u);
+            if (u > 1.02f) {
+                float t = (u - 1.02f) / 0.36f;
+                g *= 1.f - t * t * (3.f - 2.f * t);
+            }
+            if (g > 0.002f)
+                row[ix] = 1.f - (1.f - row[ix]) * (1.f - g);
+        }
+    }
+}
+
+static void publish_leaf_carpet(int area, State *s) {
+    if (area < 0 || area > 5)
+        return;
+    uint8_t *baked = NULL;
+    if (s && s->field && s->field->heights && s->field->reject) {
+        float *accum = calloc(REMASTER_LEAF_CARPET_PIX, sizeof(float));
+        baked = calloc(REMASTER_LEAF_CARPET_PIX, 1);
+        if (accum && baked) {
+            const RemasterTreeField *f = s->field;
+            // Splat all standing trees: original + procedurally added + opening placements.
+            for (size_t m = 0; m < f->count; ++m) {
+                const RemasterTreeMember *mem = f->members + m;
+                float base_r = 0.f, weight = 0.f;
+                if (!mem->data || mem->size < 148 ||
+                    !leaf_carpet_tree_profile(mem->model, s->area, &base_r, &weight))
+                    continue;
+                uint32_t n = 0;
+                memcpy(&n, (const uint8_t *)mem->data + 32, 4);
+                if (84 + (size_t)n * 64 > mem->size)
+                    continue;
+                for (uint32_t i = 0; i < n; ++i) {
+                    float a[16];
+                    memcpy(a, (const uint8_t *)mem->data + 60 + (size_t)i * 64, 64);
+                    float w = fminf(1.55f, fmaxf(0.70f, hypotf(a[0], a[2])));
+                    leaf_carpet_splat(accum, a[12], a[14], base_r * w, weight);
+                }
+            }
+            // Splat special / king / shaking / event trees.
+            for (size_t k = 0; k < f->specials; ++k) {
+                bool king = f->special[k][3] > 0.5f;
+                float radius = king ? 14.5f : 6.4f;
+                float weight = king ? 0.95f : (s->area == 5 ? 0.40f : 0.84f);
+                leaf_carpet_splat(accum, f->special[k][0], f->special[k][2], radius, weight);
+            }
+            // Mask strictly over water, steep slopes, holes, and active roads/paths (path >= 110).
+            const float *h = f->heights;
+            const int SIDE = REMASTER_LEAF_CARPET_SIDE;
+            for (int cz = 0; cz < SIDE; ++cz) {
+                for (int cx = 0; cx < SIDE; ++cx) {
+                    float raw = accum[cz * SIDE + cx];
+                    if (raw <= 0.004f)
+                        continue;
+                    bool hard_masked = false;
+                    float mask_sum = 0.f;
+                    for (int oz = 0; oz < 2 && !hard_masked; ++oz) {
+                        int tz = cz * 2 + oz;
+                        for (int ox = 0; ox < 2; ++ox) {
+                            int tx = cx * 2 + ox;
+                            int j = tz * N + tx;
+                            if (f->reject[j] || s->path[j] >= 110) {
+                                hard_masked = true;
+                                break;
+                            }
+                            const float *a = h + tz * H + tx;
+                            float dx = tx ? (a[1] - a[-1]) * 0.5f : (a[1] - a[0]);
+                            float dz = tz ? (a[H] - a[-H]) * 0.5f : (a[H] - a[0]);
+                            float grade = dx * dx + dz * dz;
+                            if (grade > 0.62f * 0.62f) {
+                                hard_masked = true;
+                                break;
+                            }
+                            float p_keep = 1.f - fminf(1.f, fmaxf(0.f, ((float)s->path[j] - 65.f) / 45.f));
+                            float s_keep = 1.f - fminf(1.f, fmaxf(0.f, (grade - 0.38f * 0.38f) /
+                                                                       (0.62f * 0.62f - 0.38f * 0.38f)));
+                            mask_sum += p_keep * s_keep;
+                        }
+                    }
+                    if (hard_masked)
+                        continue;
+                    float v = 255.f * raw * (0.25f * mask_sum);
+                    if (v >= 1.f)
+                        baked[cz * SIDE + cx] = (uint8_t)(v >= 255.f ? 255 : (int)(v + 0.5f));
+                }
+            }
+        }
+        free(accum);
+    }
+    pthread_mutex_lock(&grass_lock);
+    if (baked) {
+        memcpy(leaf_carpet_cells[area], baked, REMASTER_LEAF_CARPET_PIX);
+        leaf_carpet_version[area] = ++leaf_carpet_serial;
+    } else {
+        memset(leaf_carpet_cells[area], 0, REMASTER_LEAF_CARPET_PIX);
+        leaf_carpet_version[area] = 0;
+    }
+    pthread_mutex_unlock(&grass_lock);
+    free(baked);
 }
 
 static void publish_lawn(int area, State *s) {
@@ -1324,6 +1533,7 @@ bool remaster_tree_generate(const RemasterTreeFiles *files, int area, int percen
     if (!out) {
         publish_grass(area, NULL);
         publish_lawn(area, NULL);
+        publish_leaf_carpet(area, NULL);
         publish_debris(area, NULL);
         return false;
     }
@@ -1332,6 +1542,7 @@ bool remaster_tree_generate(const RemasterTreeFiles *files, int area, int percen
         percent > REMASTER_TREE_DENSITY_MAX || scenery < 0 || scenery > 200) {
         publish_grass(area, NULL);
         publish_lawn(area, NULL);
+        publish_leaf_carpet(area, NULL);
         publish_debris(area, NULL);
         return false;
     }
@@ -1339,6 +1550,7 @@ bool remaster_tree_generate(const RemasterTreeFiles *files, int area, int percen
     if (!s) {
         publish_grass(area, NULL);
         publish_lawn(area, NULL);
+        publish_leaf_carpet(area, NULL);
         publish_debris(area, NULL);
         return false;
     }
@@ -1352,6 +1564,7 @@ bool remaster_tree_generate(const RemasterTreeFiles *files, int area, int percen
     bool ok = out->members && out->heights && out->reject && generate(s, percent, scenery);
     publish_grass(area, ok ? s : NULL);
     publish_lawn(area, ok ? s : NULL);
+    publish_leaf_carpet(area, ok ? s : NULL);
     publish_debris(area, ok ? s : NULL);
     while (s->depth)
         pop(s);

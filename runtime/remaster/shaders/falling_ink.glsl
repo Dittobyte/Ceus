@@ -1,5 +1,5 @@
 vec4 leafInk(vec2 uv, float cell){
-    // Isolate the first left leaf of the painted twig. Use the same centre curve
+    // Isolate the first left leaf of the owner's twig. Use the same centre curve
     // and width as leafSheet so a neighbouring leaf cannot enter the crop.
     int kind=cell>2.?0:int(cell);
     vec4 rib=kind==0?vec4(.51,.05,-.22,.31):

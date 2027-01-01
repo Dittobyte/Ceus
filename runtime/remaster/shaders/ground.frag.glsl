@@ -260,6 +260,86 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
     c2.rgb = groundEncodeOct(outN);
     c2.a = outRough;
 
+    // Canopy fallen-leaves carpet under standing trees (512x512 R8_UNORM map).
+    // Bound to a 1x1 zero texture when CEUS_LEAF_CARPET=0 or unavailable -> exact 0 contribution.
+    if (worldPos.x >= 0.0 && worldPos.x <= 1025.0 && worldPos.z >= 0.0 && worldPos.z <= 1025.0) {
+        vec2 carpetUV = clamp(worldPos.xz / 1025.0, vec2(0.0), vec2(1.0));
+        float carpetRaw = texture(groundLeafCarpet, carpetUV).r;
+        if (carpetRaw > 0.01) {
+            float surfaceAllow = clamp(wOrig + wSoil + 0.45 * wMud, 0.0, 1.0)
+                               * smoothstep(0.56, 0.82, baseN.y);
+            if (surfaceAllow > 0.01) {
+                float carpetTile = area == 2 ? 1.50 : (area == 4 ? 1.55 : ((area == 3 || area == 5) ? 1.40 : 1.60));
+                GroundSample sLeavesRaw = groundSamplePlanar(worldPos, dpdx, dpdy, baseN, carpetTile, 1.0, dist);
+                const mat2 rotL = mat2(0.80, -0.60, 0.60, 0.80);
+                vec2 lp = worldPos.xz;
+                float nCoarse = cloud(lp * 0.24 + vec2(3.7, 8.1));
+                float nMid    = cloud((rotL * lp) * 0.68 + vec2(nCoarse * 1.4, -nCoarse * 1.1) + vec2(11.3, 4.9));
+                float nFine   = cloud(lp * 1.85 + vec2(-nMid * 1.1, nCoarse * 0.9) + vec2(2.3, 15.7));
+                float fbm     = 0.48 * nCoarse + 0.34 * nMid + 0.18 * nFine;
+
+                // Break up Gaussian canopy discs with organic FBM + individual leaf height relief.
+                float organic = carpetRaw + (fbm - 0.50) * 0.44 + (sLeavesRaw.height - 0.48) * 0.42;
+                float carpetMask = smoothstep(0.14, 0.56, organic)
+                                 * smoothstep(0.015, 0.12, carpetRaw)
+                                 * surfaceAllow;
+
+                if (carpetMask > 0.005) {
+                    float hueMix = clamp(0.50 * nCoarse + 0.34 * nFine + (sLeavesRaw.height - 0.48) * 0.32, 0.0, 1.0);
+                    vec3 carpetTint = vec3(1.0);
+                    float maxStrength = 0.94;
+                    if (area == 2) {
+                        // Crimson Mirelands: rich autumn gold, burnt amber & crimson leaves.
+                        vec3 crimson = vec3(1.52, 0.46, 0.26);
+                        vec3 amber   = vec3(1.60, 0.88, 0.28);
+                        vec3 gold    = vec3(1.66, 1.34, 0.44);
+                        carpetTint = hueMix < 0.5
+                            ? mix(crimson, amber, hueMix * 2.0)
+                            : mix(amber, gold, (hueMix - 0.5) * 2.0);
+                        maxStrength = 0.97;
+                    } else if (area == 4) {
+                        // Coronet Highlands: autumn rust & golden birch leaves.
+                        carpetTint = mix(vec3(1.36, 0.72, 0.36), vec3(1.48, 1.22, 0.48), hueMix);
+                        maxStrength = 0.90;
+                    } else if (area == 3) {
+                        // Cobalt Coastlands: warm dry pine needles & sunlit coastal duff.
+                        carpetTint = mix(vec3(1.04, 0.88, 0.58), vec3(0.98, 0.94, 0.66), hueMix);
+                        maxStrength = 0.62;
+                    } else if (area == 5) {
+                        // Alabaster Icelands: conifer needles & frost-rimmed litter.
+                        carpetTint = mix(vec3(0.76, 0.77, 0.81), vec3(0.84, 0.82, 0.79), hueMix);
+                        maxStrength = 0.52;
+                    } else {
+                        // Obsidian Fieldlands (1) & Jubilife Village (6): sunlit golden-ochre, warm chestnut & russet leaves.
+                        vec3 ochre    = vec3(1.32, 1.06, 0.52);
+                        vec3 chestnut = vec3(1.42, 0.78, 0.36);
+                        vec3 russet   = vec3(1.36, 0.58, 0.30);
+                        carpetTint = hueMix < 0.55
+                            ? mix(ochre, chestnut, hueMix / 0.55)
+                            : mix(chestnut, russet, (hueMix - 0.55) / 0.45);
+                        maxStrength = 0.94;
+                    }
+
+                    vec3 carpetAlb = sLeavesRaw.albedo * carpetTint;
+                    if (area == 5) {
+                        // Subtle pale frost rim on the highest leaf edges in Alabaster Icelands.
+                        float frostRim = smoothstep(0.60, 0.86, sLeavesRaw.height + (nFine - 0.5) * 0.18);
+                        carpetAlb = mix(carpetAlb, vec3(0.72, 0.79, 0.88) * groundMacroTone(worldPos.xz), frostRim * 0.45);
+                    }
+
+                    float hBlend = clamp(carpetMask * maxStrength, 0.0, 0.97);
+                    float hwLeaf = hBlend * (0.20 + 0.80 * sLeavesRaw.height);
+                    float hwBase = (1.0 - hBlend) * (0.20 + 0.80 * 0.42);
+                    float finalW = mix(hBlend, hwLeaf / max(hwLeaf + hwBase, 1e-5), 0.72);
+
+                    c1.rgb = mix(c1.rgb, carpetAlb, finalW);
+                    c2.rgb = groundEncodeOct(normalize(mix(groundDecodeOct(c2.rgb), sLeavesRaw.normal, finalW)));
+                    c2.a = mix(c2.a, clamp(mix(sLeavesRaw.rough, 0.90, 0.25), 0.15, 0.98), finalW);
+                }
+            }
+        }
+    }
+
     // Weather-reactive surfaces (PR #7): wet dirt roads, sky-reflecting rut puddles
     // with raindrop ripples, damp cliffs/turf, and progressive snow dusting.
     // Branched out at zero GPU cost when clear (rain_wetness == 0 && snow_dust == 0).

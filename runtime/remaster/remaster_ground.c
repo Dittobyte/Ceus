@@ -99,6 +99,16 @@ bool remaster_rock_texture(uint64_t hash) {
     }
 }
 
+// Runtime toggle for canopy fallen-leaf carpet under trees. Enabled by default
+// when remaster_ground is on; set CEUS_LEAF_CARPET=0 for exact 0 contribution.
+bool remaster_leaf_carpet_enabled(void) {
+    const char *s = getenv("CEUS_LEAF_CARPET");
+    if (!s || !*s) return true;
+    if (!strcmp(s, "0") || !strcmp(s, "false") || !strcmp(s, "FALSE") ||
+        !strcmp(s, "off") || !strcmp(s, "OFF")) return false;
+    return true;
+}
+
 // Runtime toggle for sculpted cliffs, faceted boulder planes, and mossy boulder
 // accents. Enabled by default when remaster_ground is on; set CEUS_CLIFF_SCULPT=0
 // to disable without changing the RemasterGrass std140 UBO layout.
@@ -138,4 +148,3 @@ bool remaster_boulder_moss_name(const char *name) {
     }
     return false;
 }
-

@@ -26,6 +26,13 @@ static float env_density(void) {
     return fminf(1.5f, fmaxf(0.25f, v));
 }
 
+static bool env_leaf_carpet_enabled(void) {
+    const char *s = getenv("CEUS_LEAF_CARPET");
+    if (!s || !*s) return true;
+    if (!strcmp(s, "0") || !strcmp(s, "false") || !strcmp(s, "FALSE") ||
+        !strcmp(s, "off") || !strcmp(s, "OFF")) return false;
+    return true;
+}
 
 // Reject a 4x4 cell block against the camera's left/right/near frustum planes.
 static bool block_visible(const float *vp, float cx, float cz, float radius, float h_extent) {
@@ -82,6 +89,27 @@ static float sample_density(const uint8_t *map, float x, float z) {
     return (a + fv * (b - a)) * (1.f / 255.f);
 }
 
+// Bilinearly sample the 512x512 canopy leaf-carpet density map (0..1).
+static float sample_leaf_carpet(const uint8_t *carpet, float x, float z) {
+    if (!carpet || !(x >= 0.f && x < 1025.f && z >= 0.f && z < 1025.f)) return 0.f;
+    const int SIDE = REMASTER_LEAF_CARPET_SIDE;
+    float u = x * ((float)SIDE / 1025.f) - 0.5f;
+    float v = z * ((float)SIDE / 1025.f) - 0.5f;
+    int x0 = (int)floorf(u), z0 = (int)floorf(v);
+    float fx = u - (float)x0, fv = v - (float)z0;
+    int x1 = x0 + 1, z1 = z0 + 1;
+    if (x0 < 0) x0 = 0; else if (x0 >= SIDE) x0 = SIDE - 1;
+    if (x1 < 0) x1 = 0; else if (x1 >= SIDE) x1 = SIDE - 1;
+    if (z0 < 0) z0 = 0; else if (z0 >= SIDE) z0 = SIDE - 1;
+    if (z1 < 0) z1 = 0; else if (z1 >= SIDE) z1 = SIDE - 1;
+    float c00 = (float)carpet[z0 * SIDE + x0];
+    float c10 = (float)carpet[z0 * SIDE + x1];
+    float c01 = (float)carpet[z1 * SIDE + x0];
+    float c11 = (float)carpet[z1 * SIDE + x1];
+    float a = c00 + fx * (c10 - c00);
+    float b = c01 + fx * (c11 - c01);
+    return (a + fv * (b - a)) * (1.f / 255.f);
+}
 
 typedef struct {
     RemasterLawnInstance inst;
@@ -115,7 +143,7 @@ static void push_candidate(Candidate *heap, uint32_t *count, const Candidate *c)
     }
 }
 
-static void scan_ring(const uint8_t *map, const RemasterGrass *g, const float *vp,
+static void scan_ring(const uint8_t *map, const uint8_t *carpet, const RemasterGrass *g, const float *vp,
                       float h_extent, float stride, float r_min, float r_max,
                       bool far_ring, Candidate *heap, uint32_t *count) {
     if (r_max <= r_min || stride <= 0.05f) return;
@@ -182,6 +210,22 @@ static void scan_ring(const uint8_t *map, const RemasterGrass *g, const float *v
                     float edge = fminf(1.f, dens / 0.70f);
                     float scale = (0.42f + 0.58f * edge) * (0.86f + 0.28f * unit(seed + 3u));
 
+                    // Strongly clear & thin universal grass blades beneath dense tree canopies
+                    // so shady forest floors naturally open up to reveal the fallen leaf bed.
+                    if (carpet) {
+                        float litter = sample_leaf_carpet(carpet, wx, wz);
+                        if (litter > 0.18f) {
+                            float ct = fminf(1.f, (litter - 0.18f) / 0.34f);
+                            float csm = ct * ct * (3.f - 2.f * ct);
+                            if (unit(seed + 5u) < 0.94f * csm) continue;
+                        }
+                        if (litter > 0.10f) {
+                            float t = fminf(1.f, (litter - 0.10f) / 0.45f);
+                            float sm = t * t * (3.f - 2.f * t);
+                            float heavy_scale = 0.25f + 0.30f * unit(seed + 4u);
+                            scale *= 1.f - sm * (1.f - heavy_scale);
+                        }
+                    }
 
                     Candidate c;
                     c.inst.pos_scale[0] = wx;
@@ -206,6 +250,9 @@ void remaster_lawn_build(RemasterLawn *out, const RemasterGrass *g, const float 
     static int cached_area = -1;
     static uint64_t cached_version = 0;
     static float cached_extent = 128.f;
+    static uint8_t carpet_map[REMASTER_LEAF_CARPET_PIX];
+    static int cached_carpet_area = -1;
+    static uint64_t cached_carpet_version = 0;
     static Candidate heap[REMASTER_LAWN_CAP];
 
     out->near_count = 0;
@@ -222,6 +269,18 @@ void remaster_lawn_build(RemasterLawn *out, const RemasterGrass *g, const float 
     if (!ver) return;
     cached_version = ver;
 
+    const uint8_t *carpet = NULL;
+    if (env_leaf_carpet_enabled()) {
+        if (area != cached_carpet_area) {
+            cached_carpet_version = 0;
+            cached_carpet_area = area;
+        }
+        uint64_t cver = remaster_tree_leaf_carpet(area, cached_carpet_version, carpet_map);
+        if (cver) {
+            cached_carpet_version = cver;
+            carpet = carpet_map;
+        }
+    }
 
     float fade_end = g->shape[2] + 3.0f; // cover per-tuft fade stagger cleanly
     if (fade_end > 44.f) fade_end = 44.f;
@@ -233,9 +292,9 @@ void remaster_lawn_build(RemasterLawn *out, const RemasterGrass *g, const float 
 
     uint32_t total = 0;
     if (split > 0.5f)
-        scan_ring(density_map, g, vp, cached_extent, near_stride, 0.f, split, false, heap, &total);
+        scan_ring(density_map, carpet, g, vp, cached_extent, near_stride, 0.f, split, false, heap, &total);
     if (fade_end > split)
-        scan_ring(density_map, g, vp, cached_extent, far_stride, split, fade_end, true, heap, &total);
+        scan_ring(density_map, carpet, g, vp, cached_extent, far_stride, split, fade_end, true, heap, &total);
 
     uint32_t near_n = 0, far_n = 0;
     for (uint32_t i = 0; i < total; ++i) {
