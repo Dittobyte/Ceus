@@ -16,6 +16,7 @@
 
 #include "frame_rate.h"
 #include "hle.h"
+#include "hud_smooth.h"
 #include "nvn/output_scale.h"
 #include "nvn/pace.h"
 #include "settings.h"
@@ -67,6 +68,22 @@
 #define FN_VFX_CALC      0x01837d0ull  // nn::vfx group step(system, group, float 60ths in s0), only called by FN_VFX_STEP
 #define FN_VFX_SET_MAT   0x01667f0ull  // nn::vfx::EmitterSet::SetMatrix(emitter_set, mat4x4*)
 #define FN_SKEL_GET_BONE 0x2a6962cull  // Skeleton::GetBoneMatrix(skel, bone_idx) -> ptr into [skel+0x2a8]
+// Step 5d world-projected 2D HUD icon smoothing hooks:
+#define FN_WORLD_TO_SCREEN 0x1732ce8ull  // WorldToScreen(vec3* wpos) -> v0={sx, sy, sz, 0}
+#define FN_QICON_UPD       0x13614b4ull  // QIconView icon update (waypoints, requests, pins, satchels)
+#define FN_FABH_POS        0x13693e4ull  // FabhView prompt position update (Investigate/Talk)
+#define FN_FABH_FIND_VIEW  0x136fe3cull  // FabhView lookup by name hash
+#define FN_ENEMY_PLATE_UPD 0x1332d1cull  // EnemyNSPlateView / EnemyVisilancePlateView update
+#define FN_MSGPOP_POS      0x1344e20ull  // PopupMessageView floating speech popup position
+#define FN_BATTLE_HUD_POS1 0x10d8a60ull  // battle_top_02 target plate position
+#define FN_BATTLE_HUD_POS2 0x10da1f0ull  // battle_top_03 target plate position
+#define FN_PANE_DTOR       0x01429fcull  // nn::ui2d::Pane destructor / Finalize
+#define FN_VIEW_FIND       0x2a11e64ull  // ViewManager::FindView(vm, &hash)
+#define STR_FABH_VIEW      0x37d530full  // "FabhView"
+#define HASH_FABH_VIEW     0x7f7e4efd5cc9936bull
+#define HASH_MAIN_VIEW     0x6723799257d05608ull
+#define HASH_MSGPOP_PANE   0x080a8e808288e407ull
+#define HASH_BATTLE_HUD2   0x1ac9ca5b52f44cccull
 // CSV-only (CEUS_SMOOTH60_CSV) player mesh/skeleton identity observers:
 #define FN_MODEL_LATE    0x2997c94ull  // model_update_lod_mesh (slot 0)
 #define FN_SKEL_LATE     0x29abf80ull  // skeleton_component_late_update (slot 0)
@@ -253,6 +270,8 @@ typedef struct {
         uint64_t ctx[2];     // {&clock, 0}
     } one, two, sixtieth;    // one picture, two (after a dropped frame I), 1/60 s (effects in 45 mode)
     uint64_t water_key[4]; // {HASH_WATER_TIME, STR_WATER_TIME, 0x1f, 0}
+    uint64_t fabh_key[4];  // {HASH_FABH_VIEW, STR_FABH_VIEW, 8, 0}
+    uint64_t main_view_hash;
     float water_val;
     uint32_t _pad;
 } Smooth60GuestMem;
@@ -274,6 +293,7 @@ static Smooth60GuestMem *ensure_guest_mem(void) {
     clock_init(m->one.clock, m->one.ctx, rate()->period_ns);  // (60 mode: >= 16,666,666 so particles never freeze)
     clock_init(m->two.clock, m->two.ctx, rate()->period_ns * 2);
     clock_init(m->sixtieth.clock, m->sixtieth.ctx, VSYNC_NS);
+    m->main_view_hash = HASH_MAIN_VIEW;
     g_guest_mem = m;
     return m;
 }
@@ -1223,6 +1243,9 @@ static void smooth60_atexit(void) {
     }
 }
 
+static void hud_clear_all(void);
+static void hud_reproject_all(Cpu *c);
+
 // ---- hooks
 static GuestFn g_orig_job_graph;
 static bool g_was_map_jump;
@@ -1242,6 +1265,7 @@ static void hook_job_graph(Cpu *c) {
         if (map_jump) {
             obj_clear_history();
             emit_clear_history();
+            hud_clear_all();
         }
 
         uint64_t now = plat_now_ns();
@@ -1318,6 +1342,7 @@ static void hook_status_dtor(Cpu *c) {
 static GuestFn g_orig_29d9130;
 static void hook_29d9130(Cpu *c) {
     if (atomic_load_explicit(&g_log, memory_order_relaxed)) atomic_fetch_add(&g_cnt_29d9130, 1);
+    hud_reproject_all(c);
     // Replay status screen chart draw_commit on frame I if it was active on the immediately preceding tick T
     // and the view object is still alive (vtable matches and chart payload at +0x5f0 is non-null).
     if (atomic_load_explicit(&g_mode, memory_order_relaxed) && frame_rate_is_inter_frame() && g_orig_status_chart) {
@@ -1759,6 +1784,261 @@ static void hook_vfx_set_mat(Cpu *c) {
     __attribute__((musttail)) return g_orig_vfx_set_mat(c);
 }
 
+// ---- Step 5d: World-projected 2D HUD icon smoothing
+typedef struct {
+    bool valid;
+    uint64_t tick;
+    float wpos[3];
+    float sx, sy;
+} TlsW2S;
+
+static __thread TlsW2S g_tls_w2s;
+static HudSmoothTable g_hud_table;
+static pthread_mutex_t g_hud_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_hud_active;
+
+static const uint64_t k_battle_hud1_hashes[6] = {
+    0x5ff521b38bac66ddull,
+    0x8ec74ddbabeb84f4ull,
+    0x8ec74edbabeb86a7ull,
+    0x8ec74fdbabeb885aull,
+    0x8ec750dbabeb8a0dull,
+    0x8ec749dbabeb7e28ull,
+};
+
+static void hud_clear_all(void) {
+    pthread_mutex_lock(&g_hud_lock);
+    hud_smooth_clear(&g_hud_table);
+    atomic_store_explicit(&g_hud_active, 0, memory_order_release);
+    pthread_mutex_unlock(&g_hud_lock);
+}
+
+static void hud_record_pane(uint64_t pane, uint64_t tk, const float wpos[3],
+                            float off_x, float off_y, bool has_clamp_y,
+                            float min_y, float max_y) {
+    if (!pane) return;
+    pthread_mutex_lock(&g_hud_lock);
+    hud_smooth_record(&g_hud_table, pane, tk, wpos, off_x, off_y, has_clamp_y, min_y, max_y);
+    atomic_store_explicit(&g_hud_active, g_hud_table.count, memory_order_release);
+    pthread_mutex_unlock(&g_hud_lock);
+}
+
+static void hud_evict_pane(uint64_t pane) {
+    if (!pane || !atomic_load_explicit(&g_hud_active, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_hud_lock);
+    if (hud_smooth_evict(&g_hud_table, pane))
+        atomic_store_explicit(&g_hud_active, g_hud_table.count, memory_order_release);
+    pthread_mutex_unlock(&g_hud_lock);
+}
+
+static uint64_t find_pane_by_hash(uint64_t wrapper, uint64_t hash) {
+    if (!wrapper) return 0;
+    uint64_t arr = LD64(wrapper + 0x148);
+    uint64_t cnt = LD64(wrapper + 0x150);
+    if (!arr || cnt == 0 || cnt > 4096) return 0;
+    for (uint64_t i = 0; i < cnt; i++) {
+        if (LD64(arr + i * 0x30) == hash) return LD64(arr + i * 0x30 + 0x20);
+    }
+    return 0;
+}
+
+static void hud_record_from_w2s(uint64_t pane, uint64_t tk) {
+    if (!pane) return;
+    float off_x = ld_f32(pane + 0x30) - (g_tls_w2s.sx - 960.0f);
+    float off_y = ld_f32(pane + 0x34) - (540.0f - g_tls_w2s.sy);
+    if (isfinite(off_x) && isfinite(off_y) && fabsf(off_x) < 1920.0f && fabsf(off_y) < 1080.0f)
+        hud_record_pane(pane, tk, g_tls_w2s.wpos, off_x, off_y, false, 0.0f, 0.0f);
+}
+
+static void hud_reproject_all(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || !hud_smooth_enabled() ||
+        LD8(MAIN_BASE + G_MAP_JUMP_FLAG) ||
+        atomic_load_explicit(&g_hud_active, memory_order_acquire) <= 0) {
+        return;
+    }
+    Smooth60GuestMem *m = ensure_guest_mem();
+    uint64_t vm = LD64(MAIN_BASE + G_VIEW_MANAGER);
+    if (!m || !vm) return;
+    uint64_t args[2] = {vm, (uint64_t)(uintptr_t)&m->main_view_hash};
+    uint64_t view = game_call(c, MAIN_BASE + FN_VIEW_FIND, args, 2);
+    if (!view || LD32(view + 0x10) != 0) return;  // perspective 3D view only
+    float V[16], P[16];
+    memcpy(V, (const void *)(uintptr_t)(view + 0x50), sizeof V);
+    memcpy(P, (const void *)(uintptr_t)(view + 0x90), sizeof P);
+
+    const uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    const bool is_inter = frame_rate_is_inter_frame();
+    const float blend = frame_rate_blend();
+
+    pthread_mutex_lock(&g_hud_lock);
+    for (int i = 0; i < HUD_SMOOTH_MAX; i++) {
+        const HudSmoothEntry *e = &g_hud_table.entries[i];
+        if (!e->pane || e->last_tick != tk) continue;
+        float world[3];
+        hud_smooth_eval_pos(e, is_inter, blend, world);
+        float ui_x, ui_y;
+        if (hud_smooth_project(V, P, world, e->off_x, e->off_y,
+                               e->has_clamp_y, e->min_y, e->max_y, &ui_x, &ui_y)) {
+            st_f32(e->pane + 0x30, ui_x);
+            st_f32(e->pane + 0x34, ui_y);
+            ST32(e->pane + 0x38, 0);
+            ST8(e->pane + 0x58, LD8(e->pane + 0x58) | 0x10);
+        }
+    }
+    pthread_mutex_unlock(&g_hud_lock);
+}
+
+static GuestFn g_orig_world_to_screen;
+static void hook_world_to_screen(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame() || !c->x[0]) {
+        __attribute__((musttail)) return g_orig_world_to_screen(c);
+    }
+    float wpos[3];
+    memcpy(wpos, (const void *)(uintptr_t)c->x[0], sizeof wpos);
+    g_orig_world_to_screen(c);
+    uint64_t lo = (uint64_t)c->v[0];
+    uint32_t bx = (uint32_t)lo, by = (uint32_t)(lo >> 32);
+    float sx, sy;
+    memcpy(&sx, &bx, sizeof sx);
+    memcpy(&sy, &by, sizeof sy);
+    if (isfinite(wpos[0]) && isfinite(wpos[1]) && isfinite(wpos[2]) && isfinite(sx) && isfinite(sy)) {
+        g_tls_w2s.valid = true;
+        g_tls_w2s.tick = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+        g_tls_w2s.wpos[0] = wpos[0];
+        g_tls_w2s.wpos[1] = wpos[1];
+        g_tls_w2s.wpos[2] = wpos[2];
+        g_tls_w2s.sx = sx;
+        g_tls_w2s.sy = sy;
+    } else {
+        g_tls_w2s.valid = false;
+    }
+}
+
+static GuestFn g_orig_qicon_upd;
+static void hook_qicon_upd(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame()) {
+        __attribute__((musttail)) return g_orig_qicon_upd(c);
+    }
+    uint64_t icon = c->x[0];
+    g_orig_qicon_upd(c);
+    if (icon && (LD8(icon + 0xd0) & 1)) {
+        uint64_t pane = LD64(icon + 0x58);
+        if (pane) {
+            float wpos[3];
+            memcpy(wpos, (const void *)(uintptr_t)(icon + 0xb0), sizeof wpos);
+            if (isfinite(wpos[0]) && isfinite(wpos[1]) && isfinite(wpos[2])) {
+                bool has_clamp_y = (LD8(icon + 0xd0) & 0x10) != 0;
+                float max_y = ld_f32(icon + 0xc0);
+                float min_y = ld_f32(icon + 0xc4);
+                uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+                hud_record_pane(pane, tk, wpos, 0.0f, 0.0f, has_clamp_y, min_y, max_y);
+            }
+        }
+    }
+}
+
+static GuestFn g_orig_fabh_pos;
+static void hook_fabh_pos(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame()) {
+        __attribute__((musttail)) return g_orig_fabh_pos(c);
+    }
+    uint64_t proc = c->x[0], idx_ptr = c->x[2];
+    g_orig_fabh_pos(c);
+    uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    if (g_tls_w2s.valid && g_tls_w2s.tick == tk && proc && idx_ptr) {
+        uint64_t mgr = LD64(proc + 0x4c8);
+        Smooth60GuestMem *m = ensure_guest_mem();
+        if (mgr && m) {
+            m->fabh_key[0] = HASH_FABH_VIEW;
+            m->fabh_key[1] = MAIN_BASE + STR_FABH_VIEW;
+            m->fabh_key[2] = 8;
+            m->fabh_key[3] = 0;
+            uint64_t args[2] = {mgr, (uint64_t)(uintptr_t)m->fabh_key};
+            uint64_t fabh_view = game_call(c, MAIN_BASE + FN_FABH_FIND_VIEW, args, 2);
+            if (m->fabh_key[3]) {
+                uint64_t h = m->fabh_key[3];
+                game_call(c, LD64(LD64(h) + 0x20), &h, 1);
+                m->fabh_key[3] = 0;
+            }
+            if (fabh_view) {
+                uint8_t idx = LD8(idx_ptr);
+                if (idx >= 2) idx = 0;
+                uint64_t pane = LD64(fabh_view + 0x5c0 + (uint64_t)idx * 0x28);
+                hud_record_from_w2s(pane, tk);
+            }
+        }
+    }
+}
+
+static GuestFn g_orig_enemy_plate_upd;
+static void hook_enemy_plate_upd(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame()) {
+        __attribute__((musttail)) return g_orig_enemy_plate_upd(c);
+    }
+    uint64_t plate = c->x[0];
+    g_tls_w2s.valid = false;
+    g_orig_enemy_plate_upd(c);
+    uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    if (plate && g_tls_w2s.valid && g_tls_w2s.tick == tk) {
+        uint64_t owner = LD64(plate + 0x10);
+        uint64_t wrapper = owner ? LD64(owner + 0x148) : 0;
+        uint64_t hash = LD64(plate + 0x3a8);
+        uint64_t pane = find_pane_by_hash(wrapper, hash);
+        hud_record_from_w2s(pane, tk);
+    }
+}
+
+static GuestFn g_orig_msgpop_pos;
+static void hook_msgpop_pos(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame()) {
+        __attribute__((musttail)) return g_orig_msgpop_pos(c);
+    }
+    uint64_t view = c->x[0];
+    g_orig_msgpop_pos(c);
+    uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    if (view && g_tls_w2s.valid && g_tls_w2s.tick == tk) {
+        uint64_t pane = find_pane_by_hash(LD64(view + 0x2c8), HASH_MSGPOP_PANE);
+        hud_record_from_w2s(pane, tk);
+    }
+}
+
+static GuestFn g_orig_battle_hud_pos1;
+static void hook_battle_hud_pos1(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame()) {
+        __attribute__((musttail)) return g_orig_battle_hud_pos1(c);
+    }
+    uint64_t obj = c->x[0];
+    g_orig_battle_hud_pos1(c);
+    uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    if (obj && g_tls_w2s.valid && g_tls_w2s.tick == tk) {
+        uint32_t slot = LD32(obj + 0x3c);
+        if (slot < 6) {
+            uint64_t pane = find_pane_by_hash(LD64(obj), k_battle_hud1_hashes[slot]);
+            hud_record_from_w2s(pane, tk);
+        }
+    }
+}
+
+static GuestFn g_orig_battle_hud_pos2;
+static void hook_battle_hud_pos2(Cpu *c) {
+    if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame()) {
+        __attribute__((musttail)) return g_orig_battle_hud_pos2(c);
+    }
+    uint64_t view = c->x[0];
+    g_orig_battle_hud_pos2(c);
+    uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    if (view && g_tls_w2s.valid && g_tls_w2s.tick == tk) {
+        uint64_t pane = find_pane_by_hash(LD64(view + 0x2c8), HASH_BATTLE_HUD2);
+        hud_record_from_w2s(pane, tk);
+    }
+}
+
+static GuestFn g_orig_pane_dtor;
+static void hook_pane_dtor(Cpu *c) {
+    if (c->x[0]) hud_evict_pane(c->x[0]);
+    __attribute__((musttail)) return g_orig_pane_dtor(c);
+}
+
 // CSV-only observers (installed only when CEUS_SMOOTH60_CSV is set): identify player mesh & skeleton by owner.
 static GuestFn g_orig_model_late;
 static void hook_model_late(Cpu *c) {
@@ -1856,6 +2136,7 @@ RT_ON_RESET(frame_rate_reset) {
     obj_clear_history();
     emit_clear_history();
     skel_reset_cache();
+    hud_clear_all();
     g_csv_player_obj = 0;
     atomic_store_explicit(&g_csv_player_mesh, 0, memory_order_relaxed);
     atomic_store_explicit(&g_csv_player_skel, 0, memory_order_relaxed);
@@ -1914,15 +2195,30 @@ void frame_rate_boot(void) {
         ok = ok && game_hook(MAIN_BASE + FN_SKEL_GET_BONE, hook_skel_get_bone, &g_orig_skel_get_bone, "smooth60_skel_bone");
         ok = ok && game_hook(MAIN_BASE + FN_VFX_SET_MAT, hook_vfx_set_mat, &g_orig_vfx_set_mat, "smooth60_vfx_mat");
         const bool part_60ths = rate()->step % STEP_60TH != 0;
-        if (part_60ths) ok = ok && game_hook(MAIN_BASE + FN_VFX_CALC, hook_vfx_calc, &g_orig_vfx_calc, "smooth60_vfx_calc");
+        int n_hooks = 25;
+        if (part_60ths) {
+            ok = ok && game_hook(MAIN_BASE + FN_VFX_CALC, hook_vfx_calc, &g_orig_vfx_calc, "smooth60_vfx_calc");
+            n_hooks++;
+        }
+        if (hud_smooth_enabled()) {
+            ok = ok && game_hook(MAIN_BASE + FN_WORLD_TO_SCREEN, hook_world_to_screen, &g_orig_world_to_screen, "smooth60_w2s");
+            ok = ok && game_hook(MAIN_BASE + FN_QICON_UPD, hook_qicon_upd, &g_orig_qicon_upd, "smooth60_qicon");
+            ok = ok && game_hook(MAIN_BASE + FN_FABH_POS, hook_fabh_pos, &g_orig_fabh_pos, "smooth60_fabh");
+            ok = ok && game_hook(MAIN_BASE + FN_ENEMY_PLATE_UPD, hook_enemy_plate_upd, &g_orig_enemy_plate_upd, "smooth60_enemy_plate");
+            ok = ok && game_hook(MAIN_BASE + FN_MSGPOP_POS, hook_msgpop_pos, &g_orig_msgpop_pos, "smooth60_msgpop");
+            ok = ok && game_hook(MAIN_BASE + FN_BATTLE_HUD_POS1, hook_battle_hud_pos1, &g_orig_battle_hud_pos1, "smooth60_bhud1");
+            ok = ok && game_hook(MAIN_BASE + FN_BATTLE_HUD_POS2, hook_battle_hud_pos2, &g_orig_battle_hud_pos2, "smooth60_bhud2");
+            ok = ok && game_hook(MAIN_BASE + FN_PANE_DTOR, hook_pane_dtor, &g_orig_pane_dtor, "smooth60_pane_dtor");
+            n_hooks += 8;
+        }
         ok = ok && game_hook(MAIN_BASE + FN_JOB_GRAPH, hook_job_graph, &g_orig_job_graph, "smooth60_job_graph");
         if (!ok) {
             LOG("[smooth60] required hook failed; staying at 30 fps\n");
             atomic_store_explicit(&g_mode, 0, memory_order_release);
             smooth = false;
         } else {
-            LOG("[smooth60] enabled (30 Hz ticks, %d Hz draw; slot 1+3 gated at main+%llx, %s hooks)\n", rate()->fps,
-                (unsigned long long)FN_JOB_GRAPH, part_60ths ? "26/26" : "25/25");
+            LOG("[smooth60] enabled (30 Hz ticks, %d Hz draw; slot 1+3 gated at main+%llx, %d/%d hooks)\n", rate()->fps,
+                (unsigned long long)FN_JOB_GRAPH, n_hooks, n_hooks);
         }
     }
     if (csv_on) {

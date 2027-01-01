@@ -3,10 +3,16 @@
 ## [v0.31.1](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.1)
 
 - **Faster rendering and less shader stutter:** adds Vulkan graphics pipeline library (GPL) fast-linking with background optimization, GPU compute ASTC texture decoding, and lower per-draw descriptor and command recording overhead.
-- **Smoother 45 and 60 FPS frame pacing:** cuts render-thread stalls and skips redundant far shadow-cascade work on interpolated frames, paired with faster thread wakeups and higher-precision sleep timing on Windows.
-- **Cleaner audio startup:** adds a short silence preroll before playback starts so audio streams open without pops, clicks, or early underruns.
-- **More reliable game import and low-VRAM support:** `ceusimport` skips unrelated or damaged packages in a folder and checks `.ncz` headers before expanding them, RomFS directory indexes are checked on startup, and 4 GB discrete GPUs now turn on Vulkan texture budgeting automatically.
-- **Display recovery and clearer diagnostics:** caps repeated swapchain recovery loops on drivers with broken present-wait behavior, verifies game patch sites before building, and explains incomplete game dumps clearly when RomFS files are missing.
+- **Smoother 45 and 60 FPS frame pacing & world HUD icons:** cuts render-thread stalls and skips redundant far shadow-cascade work on interpolated frames, re-projects mission waypoints, requests, map pins, Investigate/Talk prompts, enemy plates, NPC popups, and battle target plates smoothly at 45 and 60 FPS instead of jittering at 30 Hz when moving the camera, and improves thread wakeups and sleep timing on Windows.
+- **Pre-HUD SMAA & cleaner cutscenes:** SMAA now runs on the 3D scene before HUD and text are drawn so character models and cutscenes are anti-aliased while field and menu text stays sharp, alongside fixes for Vulkan depth-feedback snapshot reuse and FSR 2/3 cutscene flicker.
+- **Cleaner audio startup and low-VRAM support:** adds a short silence preroll before playback starts so audio streams open without pops, clicks, or early underruns, and automatically turns on Vulkan texture budgeting on 4 GB discrete GPUs.
+- **More reliable game import, display recovery, and diagnostics:** `ceusimport` skips unrelated or damaged packages and checks `.ncz` headers before expanding them, caps repeated swapchain recovery loops on drivers with broken present-wait behavior, verifies game patch sites before building, and explains incomplete RomFS dumps clearly.
+
+### Graphics and HUD
+
+- **Pre-HUD SMAA:** SMAA now runs on the 3D scene before HUD and text are drawn, so character models and cutscenes are anti-aliased while field and menu text stays sharp (`CEUS_SMAA_PRE_HUD=0` restores legacy post-HUD SMAA).
+- **Smooth mission waypoints & world HUD icons in 45/60 FPS:** Mission waypoints, requests, map pins, Investigate/Talk prompts, enemy plates, NPC popups, and battle target plates now re-project smoothly at 45 and 60 FPS instead of jittering at 30 Hz when moving the camera (`CEUS_SMOOTH60_HUD=0` disables).
+- **Feedback snapshot & cutscene flicker fixes:** Fixes stale depth snapshot reuse across passes/frames in Vulkan feedback loops and improves FSR 2/3 scene-pass jitter filtering and cutscene camera-cut detection.
 
 ### Performance
 
@@ -29,7 +35,7 @@
 - Set `CEUS_REMASTER_STILL=1` for deterministic composed-still captures when testing remaster changes.
 - Set `CEUS_MODS_OWNERSHIP=1` to print per-file mod ownership summaries (backed by ABI-compatible mod-loader API extensions).
 - Opt into `CEUS_GRASS_DENSITY_LOD=1` or `2` to test distance-based grass density scaling.
-- New documentation pages in `docs/` cover the new internals and switches (see `docs/README.md`, including `docs/vk-gpl.md`, `docs/vk-astc.md`, `docs/vk-replay-performance.md`, `docs/rqueue-pool-performance.md`, `docs/textures-fs-performance.md`, `docs/kernel-performance.md`, `docs/present-recovery.md`, `docs/ceusimport.md`, `docs/build-and-file-checks.md`, and `docs/perf-hooks.md`).
+- New documentation pages in `docs/` cover the new internals and switches (see `docs/README.md`, including `docs/smaa-and-feedback.md`, `docs/vk-gpl.md`, `docs/vk-astc.md`, `docs/vk-replay-performance.md`, `docs/rqueue-pool-performance.md`, `docs/textures-fs-performance.md`, `docs/kernel-performance.md`, `docs/present-recovery.md`, `docs/ceusimport.md`, `docs/build-and-file-checks.md`, and `docs/perf-hooks.md`).
 
 ## [v0.31.0](https://github.com/Dittobyte/Ceus/releases/tag/v0.31.0)
 

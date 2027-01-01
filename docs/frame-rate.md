@@ -37,6 +37,7 @@ Drawing the finished tick twice would still look like 30 FPS. Instead, Ceus rend
   - Skeleton bone matrices (rebuilding and re-uploading the skinning matrices so limbs, hair, cloth, and held items move smoothly).
   - Particle emitters attached to moving objects or bones (reading the unmixed tick bone matrix first so emitter smoothing never double-blends).
   - Particle effect views (moved into the drawing clock slot so effects use the exact same blended camera as the main scene).
+  - World-projected 2D HUD icons (mission waypoints, requests, map pins, satchels, Investigate/Talk prompts, enemy HP/vigilance plates, NPC floating speech popups, and battle target plates): Ceus tracks each icon's 3D world position, screen-space offset, and optional vertical clamp across consecutive ticks and re-projects active panes against the active 3D perspective camera before 2D layout build and draw on both frame T and frame I (`runtime/hud_smooth.h`). Moving targets blend on frame T (with a `4.0`-unit warp cut) and snap to the exact tick on frame I; destroyed panes are evicted immediately and all tracked entries clear on map jumps or resets.
 - On **frame I**, Ceus draws the exact finished tick.
 - Before every frame starts, Ceus restores any blended camera views and skeleton bone buffers back to their exact unmixed tick values. Game logic, physics, and collision always read untouched 30 Hz world state.
 
@@ -108,6 +109,7 @@ All frame-rate switches are optional developer overrides. None are required for 
 | Variable | Values | What it does |
 |---|---|---|
 | `CEUS_SMOOTH60` | `1`, `45` or `0` | 60, 45 or 30 FPS. Overrides `frame_rate` from `ceus.ini`. Read once at startup; ignored on unsupported platforms. |
+| `CEUS_SMOOTH60_HUD` | `1` (default) or `0` | Enables (`1`, default) or disables (`0`) world-projected 2D HUD icon smoothing in 45 and 60 FPS modes. Read once at startup. |
 | `CEUS_SMOOTH60_LOG` | `1` | Prints `[smooth60]` summary lines every 10 s and lists frame-I component classes on exit. Works in every mode for A/B comparison. Installs counter hooks only when set. |
 | `CEUS_SMOOTH60_NO_DROP` | `1` | Never leaves out frame I. Use for deterministic frame-by-frame screenshot bursts. |
 | `CEUS_SMOOTH60_CSV` | `<path>` | Writes one CSV line per drawn frame (zero cost when unset). Works in every mode. |
@@ -208,6 +210,7 @@ In 60 mode, `[smooth60]` also prints a summary of every component class that exe
    - `python tools/test_settings.py` — `frame_rate = 30|60` ini parsing, defaults, and legacy `fps60 = 0` enforcement.
    - `python tools/test_settings_api.py` — in-game settings row labels, descriptions, choices, and restart flag.
    - `python tools/test_hook.py` — runtime hook installation and chaining.
+   - `tools/test_hud_smooth.c` — standalone C11 unit test for `runtime/hud_smooth.h` (`clang -std=c11 -O2 -Wall -Wextra -Werror tools/test_hud_smooth.c`): verifies `CEUS_SMOOTH60_HUD` parsing, static waypoint re-projection across moving cameras, moving-target interpolation and warp cuts, vertical clamps and screen offsets, behind-camera/near-zero depth guards, eviction, clearing, stale-tick snaps, and table capacity LRU eviction.
 2. **Smoothness verification on captured frames:**
    - Record consecutive PNGs and a `CEUS_SMOOTH60_CSV` file during a steady walk and camera turn, then run `tools/playtest/smoothness.py` (see [Smoothness analysis](testing/smoothness.md)).
    - Check that camera, player, bone, and VFX camera steps are approximately equal on T and I frames (`I/T` ratio near `1.0`; in 45 mode also compare the two kinds of T by the CSV column `blend`) and that world speed (`[speed]` `1.00x`) and end positions match 30 FPS.
@@ -215,7 +218,7 @@ In 60 mode, `[smooth60]` also prints a summary of every component class that exe
 ## Known limits
 
 - **45 FPS live-game verification:** the schedule, blending, clocks, scoped effect-step scaling (`1 1/3` / `2 2/3` 60ths), and `shots.py` 45 FPS capture are verified in unit simulations. What still requires live-game verification: confirming in-game `nn::vfx` `.ptcl` particle emission counts and visual steadiness with fractional `1.333` 60ths steps and two consecutive ticks (`T T I`).
-- **World-placed UI icons:** lock-on reticles, alert marks, speech bubbles, and overhead icons still update at 30 Hz and can lag slightly behind the smoothed camera during fast turns.
+- **World-placed UI icons:** mission waypoints, requests, map pins, satchels, Investigate/Talk prompts, enemy HP/vigilance plates, NPC floating speech popups, and battle target plates are re-projected smoothly at 45/60 FPS (`CEUS_SMOOTH60_HUD=1`, default). Behind-camera edge indicators and any other world-placed 2D overlays outside those systems still update at 30 Hz.
 - **Restart required:** switching between 30, 45 and 60 applies on the next start. An in-place game reboot preserves the active mode and resets all smoothing caches cleanly.
 - **Platform and game version:** only supported on Windows and Linux x86-64 with game update 1.1.1. On macOS, non-x86-64 builds, or other build IDs, Ceus stays at 30 FPS and hides the setting.
 - **Deterministic lab mode:** `--lab` full mode forces `CEUS_SMOOTH60=0` so runs stay reproducible.

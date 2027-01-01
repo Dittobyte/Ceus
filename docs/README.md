@@ -32,6 +32,7 @@
 - [Vulkan graphics pipeline library fast-link](vk-gpl.md) — active `VK_EXT_graphics_pipeline_library` fast-link (`CEUS_VK_GPL`, `CEUS_VK_GPL_LTO`), bounded 4-part caches, async LTO upgrade, and `tools/test_vk_gpl.c`
 - [GPU compute ASTC texture decoder](vk-astc.md) — Vulkan compute ASTC LDR decoder (`CEUS_VK_ASTC=auto|gpu|cpu|check`), 32 MiB bounded scratch buffer, CPU fallback, and `tools/test_vk_astc.c`
 - [Runtime performance hooks](perf-hooks.md) — boot/loading spin-yield (`CEUS_PERF_SPIN_YIELD`), interpolated-frame far shadow cascade skip (`CEUS_PERF_SHADOW_SKIP`), opt-in grass density LOD (`CEUS_GRASS_DENSITY_LOD`), and `tools/test_perf_hooks.c`
+- [Pre-HUD SMAA, feedback snapshots, and FSR camera cuts](smaa-and-feedback.md) — `CEUS_SMAA_PRE_HUD`, 3-state feedback snapshot invalidation, FSR 2/3 cutscene cut fixes, and `tools/test_smaa_feedback.c`
 
 ## Testing
 

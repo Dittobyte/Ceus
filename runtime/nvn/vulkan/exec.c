@@ -24,6 +24,7 @@
 #include "vk_gpl.h"
 #include "record.h"
 #include "exec_perf.h"
+#include "vk_post_fix.h"
 #include "vk_fsr2.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -4238,11 +4239,22 @@ static VkImageView feedback_view[4];
 static int nfeedback;
 static uint64_t g_cur_fs_hash;
 static NvnTexture *snap_tex[8];
-static bool snap_ok[8];
+static uint8_t fb_snap_state[8];
 static const char *snap_why[8];
 static const char *snap_reason = "?";
 static void snapshots_invalidate(NvnTexture *t) {
-    for (int i = 0; i < 8; i++) if ((!t || snap_tex[i] == t) && snap_ok[i]) { snap_ok[i] = false; snap_why[i] = snap_reason; }
+    for (int i = 0; i < 8; i++)
+        if ((!t || snap_tex[i] == t) && fb_snap_state[i] != VK_SNAP_INVALID) {
+            fb_snap_state[i] = vk_snap_on_invalidate(fb_snap_state[i]);
+            snap_why[i] = snap_reason;
+        }
+}
+static void snapshots_mark_self_dirty(NvnTexture *t) {
+    for (int i = 0; i < 8; i++)
+        if ((!t || snap_tex[i] == t) && fb_snap_state[i] == VK_SNAP_VALID) {
+            fb_snap_state[i] = vk_snap_on_self_write(fb_snap_state[i]);
+            snap_why[i] = snap_reason;
+        }
 }
 
 typedef struct { NvnTexture *key; TexBackend copy; } Snap;
@@ -4482,6 +4494,9 @@ static struct { NvnTexture *shown; TexBackend img; } hdr_snaps[2];
 static TexBackend *hdr_game;  // (vk_present_draw: this frame's game image, its place in the window, uv crop and flip)
 static float hdr_place[9];
 static void hdr_snapshot(NvnTexture *t);
+static uint64_t smaa_pre_hud_frame = UINT64_MAX;
+static TexBackend smaa_bgra_out;
+static void smaa_apply_pre_hud(NvnTexture *t);
 static TexBackend *hdr_snap_of(TexBackend *shown) {
     for (int i = 0; i < 2; i++)
         if (hdr_snaps[i].shown && hdr_snaps[i].shown->backend == shown && hdr_snaps[i].img.image) return &hdr_snaps[i].img;
@@ -4513,6 +4528,7 @@ static void fsr2_frame_jitter(void) {
 // The 3D scene's passes take the jitter: those drawing with the scene's depth (a scalable, non-square depth target
 // at its level 0) - not the shadow maps, the depth pyramid's levels, the full-screen passes or the HUD
 static bool fsr2_scene_pass(void) {
+    if (!st.ds[0]) return false;
     NvnTexture *d = st.rt.depth;
     TexBackend *b = d ? d->backend : NULL;
     if (!b || !b->scalable || d->width == d->height) return false;
@@ -4632,7 +4648,10 @@ static void resolve_feedback(Prog *pr) {
             for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t && snaps[k].copy.image) existing = &snaps[k];
             VkImageAspectFlags sa = src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : src->aspect;
             static const VkComponentMapping id = {0};
-            if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && existing) {
+            if (!nosnap && si >= 0 && existing &&
+                vk_snap_can_reuse(fb_snap_state[si], self_write,
+                                  existing->copy.width, existing->copy.height, (uint32_t)existing->copy.format,
+                                  src->width, src->height, (uint32_t)src->format)) {
                 feedback_tex[nfeedback] = t;
                 feedback_view[nfeedback++] = vk_image_view(&existing->copy, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
                 continue;
@@ -4659,7 +4678,7 @@ static void resolve_feedback(Prog *pr) {
             feedback_tex[nfeedback] = t;
             feedback_view[nfeedback++] = vk_image_view(dst, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
             if (si < 0) { static int rr; si = rr++ & 7; snap_tex[si] = t; }
-            snap_ok[si] = true;
+            fb_snap_state[si] = VK_SNAP_VALID;
             st.rt_dirty = true;
         }
 }
@@ -7186,6 +7205,12 @@ static int g_cs_n;  // (compute program table below)
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
     remaster_frame_id = UINT64_MAX;
+    smaa_pre_hud_frame = UINT64_MAX;
+    if (smaa_bgra_out.image) {
+        vk_views_forget(&smaa_bgra_out);
+        vk_defer_image(smaa_bgra_out.image, smaa_bgra_out.mem);
+        smaa_bgra_out = (TexBackend){0};
+    }
     vk_grass_shutdown();
     mesh_ready = mesh_seen = mesh_waiting = 0;
     memset(tuft_span, 0, sizeof tuft_span);
@@ -8418,6 +8443,7 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
     draw_(r, indexed);
+    smaa_apply_pre_hud(st.rt.color[0]);
     if (g_vk.hdr && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
         hdr_snapshot(st.rt.color[0]);  // (the game's picture in the image it shows, before the HUD over it)
@@ -8803,7 +8829,12 @@ static void draw_(CmdRec *r, bool indexed) {
         }
     }
     snap_reason = "draw-depthwrite";
-    if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
+    if (st.rt.depth && st.ds[0] && st.ds[1]) {
+        bool depth_feedback = false;
+        for (int k = 0; k < nfeedback; k++) depth_feedback |= feedback_tex[k] == st.rt.depth;
+        if (depth_feedback) snapshots_mark_self_dirty(st.rt.depth);
+        else snapshots_invalidate(st.rt.depth);
+    }
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
@@ -9138,7 +9169,7 @@ static void draw_(CmdRec *r, bool indexed) {
     ftk.naliases = (uint32_t)naliases;
     ftk.shadow_sharp = fset.shadow_sharp;
     int frag_ntex = pr->fi->ntex < 64 ? pr->fi->ntex : 64;
-    bool frag_tex_hit = (fs_mode != VK_PERF_OFF) && vk_perf_frag_tex_match(&frag_skip, &ftk);
+    bool frag_tex_hit = (fs_mode != VK_PERF_OFF) && nfeedback == 0 && vk_perf_frag_tex_match(&frag_skip, &ftk);
     bool frag_hint_override = false;
     if (frag_tex_hit && fs_mode == VK_PERF_ON) {
         frag_skip.stat_tex_hits++;
@@ -9179,7 +9210,7 @@ static void draw_(CmdRec *r, bool indexed) {
             memcmp(fii, frag_skip_fii, (size_t)frag_ntex * sizeof fii[0]) != 0)
             FATAL("[vk] CEUS_VK_FRAG_SKIP=check: fragment texture info mismatch (ntex=%d)\n", frag_ntex);
         if (frag_ntex > 0) memcpy(frag_skip_fii, fii, (size_t)frag_ntex * sizeof fii[0]);
-        vk_perf_frag_store_tex(&frag_skip, &ftk, !frag_hint_override);
+        vk_perf_frag_store_tex(&frag_skip, &ftk, nfeedback == 0 && !frag_hint_override);
     }
     const VkDescriptorImageInfo *use_fii = (frag_tex_hit && fs_mode == VK_PERF_ON) ? frag_skip_fii : fii;
 #undef FTEX
@@ -10605,12 +10636,7 @@ static bool fsr2_copy(Prog *pr) {
         VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipe));
     }
     // camera cuts (another view: a scene change, a cutscene's cut) start FSR 2's history again
-    bool reset = mv_frame[1] + 1 != f || fsr2_ok_frame + 1 != f;
-    {
-        const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's row of the projection x view)
-        float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
-        if (la > 0 && lb > 0 && (a[3] * b[3] + a[7] * b[7] + a[11] * b[11]) / (la * lb) < 0.95f) reset = true;
-    }
+    bool reset = mv_frame[1] + 1 != f || fsr2_ok_frame + 1 != f || vk_fsr2_cut_detected(mv_vp[0], mv_vp[1]);
     static float react[2] = {-1, -1};
     if (react[0] < 0) {
         react[0] = ENV("CEUS_FSR2_REACT_CHAR") ? (float)atof(ENV("CEUS_FSR2_REACT_CHAR")) : 0.8f;
@@ -10921,11 +10947,87 @@ static void light_forget(NvnTexture *t) {
     if (light.picture == t) light.picture = NULL;
 }
 
+static TexBackend *smaa_bgra_image(VkCommandBuffer cb, uint32_t w, uint32_t h) {
+    TexBackend *d = &smaa_bgra_out;
+    if (d->image && (d->width != w || d->height != h)) {
+        vk_views_forget(d);
+        vk_defer_image(d->image, d->mem);
+        d->image = VK_NULL_HANDLE;
+        d->mem = VK_NULL_HANDLE;
+    }
+    if (!d->image) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = VK_FORMAT_B8G8R8A8_UNORM, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL) != VK_SUCCESS) { d->image = VK_NULL_HANDLE; return NULL; }
+        d->format = VK_FORMAT_B8G8R8A8_UNORM; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
+        d->samples = 1; d->aspect = VK_IMAGE_ASPECT_COLOR_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(cb, d->image, d->aspect);
+    }
+    return d;
+}
+
+static void smaa_apply_pre_hud(NvnTexture *t) {
+    extern uint64_t vk_frame_counter(void);
+    uint64_t f = vk_frame_counter();
+    TexBackend *db = t ? t->backend : NULL;
+    bool valid_target = db && db->image && db->aspect == VK_IMAGE_ASPECT_COLOR_BIT &&
+                        db->levels == 1 && db->layers == 1 && db->samples == 1;
+    bool is_rgba = db && (db->format == VK_FORMAT_R8G8B8A8_UNORM || db->format == VK_FORMAT_R8G8B8A8_SRGB);
+    bool is_bgra = db && (db->format == VK_FORMAT_B8G8R8A8_UNORM || db->format == VK_FORMAT_B8G8R8A8_SRGB);
+    if (!smaa_can_run_pre_hud(g_settings.antialias == AA_SMAA, g_settings.taa != 0, smaa_pre_hud_enabled(),
+                              !st.color_state[0], db && db->presented, valid_target,
+                              is_rgba || is_bgra, f, mv_frame[0], smaa_pre_hud_frame))
+        return;
+    float fx = db->scalable && db->ax > 0 ? db->sx / db->ax : 1.0f;
+    float fy = db->scalable && db->ay > 0 ? db->sy / db->ay : 1.0f;
+    uint32_t cw = (uint32_t)lroundf(db->width * fx), ch = (uint32_t)lroundf(db->height * fy);
+    if (!cw || !ch) return;
+    vk_end_pass();
+    VkCommandBuffer cb = vk_cmd();
+    TexBackend *edges = post_image(0, db->width, db->height);
+    TexBackend *weights = post_image(1, db->width, db->height);
+    TexBackend *out = is_bgra ? smaa_bgra_image(cb, db->width, db->height) : post_image(2, db->width, db->height);
+    if (!out) return;
+    float w = (float)db->width, h = (float)db->height;
+    float m[8] = {1.0f / w, 1.0f / h, w, h};
+    VkImageView v = raw_view(db);
+    post_area_w = cw + 64;
+    post_area_h = ch + 64;
+    TexBackend *sten = g_vk.smaa_stencil ? smaa_stencil_image(cb, db->width, db->height) : NULL;
+    VkImageView in[3] = {v};
+    post_pass_ex(cb, "smaa_edge.frag", in, 1, edges, m, true, sten, 1);
+    VkImageView wi[3] = {post_view(edges), smaa_lut(0), smaa_lut(1)};
+    post_pass_ex(cb, "smaa_weight.frag", wi, 3, weights, m, true, sten, 2);
+    VkImageView bi[3] = {v, post_view(weights)};
+    post_pass(cb, "smaa_blend.frag", bi, 2, out, m, false);
+    post_area_w = post_area_h = 0;
+    uint32_t copy_w = cw + 64 < db->width ? cw + 64 : db->width;
+    uint32_t copy_h = ch + 64 < db->height ? ch + 64 : db->height;
+    vk_full_barrier(cb);
+    VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .extent = {copy_w, copy_h, 1}};
+    rec_CmdCopyImage(cb, out->image, VK_IMAGE_LAYOUT_GENERAL, db->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vk_full_barrier(cb);
+    smaa_pre_hud_frame = f;
+    st.rt_dirty = true;
+    static bool logged;
+    if (!logged) {
+        LOG("[post] SMAA 1x before HUD (%ux%u; CEUS_SMAA_PRE_HUD=0: after HUD)\n", db->width, db->height);
+        logged = true;
+    }
+}
+
 // The view the present samples: the game image, or its anti-aliased / upscaled version. ow x oh: the whole image's
 // size in the window (its crop is drawn into the viewport).
 static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
+    extern uint64_t vk_frame_counter(void);
     VkImageView v = raw_view(b);
-    bool smaa = g_settings.antialias == AA_SMAA && g_settings.taa == 0;
+    bool smaa = smaa_should_run_post_hud(g_settings.antialias == AA_SMAA, g_settings.taa != 0,
+                                         smaa_pre_hud_enabled(), vk_frame_counter(), mv_frame[0], smaa_pre_hud_frame);
     uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
     if (ow > 16384) ow = 16384;
     if (oh > 16384) oh = 16384;
