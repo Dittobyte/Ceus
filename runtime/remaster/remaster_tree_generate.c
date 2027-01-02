@@ -639,22 +639,25 @@ static void ground(State *s, File d) {
     for (size_t i = 0; i < count(f, layers); i++) {
         size_t t = at(f, layers, i);
         const char *kind = name(f, t, 0);
+        bool is_grass_tex = strstr(kind, "grass") != NULL || strstr(kind, "glass") != NULL;
         uint16_t *map = NULL;
-        bool is_grass = strstr(kind, "grass") != NULL;
-        if (is_grass || strstr(kind, "leaves") || strstr(kind, "snow"))
-            map = s->cover;
-        else if (strstr(kind, "gravel") || strstr(kind, "soil") || strstr(kind, "sand") ||
-                 strstr(kind, "beach") || strstr(kind, "mud") || strstr(kind, "ice"))
+        if (strstr(kind, "road") || strstr(kind, "path") || strstr(kind, "gravel") ||
+            strstr(kind, "soil") || strstr(kind, "sand") || strstr(kind, "beach") ||
+            strstr(kind, "mud") || strstr(kind, "ice"))
             map = s->path;
-        if (!map)
+        else if (strstr(kind, "grass") || strstr(kind, "leaves") || strstr(kind, "snow"))
+            map = s->cover;
+        if (!map && !is_grass_tex)
             continue;
         p = obj(f, t, 1);
         REQUIRE(s, p && rd(f, p) == PIX);
         const uint8_t *b = span(f, p + 4, PIX);
         for (int j = 0; j < PIX; j++) {
-            uint8_t v = b[j ^ ((N - 1) * N)];
-            map[j] += v;
-            if (is_grass) s->grass_only[j] += v;
+            uint8_t val = b[j ^ ((N - 1) * N)];
+            if (map)
+                map[j] += val;
+            if (is_grass_tex)
+                s->grass_only[j] += val;
         }
     }
     p = obj(f, obj(f, f.root, 9), 0);
@@ -1287,6 +1290,21 @@ static uint32_t random_word(State *s) {
 }
 static float unit(State *s) { return (random_word(s) >> 8) * (1.f / 16777216.f); }
 
+// Require grass across the trunk and its one-cell margin. Small background
+// weights occur even in meadows. Stop where the lawn begins fading into a path.
+static bool tree_site_clear(const State *s, int x, int z) {
+    // The Icelands' grass-named layer renders as frozen gravel (ground.frag).
+    if (s->area == 5 || x < 1 || z < 1 || x >= N - 1 || z >= N - 1 || s->blocked[z * N + x])
+        return false;
+    for (int row = z - 1; row <= z + 1; row++)
+        for (int col = x - 1; col <= x + 1; col++) {
+            int i = row * N + col;
+            if (s->grass_only[i] < 192 || s->path[i] >= 40)
+                return false;
+        }
+    return true;
+}
+
 static int place(State *s, V p, int index, int mate) {
     RemasterTreeField *o = s->field;
     Batch *b = s->batches + index;
@@ -1297,7 +1315,7 @@ static int place(State *s, V p, int index, int mate) {
         return 0;
     float u = p.x * K, v = p.z * K;
     int x = (int)u, z = (int)v;
-    if (s->blocked[z * N + x])
+    if (!tree_site_clear(s, x, z))
         return 0;
 #ifdef TREE_LAND_ONLY
     if (!s->land[z * N + x])
@@ -1408,6 +1426,7 @@ static void openings(State *s) {
     size_t front = 0;
     for (size_t k = 0; k < sizeof trees / sizeof *trees; k++) {
         if (trees[k].area != s->area || !matches_ground(s, trees[k].x, trees[k].y, trees[k].z) ||
+            !tree_site_clear(s, (int)(trees[k].x * K), (int)(trees[k].z * K)) ||
             o->original + o->available >= SLOTS)
             continue;
         for (size_t j = 0; j < o->count; j++) {

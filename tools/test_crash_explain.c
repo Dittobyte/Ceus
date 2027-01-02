@@ -59,6 +59,18 @@ int main(void) {
     rt_crash_explain(buf, sizeof buf, NULL);
     assert(strstr(buf, "Your game files are incomplete") == NULL);
 
+    // An invalid index takes priority even when a previous mount counted every file.
+    g_game_is_la = 0;
+    rt_romfs_files = 19095;
+    rt_fatal_msg("Invalid RomFS index: root unreachable (bucket=1 first=0x18)\n");
+    rt_crash_explain(buf, sizeof buf, NULL);
+    assert(strstr(buf, "couldn't read the game directory"));
+    assert(strstr(buf, "Dittobyte Launcher") && strstr(buf, "1.1.1 update"));
+    assert(strstr(buf, "saves"));
+    g_game_is_la = 1;
+    rt_crash_explain(buf, sizeof buf, NULL);
+    assert(strstr(buf, "Dittobyte Launcher") && !strstr(buf, "1.1.1"));
+
     puts("test_crash_explain: all checks passed");
     return 0;
 }

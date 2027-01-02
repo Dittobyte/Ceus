@@ -276,6 +276,37 @@ def test_library(new, lib, odd):
     assert (other / 'mods/mods.toml').is_file()
 
 
+def test_romfs_root(new, lib):
+    # Bucket zero chains through c to the root. Duplicate the adjacent bucket's head.
+    game = {'a/plain.bin': b'one', 'c/other.bin': b'two'}
+    pc = new(None, game)
+    source = pc.dir / 'game.bin'
+    good = source.read_bytes()
+    _, table, _, meta, *_ = struct.unpack_from('<10Q', good)
+    root, adjacent, empty = struct.unpack_from('<3I', good, table)
+    assert root != 0 and adjacent != NONE and empty == NONE
+    bad = bytearray(good)
+    struct.pack_into('<I', bad, table, adjacent)
+    source.write_bytes(bad)
+    assert pc.files() == game
+    pc.said('Recovered RomFS root in memory', 'dir_hash=recovered')
+    assert (pc.dir / 'image').read_bytes() == good and source.read_bytes() == bad
+    pc.library('program/modloader', lib, VERSION)
+    pc.put('extra/romfs/f/new.bin', b'added')
+    assert pc.files('image=before', 'reboot') == game | {'f/new.bin': b'added'}
+    assert source.read_bytes() == bad
+
+    for at, value in ((table, NONE), (table + 8, adjacent), (meta + root + 16, root),
+                      (meta + adjacent + 20, NONE), (meta, 4), (16, 11), (8, NONE), (24, table)):
+        broken = bytearray(bad)
+        struct.pack_into('<I', broken, at, value)
+        source.write_bytes(broken)
+        pc.run('image=unexpected', code=42, TEST_INVALID_ROMFS='1').said('Invalid RomFS index:')
+        assert not (pc.dir / 'unexpected').exists() and source.read_bytes() == broken
+    source.write_bytes(good[:40])
+    pc.run('image=unexpected', code=42, TEST_INVALID_ROMFS='1').said('invalid header')
+
+
 def test_files(new, lib):
     pc = new(lib)
     speed = make.config_make([('kSpeed', ['3.5', '1'], '0', '9')] + player[1:])
@@ -608,6 +639,7 @@ int remaster_tree_density(void) { return 100; }
 int remaster_debris_amount(void) { return 0; }
 bool remaster_tree_load(const RemasterTreeMember *m, size_t n, const float *h, const uint8_t *r) { (void)m; (void)n; (void)h; (void)r; return false; }
 void remaster_tree_clear(void) {}
+void remaster_variety_enable(bool on) { (void)on; }
 void remaster_debris_select(int a) { (void)a; }
 bool remaster_tree_generate(const RemasterTreeFiles *f, int a, int p, int s, RemasterTreeField *o) { (void)f; (void)a; (void)p; (void)s; (void)o; return false; }
 void remaster_tree_free(RemasterTreeField *f) { (void)f; }
@@ -908,6 +940,7 @@ def main():
         assert romfs_read(romfs_make(GAME | INDEX)) == GAME | INDEX
         for part in (
             lambda: test_library(new, lib, odd),
+            lambda: test_romfs_root(new, lib),
             lambda: test_files(new, lib),
             lambda: test_order(new, lib),
             lambda: test_draw(new, lib),

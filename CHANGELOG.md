@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.32.6](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.6)
+
+- **Instant text** shows a whole page of dialogue at once. Turn it on under **Settings → Game**. It starts off and takes effect immediately.
+- **Extra trees stay clear of paths.** Increasing Painted tree density now adds trees only on grass with room around the trunk. Original trees stay in place.
+- **Startup recovery** lets Ceus open game files with a duplicated directory entry in the root lookup table. The fix stays in memory. If Ceus cannot safely open the directory, it explains how to re-import your files without deleting saves.
+- **Finding 45 and 60 FPS** on Linux and Windows is covered in the updated guide. Press **D-pad Up** in the game, choose **Settings → Video → Frame rate** and restart Ceus.
+- Includes everything from [v0.32.5](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.5).
+
 ## [v0.32.5](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.5)
 
 - **No more red flicker on the ground:** red leaves no longer flash over grassy ground, for example after leaving the Galaxy Team building. Fallen leaves now lie only under trees, as intended.
