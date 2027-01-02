@@ -199,7 +199,27 @@ static void recompute_keyboard(void) {
     key_ry = (held_key(g_bind_key[BIND_RS_UP]) - held_key(g_bind_key[BIND_RS_DOWN])) * 32767;
 }
 
+// The left stick's dead zone. SDL hands on a resting stick's offset, and the game's map has none of its own (measured:
+// 3 % of full tilt moves its cursor, while walking takes about 10 %), so a controller that rests a little off centre
+// moved it with nothing held. Below
+// CEUS_STICK_DEADZONE percent (default 10, 0: none) the stick is at rest; from twice that on it is as the controller
+// says, and in between it catches up, so nothing jumps at the edge. By length: the direction is kept. Only the left
+// one: the game's camera ignores the right stick's first 15 % or so itself, and aiming stays as it was.
+static void stick_rest(int32_t *x, int32_t *y) {
+    static double dz = -1;
+    if (dz < 0) {
+        const char *e = getenv("CEUS_STICK_DEADZONE");
+        double p = e ? atof(e) : 10;
+        dz = (p > 0 ? p < 50 ? p : 50 : 0) * 32767 / 100;
+    }
+    double m = sqrt((double)*x * *x + (double)*y * *y);
+    if (m >= 2 * dz) return;
+    double k = m > dz ? 2 * (m - dz) / m : 0;
+    *x = (int32_t)lround(*x * k), *y = (int32_t)lround(*y * k);
+}
+
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
+static uint64_t pad_mute;  // (buttons still down from a menu that just closed: not the game's until let go)
 static bool pad_by_pos;  // (battle_abxy_position: ZL held at the last recompute_pad)
 static int pad_host(int i, bool by_pos) { return by_pos && i <= BIND_Y ? bind_pad_default(i) : g_bind_pad[i]; }
 static void recompute_pad(void) {
@@ -223,15 +243,18 @@ static void recompute_pad(void) {
             if (!(pn[0] && ceus_settings_key_is_consumed(pn, true))) b |= 1ull << i;
         }
     }
-    pad_buttons = b;
-    int32_t rx, ry;
-    if (!pad || host_test) pad_lx = test_lx, pad_ly = test_ly, rx = test_rx, ry = test_ry;
+    pad_mute &= b;
+    pad_buttons = b & ~pad_mute;
+    int32_t lx, ly, rx, ry;
+    if (!pad || host_test) lx = test_lx, ly = test_ly, rx = test_rx, ry = test_ry;
     else {
-        pad_lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-        pad_ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+        lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+        ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
         rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
         ry = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
     }
+    stick_rest(&lx, &ly);
+    pad_lx = lx, pad_ly = ly;
     // rstick_snap: a stick pushed sideways also reads a little up or down (an Xbox One pad: 4 degrees on average, up
     // to 12), and the camera tilts with it. That close to an axis the stick is put on the axis; the angles in between
     // are spread over the rest, so nothing jumps at the edge. The length is kept.
@@ -544,6 +567,13 @@ extern bool menu_input_captured(void);  // runtime/ui/menu.mm
 // Main thread, after each batch of events (runtime/nvn/vulkan/device.c ui_run): the cursor held while the game has
 // the window and the controls - not with the menu or the name entry up (they take the mouse), nor without focus.
 void input_mouse_update(SDL_Window *w) {
+    // The menu, the name entry and a key capture take the controller's events: a stick pushed as one of them came up and
+    // let go in it stayed pushed for the game until it was next touched (a map cursor that moves by itself). Read again
+    // as they close - but the button that closed them, still down, is no press for the game.
+    static bool taken;
+    bool now = menu_input_captured() || ceus_settings_key_capture_active(NULL, 0, NULL);
+    if (taken && !now) pad_mute = ~0ull, recompute_pad();
+    taken = now;
     bool want = g_settings.mouse_camera == MOUSE_CAM_CAPTURED && !menu_input_captured() && !input_user_blocked_any() &&
                 (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS);
     if (want == mouse_held) return;

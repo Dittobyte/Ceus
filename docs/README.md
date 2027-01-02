@@ -25,6 +25,7 @@
 - [45 and 60 FPS modes](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
 - [Auto resolution](auto-resolution.md) — how `resolution = dynamic` follows the chosen frame rate, switches, log lines and tests
 - [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
+- [Controller sticks at rest](controller-sticks.md) — left stick dead zone (`CEUS_STICK_DEADZONE`), background input, sticks after a menu closes, and `tools/test_stick_rest.c`
 - [Audio preroll](audio-preroll.md) — lock-free monotonic audio preroll, `CEUS_AUDIO_PREROLL_MS`, and `tools/test_audio_preroll.c`
 - [Switch package importer](ceusimport.md) — `tools/ceusimport` Arceus-only selection, per-package error resilience, `.ncz` peeking, and `tools/test_ceusimport.py`
 - [Vulkan present recovery](present-recovery.md) — stuck-window and `VK_KHR_present_wait` recovery state machine, `CEUS_*_WATCH` switches, retry cap, and `tools/test_present_recover.c`
