@@ -29,6 +29,7 @@ const char *settings_res_name(int mode) { (void)mode; return "test"; }
 uint64_t renderer_present_count(void) { return presents; }
 uint64_t renderer_exec_frame(void) { return presents; }
 bool input_live_shot_pending(uint64_t frame) { (void)frame; return false; }
+bool input_rstick_newer(float *x, float *y) { *x = *y = 0; return false; }
 void *hle_alloc(uint64_t size) { return calloc(1, size); }
 const GameLibTables *gamelib_tables(void) { static const GameLibTables g = {.id = "test-AEE8F150DDA1B5A8"}; return &g; }
 bool remaster_on(const char *part) { return !strcmp(part, "water"); }
@@ -84,6 +85,7 @@ static struct {
     uint64_t gpu;
 } seen;
 
+void guest_call(Cpu *c, uint64_t addr) { (void)c; (void)addr; }
 uint64_t game_call(Cpu *c, uint64_t addr, const uint64_t *args, int n) {
     (void)c, (void)n;
     if (addr == MAIN_BASE + FN_VIEW_FIND) return VIEW;

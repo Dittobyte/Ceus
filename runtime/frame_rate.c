@@ -56,6 +56,8 @@
 #define FN_FLD_CAM_UPD   0x193afbcull  // FieldCameraComponent::Update (slot 3, pushes 0xd0 view)
 #define FN_FLD_CAM_PUSH  0x194bfc0ull  // FieldCameraComponentBase_update_and_push
 #define FN_FLD_CAM_GFX   0x194b9b4ull  // FieldCameraComponentBase_get_gfx_camera
+#define FN_CAM_TURN      0x193d16cull  // FieldCameraComponent: the right stick turns the camera, once a tick
+#define FN_CAM_PLACE     0x193e7c0ull  // FieldCameraComponent: pivot, height and distance for a yaw (s0) and its tilt
 // Step 5 object & skeleton/bone smoothing hooks:
 #define FN_MESH_SET_MAT  0x2a3781cull  // mesh_set_world_matrix(mesh, mat4x4*) -> scale+f0, quat+100, pos+110
 #define FN_SKEL_UPDATE   0x2a6ba60ull  // skeleton_update_and_upload(skeleton) -> bones at [skel+0x2a8]
@@ -598,6 +600,8 @@ static void cam_restore_all(bool clear_history) {
     pthread_mutex_unlock(&g_cam_lock);
 }
 
+static bool g_turned;  // this frame I has a newer camera angle than its tick (cam_turn_now)
+
 static void cam_on_gfx_push(uint64_t gfx_cam) {
     uint64_t view = resolve_view_from_gfx_cam(gfx_cam);
     if (!view) return;
@@ -605,6 +609,14 @@ static void cam_on_gfx_push(uint64_t gfx_cam) {
     memcpy(raw, (const void *)(uintptr_t)view, 0xd0);
     if (!atomic_load_explicit(&g_mode, memory_order_relaxed) || frame_rate_is_inter_frame()) {
         if (g_csv_fp) csv_record_cam(raw);
+        if (g_turned && frame_rate_is_inter_frame()) {  // the next tick is blended from what this picture shows
+            pthread_mutex_lock(&g_cam_lock);
+            for (int i = 0; i < g_cam_view_cnt; i++)
+                if (g_cam_views[i].view_addr == view &&
+                    g_cam_views[i].last_tick == atomic_load_explicit(&g_ticks, memory_order_relaxed))
+                    memcpy(g_cam_views[i].cur, raw, 0xd0);
+            pthread_mutex_unlock(&g_cam_lock);
+        }
         return;  // 30 mode or frame I: draw exact finished tick
     }
     uint64_t handle = LD64(view + 0xd0);
@@ -1248,12 +1260,136 @@ static void smooth60_atexit(void) {
 static void hud_clear_all(void);
 static void hud_reproject_all(Cpu *c);
 
+// ---- The camera turns in every picture (CEUS_SMOOTH60_CAM=0: with the world, 30 times a second)
+// The game reads the right stick (the mouse is one too) once a tick. Frame T already shows it: of the tick's turn, the
+// blended picture shows the part up to its own time. But a stick that moves after that waited for the next tick. So
+// before frame I the tick's turn is worked out again from where it began, by the game's own function, with the stick as
+// it is now, and the camera takes the difference for the part of the tick this picture adds (half at 60, 2/3 at 45):
+// the turn of a game that reads the stick once per picture. It is the game's own angle that changes, not only the
+// picture's: the next tick goes on from what the player saw, and throws go where the picture points. A stick at rest or
+// held still changes nothing, not one bit. The camera's wall check has run for the tick and isn't repeated.
+// FieldCameraComponent: +340 pivot, +358 distance, +360 yaw, +364 pitch, +370 look-at instead of angles, +380 input on,
+// +38c/+390 stick, +3e4 moving to another mode, +3f4 rest timer, +3f9 camera reset, +434..+440 how far the stick's turn
+// has built up, +468/+46c distance wanted / kept by walls, +470 it grew, +700 tilt 0..1 (a double: a curve from low to
+// high that also sets height and distance), +dd60 what the curve gave (pivot, +18 distance, +24 pitch).
+typedef struct {
+    uint64_t cam, vt, tick;  // tick 0: none
+    int count;               // turns in this tick (more than one: left alone)
+    float built[4], yaw, turned;
+    double tilt, tilted;
+    bool input;              // (the game takes its input away again at the end of the tick)
+} CamTurn;
+#define MAX_CAM_TURNS 4     // (the village has one field camera, the open areas two)
+static CamTurn g_turns[MAX_CAM_TURNS];
+bool input_rstick_newer(float *x, float *y);  // runtime/hle/input.c
+static bool g_turn_again;  // cam_turn_now calls the game's function itself
+
+static bool cam_every_picture(void) {
+    static _Atomic int on = -1;
+    int v = atomic_load_explicit(&on, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("CEUS_SMOOTH60_CAM");
+        atomic_store_explicit(&on, v = !(e && !strcmp(e, "0")), memory_order_relaxed);
+    }
+    return v;
+}
+
+static inline float ld_f32(uint64_t addr) {
+    uint32_t u = LD32(addr);
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+static inline void st_f32(uint64_t addr, float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    ST32(addr, u);
+}
+static inline double ld_f64(uint64_t a) { double d; memcpy(&d, (const void *)(uintptr_t)a, sizeof d); return d; }
+static inline void st_f64(uint64_t a, double d) { memcpy((void *)(uintptr_t)a, &d, sizeof d); }
+
+static GuestFn g_orig_cam_turn;
+static void hook_cam_turn(Cpu *c) {
+    const uint64_t cam = c->x[0];
+    if (!cam || g_turn_again || frame_rate_is_inter_frame()) {
+        __attribute__((musttail)) return g_orig_cam_turn(c);
+    }
+    CamTurn t = {.cam = cam, .vt = LD64(cam), .tick = atomic_load_explicit(&g_ticks, memory_order_relaxed),
+                 .yaw = ld_f32(cam + 0x360), .tilt = ld_f64(cam + 0x700)};
+    for (int i = 0; i < 4; i++) t.built[i] = ld_f32(cam + 0x434 + 4 * i);
+    t.input = LD8(cam + 0x380) != 0;
+    g_orig_cam_turn(c);
+    t.turned = ld_f32(cam + 0x360) - t.yaw, t.tilted = ld_f64(cam + 0x700) - t.tilt;
+    pthread_mutex_lock(&g_cam_lock);
+    CamTurn *slot = &g_turns[0];  // its own, else the one unused for longest
+    for (int i = 0; i < MAX_CAM_TURNS; i++) {
+        if (g_turns[i].cam == cam) { slot = &g_turns[i]; break; }
+        if (g_turns[i].tick < slot->tick) slot = &g_turns[i];
+    }
+    t.count = slot->cam == cam && slot->tick == t.tick ? slot->count + 1 : 1;
+    *slot = t;
+    pthread_mutex_unlock(&g_cam_lock);
+}
+
+// The stick is now at x, y, and frame I adds `part` of the tick to what the last picture showed
+static void cam_turn_again(Cpu *c, const CamTurn t, float x, float y, float part) {
+    const uint64_t cam = t.cam;
+    if (!t.tick || t.tick != atomic_load_explicit(&g_ticks, memory_order_relaxed) || t.count != 1 || !t.input ||
+        LD64(cam) != t.vt || LD8(cam + 0x370) || LD32(cam + 0x3e4) || LD8(cam + 0x3f9))
+        return;
+    // Everything the two functions write is put back or worked out below
+    float kept[10], dist[2], built[4], rig[10], stick[2];
+    const float yaw = ld_f32(cam + 0x360);
+    const double tilt = ld_f64(cam + 0x700);
+    const uint32_t rest = LD32(cam + 0x3f4);
+    const uint8_t grew = LD8(cam + 0x470), input = LD8(cam + 0x380);
+    for (int i = 0; i < 10; i++) kept[i] = ld_f32(cam + 0x340 + 4 * i), rig[i] = ld_f32(cam + 0xdd60 + 4 * i);
+    for (int i = 0; i < 2; i++) dist[i] = ld_f32(cam + 0x468 + 4 * i), stick[i] = ld_f32(cam + 0x38c + 4 * i);
+    for (int i = 0; i < 4; i++) built[i] = ld_f32(cam + 0x434 + 4 * i), st_f32(cam + 0x434 + 4 * i, t.built[i]);
+    st_f32(cam + 0x360, t.yaw), st_f64(cam + 0x700, t.tilt);
+    st_f32(cam + 0x38c, x), st_f32(cam + 0x390, y), ST8(cam + 0x380, 1);
+
+    GameRegs regs;
+    game_regs_save(c, &regs);
+    g_turn_again = true;
+    c->x[0] = cam;
+    guest_call(c, MAIN_BASE + FN_CAM_TURN);
+    g_turn_again = false;
+    const float more = part * (ld_f32(cam + 0x360) - t.yaw - t.turned);
+    const double up = part * (ld_f64(cam + 0x700) - t.tilt - t.tilted);
+
+    for (int i = 0; i < 4; i++) st_f32(cam + 0x434 + 4 * i, built[i]);
+    for (int i = 0; i < 2; i++) st_f32(cam + 0x468 + 4 * i, dist[i]), st_f32(cam + 0x38c + 4 * i, stick[i]);
+    st_f64(cam + 0x700, fmin(fmax(tilt + up, 0.0), 1.0));
+    c->x[0] = cam;
+    c->v[0] = 0;
+    memcpy(&c->v[0], &(float){yaw + more}, 4);
+    guest_call(c, MAIN_BASE + FN_CAM_PLACE);
+    // The tick moved pivot, pitch and distance on from what the curve gave (walls, slopes): keep that, add the change
+    for (int i = 0; i < 3; i++) st_f32(cam + 0x340 + 4 * i, kept[i] + ld_f32(cam + 0xdd60 + 4 * i) - rig[i]);
+    st_f32(cam + 0x364, kept[9] + ld_f32(cam + 0xdd84) - rig[9]);
+    st_f32(cam + 0x358, fminf(ld_f32(cam + 0x46c), ld_f32(cam + 0x468)));
+    ST32(cam + 0x3f4, rest), ST8(cam + 0x470, grew), ST8(cam + 0x380, input);
+    c->x[0] = cam;
+    guest_call(c, LD64(t.vt + 0x130));  // hands the pose to the graphics camera, whose update runs in frame I too
+    game_regs_restore(c, &regs);
+    g_turned = true;
+}
+
+// Before frame I
+static void cam_turn_now(Cpu *c, float part) {
+    float x, y;
+    if (!input_rstick_newer(&x, &y)) return;
+    for (int i = 0; i < MAX_CAM_TURNS; i++) cam_turn_again(c, g_turns[i], x, y, part);
+}
+
 // ---- hooks
 static GuestFn g_orig_job_graph;
 static bool g_was_map_jump;
 static void hook_job_graph(Cpu *c) {
     extern __thread uint64_t g_blocked_ns;
     Picture p = {.tick = true, .step = FRAME_TICK_UNITS, .blend = 1.0f};
+    float turn_part = 0.0f;
     if (g_csv_fp) g_csv_player_obj = csv_find_player_obj(c);
     if (atomic_load_explicit(&g_mode, memory_order_relaxed)) {
         if (!g_guest_mem) ensure_guest_mem();
@@ -1294,6 +1430,9 @@ static void hook_job_graph(Cpu *c) {
             }
             atomic_fetch_add(&g_inter_frames, 1);
         }
+        // (g_blend is still the last picture's. After a dropped frame I that one showed its whole tick: nothing to add)
+        g_turned = false;
+        turn_part = p.tick || map_jump ? 0.0f : p.blend - frame_rate_blend();
     } else {
         atomic_fetch_add(&g_ticks, 1);
     }
@@ -1301,6 +1440,7 @@ static void hook_job_graph(Cpu *c) {
     atomic_store_explicit(&g_in_inter, !p.tick, memory_order_release);
     atomic_store_explicit(&g_step, p.step, memory_order_release);
     atomic_store_explicit(&g_blend, p.blend, memory_order_release);
+    if (turn_part > 0.0f && g_orig_cam_turn) cam_turn_now(c, turn_part);
     __attribute__((musttail)) return g_orig_job_graph(c);
 }
 
@@ -1419,18 +1559,6 @@ static void hook_vfx_calc(Cpu *c) {
 // 1/2 in 60 mode, 2/3 in 45, 1 and 1 1/3 after a dropped frame I.
 static inline bool step_is_tick(void) { return frame_rate_step_units() == FRAME_TICK_UNITS; }
 static inline float tick_share(void) { return (float)frame_rate_step_units() / FRAME_TICK_UNITS; }
-static inline float ld_f32(uint64_t addr) {
-    uint32_t u = LD32(addr);
-    float f;
-    memcpy(&f, &u, sizeof f);
-    return f;
-}
-static inline void st_f32(uint64_t addr, float f) {
-    uint32_t u;
-    memcpy(&u, &f, sizeof u);
-    ST32(addr, u);
-}
-
 // WaterCurrentTime: main_scene_update adds 1/30 per drawn frame; take off what is too much beforehand.
 static GuestFn g_orig_main_scene;
 static void hook_main_scene(Cpu *c) {
@@ -2150,6 +2278,8 @@ RT_ON_RESET(frame_rate_reset) {
     atomic_store_explicit(&g_last_dropped_i, false, memory_order_relaxed);
     g_pace_slot = g_pace_due = 0;
     g_guest_mem = NULL;  // HLE heap is wiped on reboot
+    memset(g_turns, 0, sizeof g_turns);
+    g_turned = g_turn_again = false;
     atomic_store_explicit(&g_status_chart_obj, 0, memory_order_relaxed);
     atomic_store_explicit(&g_status_chart_tick, 0, memory_order_relaxed);
     pthread_mutex_lock(&g_cam_lock);
@@ -2221,6 +2351,10 @@ void frame_rate_boot(void) {
         int n_hooks = 25;
         if (part_60ths) {
             ok = ok && game_hook(MAIN_BASE + FN_VFX_CALC, hook_vfx_calc, &g_orig_vfx_calc, "smooth60_vfx_calc");
+            n_hooks++;
+        }
+        if (cam_every_picture()) {
+            ok = ok && game_hook(MAIN_BASE + FN_CAM_TURN, hook_cam_turn, &g_orig_cam_turn, "smooth60_cam_turn");
             n_hooks++;
         }
         if (hud_smooth_enabled()) {

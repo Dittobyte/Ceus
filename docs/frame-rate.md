@@ -38,8 +38,23 @@ Drawing the finished tick twice would still look like 30 FPS. Instead, Ceus rend
   - Particle emitters attached to moving objects or bones (reading the unmixed tick bone matrix first so emitter smoothing never double-blends).
   - Particle effect views (moved into the drawing clock slot so effects use the exact same blended camera as the main scene).
   - World-projected 2D HUD icons (mission waypoints, requests, map pins, satchels, Investigate/Talk prompts, enemy HP/vigilance plates, NPC floating speech popups, battle target plates, and the capture reticle: the brackets around a targeted Pokémon and the level mark in them): Ceus tracks each icon's 3D world position, screen-space offset, and optional vertical clamp across consecutive ticks and re-projects active panes against the active 3D perspective camera before 2D layout build and draw on both frame T and frame I (`runtime/hud_smooth.h`). Moving targets blend on frame T (with a `4.0`-unit warp cut) and snap to the exact tick on frame I; the reticle is one pane for every target, so a new target starts over where it is instead of sliding there from the last one; destroyed panes are evicted immediately and all tracked entries clear on map jumps or resets.
-- On **frame I**, Ceus draws the exact finished tick.
+- On **frame I**, Ceus draws the exact finished tick (with the camera turned on by a stick that moved since, see below).
 - Before every frame starts, Ceus restores any blended camera views and skeleton bone buffers back to their exact unmixed tick values. Game logic, physics, and collision always read untouched 30 Hz world state.
+
+### The camera follows the stick in every picture
+
+The world ticks 30 times a second, and the game reads the right stick once a tick. The mouse camera is a right stick to the game, so the same goes for the mouse. Frame T already shows the tick's stick: the blended picture contains the turn up to its own time. Without more, a stick that moved just after the tick would wait for the next frame T: one picture (16.7 ms at 60, 22.2 ms at 45).
+
+So before frame I, `cam_turn_now()` reads the stick again. If it changed, it works out the tick's turn a second time from where it began, by the game's own function (`main+193d16c`: speed setting, inverted axes, dead zone, build-up and run-out included). The camera takes the difference for the part of the tick that frame I adds: 1/2 at 60, 2/3 at 45. That is the turn of a game that reads the stick once per picture.
+
+- It changes the game's own camera angle, not only the picture. The next tick goes on from what the player saw, and its blend starts there, so nothing jumps back.
+- A stick at rest or held still changes nothing: every picture is the same as without it.
+- Only the camera does this. Walking, throws, menus and everything else still read the controller 30 times a second.
+- It leaves out cameras that don't take the stick in that tick (story scenes), a camera moving to another mode or being reset, map loads, and the picture after a dropped frame I.
+- The camera's wall check has run for the tick and isn't repeated. Beside a wall, one picture can show the camera at most half a tick's turn (1.9° at 60) from where the check left it.
+- Replays of `CEUS_RECORD_INPUT` recordings hold what the game read each tick, so the camera can end up turned slightly differently than in the recorded run. `CEUS_SMOOTH60_CAM=0` while recording and replaying avoids it.
+
+`CEUS_SMOOTH60_CAM=0` turns it off.
 
 ### Cut rules
 
@@ -107,6 +122,7 @@ All frame-rate switches are optional developer overrides. None are required for 
 | Variable | Values | What it does |
 |---|---|---|
 | `CEUS_SMOOTH60` | `1`, `45` or `0` | 60, 45 or 30 FPS. Overrides `frame_rate` from `ceus.ini`. Read once at startup; ignored on unsupported platforms. |
+| `CEUS_SMOOTH60_CAM` | `1` (default) or `0` | The camera follows the right stick and the mouse in every picture (`1`), or 30 times a second with the world (`0`). 45 and 60 FPS modes only. Read once at startup. |
 | `CEUS_SMOOTH60_HUD` | `1` (default) or `0` | Enables (`1`, default) or disables (`0`) world-projected 2D HUD icon smoothing in 45 and 60 FPS modes. Read once at startup. |
 | `CEUS_SMOOTH60_LOG` | `1` | Prints `[smooth60]` summary lines every 10 s and lists frame-I component classes on exit. Works in every mode for A/B comparison. Installs counter hooks only when set. |
 | `CEUS_SMOOTH60_NO_DROP` | `1` | Never leaves out frame I. Use for deterministic frame-by-frame screenshot bursts. |

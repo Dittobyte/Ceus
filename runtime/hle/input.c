@@ -1103,6 +1103,26 @@ uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_butto
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
 // NpadFullKeyState / NpadHandheldState / NpadJoy*State share this layout (0x28 bytes):
+// The right stick as it is now: controller, keys, mouse and scripts together (menu: one of ours has the controls)
+static void right_stick(bool menu, int32_t *rx, int32_t *ry) {
+    int32_t mx, my;
+    mouse_stick(&mx, &my);
+    *rx = clamp_axis((menu ? 0 : key_rx + pad_rx + mx) + script_rx), *ry = clamp_axis((menu ? 0 : key_ry + pad_ry + my) + script_ry);
+}
+static _Atomic uint64_t rstick_given;  // the right stick the game last got: x << 32 | y
+
+// frame_rate.c, before an extra picture (45 / 60 FPS): the right stick now, where the game reads it once a tick.
+// False while it is the one the game already has.
+bool input_rstick_newer(float *x, float *y) {
+    int32_t lx = 0, ly = 0, rx, ry;
+    uint64_t b = 0, was = atomic_load_explicit(&rstick_given, memory_order_acquire);
+    right_stick(menu_input_captured() || ceus_settings_key_capture_active(NULL, 0, NULL), &rx, &ry);
+    extern void console_pad_input(uint64_t *, int32_t *, int32_t *, int32_t *, int32_t *);
+    console_pad_input(&b, &lx, &ly, &rx, &ry);
+    *x = (float)rx / 32767.0f, *y = (float)ry / 32767.0f;
+    return rx != (int32_t)(was >> 32) || ry != (int32_t)(uint32_t)was;
+}
+
 // {int64 sampling, u64 buttons, AnalogStick L {x,y}, AnalogStick R {x,y}, u32 attributes}
 static void fill_state(Cpu *c) {
     uint8_t *s = (uint8_t *)(uintptr_t)c->x[0];
@@ -1163,9 +1183,8 @@ static void fill_state(Cpu *c) {
         if (renderer_present_count() < until) b |= 1ull << BTN_PLUS;
     }
     int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx) + script_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly) + script_ly);
-    int32_t mrx, mry;
-    mouse_stick(&mrx, &mry);
-    int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx + mrx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry + mry) + script_ry);
+    int32_t rx, ry;
+    right_stick(menu, &rx, &ry);
     extern void console_pad_input(uint64_t *, int32_t *, int32_t *, int32_t *, int32_t *);
     console_pad_input(&b, &lx, &ly, &rx, &ry);
     {
@@ -1228,6 +1247,7 @@ static void fill_state(Cpu *c) {
     *(int32_t *)(s + 16) = lx;
     *(int32_t *)(s + 20) = ly;
     { extern void input_note_rstick(int32_t ry); input_note_rstick(ry); }
+    atomic_store_explicit(&rstick_given, (uint64_t)(uint32_t)rx << 32 | (uint32_t)ry, memory_order_release);
     *(int32_t *)(s + 24) = rx;
     *(int32_t *)(s + 28) = ry;
     *(uint32_t *)(s + 32) = 1;  // IsConnected
