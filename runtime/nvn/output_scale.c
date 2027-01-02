@@ -182,7 +182,15 @@ static const char *dyn_late(double now, double period, double G, double W) {
     if (at_floor() || cpu_or_disp_bound || (G >= 0 && G + W <= DYN_FIT * period)) {  // nothing lower, CPU/display limited, or GPU has room
         const double from = g_auto.down_from;
         g_auto.down_from = 0;
-        if (!from || dt < 0.95 * g_auto.down_from_dt) return NULL;
+        if (!from || dt < 0.95 * g_auto.down_from_dt) {
+            // Late for another reason than the GPU, and the GPU would fit the next size up as well: go up. Steps up used to
+            // need frames on time, so a place the CPU holds at 30-50 FPS kept the lower resolution (and its blur) for as
+            // long as the player stayed there, with the GPU idle most of the frame.
+            const double r = dyn_grid(g_dyn + DYN_STEP) / g_dyn;
+            if (G < 0 || g_dyn >= 1.0 - 1e-6 || G * r * r + W > DYN_FIT * period) return NULL;
+            g_dyn = dyn_grid(g_dyn + DYN_STEP);
+            return "not the GPU's fault, room for more";
+        }
         g_dyn = from;
         g_auto.up_streak = 0, g_auto.from_floor = false;
         g_auto.wait = fmin(g_auto.wait * 2, DYN_WAIT_MAX);
@@ -362,6 +370,10 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         double f2 = fmin(dw / (1920.0 * wide_test), dh / 1080.0);
         o->vw = 1920.0 * wide_test * f2; o->vh = 1080.0 * f2;
     }
-    o->vx = (dw - o->vw) / 2; o->vy = (dh - o->vh) / 2;
+    // On whole pixels: the image is as many pixels large as its render targets (textures.c rounds their size too), so at
+    // Match display each of its pixels lands on one of the window's. A box at 46.6 pixels, 1266.75 high (Original 16:9 in
+    // a 2252x1360 window) put each between two lines instead, and the linear sampler blurred the whole picture.
+    o->vw = fmax(1, round(o->vw)); o->vh = fmax(1, round(o->vh));
+    o->vx = floor((dw - o->vw) / 2); o->vy = floor((dh - o->vh) / 2);
     o->lines = o->vh > 0 ? base_h * o->sy / o->vh : 1;
 }

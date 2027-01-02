@@ -24,6 +24,9 @@ It looks at the frames of each half second. "Late" means they came on average mo
   display wait holds frames back while the GPU already fits the period) and stays at full resolution immediately instead of probing a lower size.
   On backends without `DynSplit`, if a step down made the frames no faster (less than 5 %), Auto goes back to the size it came from and waits
   at least 24 s and at most about three minutes before trying again, unless the frames get slower still.
+- **Back up while the CPU is the limit:** in a place where frames are late because of the CPU, Auto raises the resolution again as soon as the
+  GPU time it measures says the next step fits (under 75% of a frame). Before, steps up needed frames on time, so a busy village could keep a
+  lower, softer picture although the GPU was mostly idle.
 - **Area-change reset:** `output_scale_on_area_change()` resets Auto resolution to `1.00` and clears backoff and streaks when a map jump finishes,
   so a heavy area never carries a lowered scale or long cooldown into a new area.
 - The first second after a change is not judged. A frame of more than 250 ms (loading) starts the count over. A change of the window's size, the

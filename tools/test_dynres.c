@@ -38,6 +38,7 @@ typedef struct {
     double clock_slow;  // > 0: the GPU clocks down while mostly idle (an iGPU): its times x up to this, at under 60% busy
     double resize_at, lines2;  // > 0: the window's height becomes lines2 then (fullscreen <-> windowed): G's scaling part
                                // and W follow the window's area
+    double cpu_at, cpu;        // > 0: from cpu_at (s) on the CPU needs this long per frame, whatever the GPU does
 } Case;
 
 typedef struct {
@@ -94,6 +95,7 @@ static Result run(const Case *c) {
             clk += (target - clk) * fmin(1.0, p / 1000.0);
         }
         p = fmax(p, 1000.0 / g_rate);
+        if (c->cpu_at > 0 && now > c->cpu_at) p = fmax(p, c->cpu);
         if (c->resize_at > 0 && now > c->resize_at - 3 && now <= c->resize_at) p_before = fmax(p_before, p);
         if (resized && now < c->resize_at + 5 && p > p_before + 1) slow_after++;
         g_prev = g, w_prev = w;
@@ -184,12 +186,19 @@ int main(int argc, char **argv) {
         {"Ceus, 22 ms at native size (fifo)", 4, 17, 1, 1, 0, 120},
         {"Ceus, 22 ms at native size (mailbox)", 4, 17, 1, 0, 0, 120},
         {"Ceus, overload then recovery (fifo)", 4, 17, 1, 1, 0, 240, 0, 40, 2.5, 100},
+        // a heavy stretch (30-60 s) lowers the resolution, then a busy village: the CPU holds 30 of 60 FPS and the GPU is
+        // mostly idle (5 ms at native size). Frames are never on time there, and the picture stayed at the lower size
+        {"CPU-limited after a heavy stretch: back to full size (fifo)", 1, 4, 0.3, 1, 0, 120, 0, 30, 5.0, 60, 0, 1360,
+         0, 0, 0, 58, 33.3},
+        // the same with a GPU that has no room for more: it must stay where it is
+        {"CPU-limited, GPU nearly full as well: no step up (fifo)", 1, 16, 0.3, 1, 0, 120, 0, 0, 0, 0, 0, 1360,
+         0, 0, 0, 40, 33.3},
     };
     int n = sizeof cases / sizeof *cases;
     if (argc < 2) { printf("%d\n", n); return 0; }
     int i = atoi(argv[1]);
-    g_rate = i < 23 ? 60 : 30;
-    g_za_frame_hook = i >= 23;
+    g_rate = i < 23 || i > 25 ? 60 : 30;
+    g_za_frame_hook = i >= 23 && i <= 25;
     Result r = run(&cases[i]);
     // (the floor is 1/3 since the game's scaler is off: the cases that held 30 at 0.50 reach 60 under it)
     // (two changes in the last 60 s: one try a step up, taken back)
@@ -201,6 +210,8 @@ int main(int argc, char **argv) {
         check(near30(r.fps_end) && r.f_end > 0.999 && r.changes_settled >= 2 && r.changes_last60 == 0,
               "Ceus: lower resolution under load and recover");
         break;
+    case 26: check(r.f_end == 1.0 && r.f_min_last60 < 0.95 && r.changes_settled >= 2, "CPU limit: full size again"); break;
+    case 27: check(r.f_end < 0.95 && r.changes_last60 == 0, "CPU limit, full GPU: steady, no step up"); break;
     // (the floor: 1/3 at 4K, 0.50 in a 1080p window - 540 lines)
     case 0: check(r.f_end >= 0.35 && r.fps_end > 58 && r.changes_last60 <= 2, "4K bilinear: 60 under 0.50"); break;
     case 1: check(r.fps_end > 28 && r.f_end < 0.34 && r.changes_settled == 0, "4K FSR: stays at the floor"); break;
