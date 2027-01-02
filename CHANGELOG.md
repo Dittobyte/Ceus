@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.32.7](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.7)
+
+- **Quicker camera at 45 and 60 FPS:** the camera now follows the right stick and the mouse in every picture instead of 30 times a second. Turning responds up to one picture sooner and looks more even. The game world keeps its normal speed.
+- Includes everything from [v0.32.6](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.6).
+
 ## [v0.32.6](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.6)
 
 - **Instant text** shows a whole page of dialogue at once. Turn it on under **Settings → Game**. It starts off and takes effect immediately.
