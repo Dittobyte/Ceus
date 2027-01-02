@@ -36,6 +36,7 @@
 - [Vulkan graphics pipeline library fast-link](vk-gpl.md) — active `VK_EXT_graphics_pipeline_library` fast-link (`CEUS_VK_GPL`, `CEUS_VK_GPL_LTO`), bounded 4-part caches, async LTO upgrade, and `tools/test_vk_gpl.c`
 - [GPU compute ASTC texture decoder](vk-astc.md) — Vulkan compute ASTC LDR decoder (`CEUS_VK_ASTC=auto|gpu|cpu|check`), 32 MiB bounded scratch buffer, CPU fallback, and `tools/test_vk_astc.c`
 - [Runtime performance hooks](perf-hooks.md) — boot/loading spin-yield (`CEUS_PERF_SPIN_YIELD`), interpolated-frame far shadow cascade skip (`CEUS_PERF_SHADOW_SKIP`), opt-in grass density LOD (`CEUS_GRASS_DENSITY_LOD`), and `tools/test_perf_hooks.c`
+- [Depth clamp](depth-clamp.md) — which draws get it, why the ground needs it near the camera, `CEUS_VK_GROUND_CLAMP`, and `tools/test_depth_clamp.c`
 - [Shadows](shadows.md) — GPU-tier shadow defaults, tall-caster depth clamp & near-plane auto-fit, extended shadow distance, optional 4-cascade pipeline (`shadow_cascades` / `CEUS_SHADOW_CASCADES`), and `tools/test_shadows.py`
 - [Pre-HUD SMAA, feedback snapshots, and FSR camera cuts](smaa-and-feedback.md) — `CEUS_SMAA_PRE_HUD`, 3-state feedback snapshot invalidation, FSR 2/3 cutscene cut fixes, and `tools/test_smaa_feedback.c`
 - [Shadows](shadows.md) — sharper shadow maps, GPU-tier defaults, tall-caster depth clamping, and longer shadow distance

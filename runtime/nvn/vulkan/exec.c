@@ -26,6 +26,7 @@
 #include "exec_perf.h"
 #include "vk_post_fix.h"
 #include "vk_fsr2.h"
+#include "depth_clamp.h"
 #include "../renderer.h"
 #include "../pace.h"
 #include "../recolour.h"
@@ -8940,12 +8941,19 @@ static void draw_(CmdRec *r, bool indexed) {
     // also turns off near clipping, and a big mesh with triangles behind the camera spread across the screen as huge
     // dark sheets; but in colour passes onto a square depth target - Pokémon Z-A's sun shadow maps, 1024x1024 x 3
     // cascades drawn with an 8-bit colour target beside: unclamped, the buildings past the nearest cascade's light planes
-    // were clipped from it and their shadows cut off at a line that moved with the player, #43), primitive restart and
-    // the depth / stencil state in the pipeline on Vulkan 1.2 drivers
-    static int noclamp = -1, clamp_color = -1;  // CEUS_VK_NO_DEPTH_CLAMP=1: ignored; CEUS_VK_CLAMP_COLOR=1: in every pass
-    if (noclamp < 0) noclamp = ENV("CEUS_VK_NO_DEPTH_CLAMP") != NULL, clamp_color = ENV("CEUS_VK_CLAMP_COLOR") != NULL;
+    // were clipped from it and their shadows cut off at a line that moved with the player, #43; and for the terrain's two
+    // passes, whose depths must match: depth_clamp.h), primitive restart and the depth / stencil state in the pipeline on
+    // Vulkan 1.2 drivers
+    // CEUS_VK_NO_DEPTH_CLAMP=1: ignored; CEUS_VK_CLAMP_COLOR=1: in every pass; CEUS_VK_GROUND_CLAMP=0: not for the terrain
+    static int noclamp = -1, clamp_color = -1, clamp_ground = -1;
+    if (noclamp < 0) {
+        const char *e = ENV("CEUS_VK_GROUND_CLAMP");
+        clamp_color = ENV("CEUS_VK_CLAMP_COLOR") != NULL, clamp_ground = !e || atoi(e) != 0;
+        noclamp = ENV("CEUS_VK_NO_DEPTH_CLAMP") != NULL;
+    }
     bool square_depth = st.rt.depth && st.rt.depth->width == st.rt.depth->height;
-    uint8_t dclamp = st.depth_clamp && !noclamp && (!pass_ncolor || !pass_depth || square_depth || clamp_color);
+    bool ground = clamp_ground && depth_clamp_ground(pr->hash[0]);
+    uint8_t dclamp = !noclamp && depth_clamp_wanted(st.depth_clamp, pass_ncolor, pass_depth, square_depth, ground || clamp_color);
     uint8_t restart = g_vkc.no_eds2 && st.prim_restart && native && (mode == 3 || mode == 5);  // (as SS_PRE below)
     FixedState fx;
     fixed_state(&fx, vkey.flip_x, vkey.flip_y, native, topo);
