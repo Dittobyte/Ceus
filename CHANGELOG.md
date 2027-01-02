@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.32.3](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.3)
+
+- **Smoother Jubilife Village:** looking towards the Galaxy Team building drops far fewer frames. Ceus repeated a slow settings check for every object it drew, in every area.
+- **Sharper picture:** the 16:9 picture sits on whole pixels in windows and on 16:10 screens, and Auto resolution goes back up when the graphics card has time to spare.
+- **Trees stay put:** trees no longer snap back to where they started in the wind, and big trees stand firm.
+- **Calmer painted world:** grass grows in gradually instead of popping up in a ring, the ground no longer flashes in patches when the camera is low, soil keeps its size on slopes, and there are far fewer floating seeds.
+- **Controllers and 60 FPS:** a resting left stick no longer makes you walk, and the brackets around a targeted Pokémon move with the picture at 45 and 60 FPS.
+- Includes everything from [v0.32.2](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.2).
+
 ## [v0.32.2](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.2)
 
 - **Fix crash when entering the field:** restores the built-in Vulkan lighting shaders (`light_sun.frag`, `light_look.frag`) and clear shaders that were accidentally removed during the 0.32.0 settings cleanup. This fixes "no built-in shader light_sun.frag".
