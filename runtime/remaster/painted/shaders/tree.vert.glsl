@@ -15,6 +15,11 @@ layout(location=4) flat out vec4 blendData;
 invariant gl_Position;
 precise gl_Position;
 
+// A wind clock turned at `rate`. wind.y, wind.z and the gust phase start over after 100 whole turns, so only a
+// rate in steps of .01 meets itself there: any other one jumps (1.15 on a clock that started over after one turn
+// made every branch jolt each 2.5 s). Never multiply a wrapped clock by a rate that has not been through here.
+float turned(float clock,float rate){return clock*(floor(rate*100.+.5)*.01);}
+
 // Shared traveling gust + calm-lull envelope (0..1) coherent across the forest.
 void treeWindEnvelope(vec2 worldXZ,vec2 flow,out float gust,out float lull){
     if(veg.look[30].w>0.){
@@ -63,12 +68,11 @@ void main(){
         p=root+(p-root)*size;
 #endif
     }
-    // Keep CEUS_REMASTER_STILL=1 100% deterministic (sway == 0 at t = 0).
-    float swayActive=(veg.time.x>0.||veg.look[31].x!=0.||veg.wind.y!=0.||veg.wind.z!=0.)?1.:0.;
+    // (CEUS_REMASTER_STILL=1 and a Tree sway of 0 % set every gain below to exactly 0)
     float localH=max(0.,localPos.y);
 #ifndef UNDERGROWTH
     bool prop=world[1].w<0.;
-    if(!prop && LAYER(7) && swayActive>0.){
+    if(!prop && LAYER(7)){
         vec3 origP=p;
         vec2 flow=vec2(cos(veg.wind.w),sin(veg.wind.w));
         vec2 side=vec2(-flow.y,flow.x);
@@ -77,16 +81,22 @@ void main(){
         float calm=mix(.22,1.,lull);
         float treePhase=hash(floor(origin.xz*.5))*6.2831853;
         float seededBoost=world[2].w>0.?1.15:1.;
+        // One stiffness for the whole tree, from its height in metres (remaster_tree_stiffness): 0 small and lively,
+        // 1 massive. Every part, pass and level gets it with the matrix, so nothing can come apart.
+        // ease: what is left of the trunk bend, the branch flex, the leaf flutter and the speed.
+        vec4 ease=mix(vec4(1.),veg.look[11],clamp(world[3].w-1.,0.,1.));
+        float swing=turned(veg.wind.z,ease.w), swing2=turned(veg.wind.z,2.*ease.w);
+        float flex=turned(veg.wind.y,ease.w), flexFast=turned(veg.wind.y,1.15*ease.w), flex2=turned(veg.wind.y,2.*ease.w);
 
         // Tier 1: Trunk & crown primary cantilever bend (all roles, including shadow pass).
         // Strictly pinned at localPos.y <= 0.0 so trunks never slide off game colliders.
-        float trunkAmp=veg.look[31].y*seededBoost;
+        float trunkAmp=veg.look[31].y*seededBoost*ease.x;
         if(localH>0. && trunkAmp>0.){
             const float H=16.;
             float cantilever=pow(clamp(localH/H,0.,1.),2.0);
             float worldH=localH*max(.1,length(basis[1]));
-            float harmonic=sin(veg.wind.z+treePhase)*.32+sin(2.*veg.wind.z-treePhase*.7)*.12;
-            float crossWave=sin(veg.wind.z+treePhase*1.3+1.57)*.24+sin(veg.wind.y+treePhase)*.08*gust;
+            float harmonic=sin(swing+treePhase)*.32+sin(swing2-treePhase*.7)*.12;
+            float crossWave=sin(swing+treePhase*1.3+1.57)*.24+sin(flex+treePhase)*.08*gust;
             float along=(.18+.82*gust)*calm+harmonic*(.35+.65*gust)*calm;
             float across=crossWave*(.30+.70*gust)*calm;
             vec2 trunkXZ=(flow*along+side*across)*(trunkAmp*cantilever);
@@ -103,7 +113,7 @@ void main(){
 
         // Tier 2: Secondary branch / bough flex driven by radial distance from trunk axis.
         // Strictly pinned at localPos.y <= 0.0 so trunk bases stay anchored on colliders.
-        float branchAmp=veg.look[31].w*seededBoost;
+        float branchAmp=veg.look[31].w*seededBoost*ease.y;
         if(localH>0. && branchAmp>0.){
             float radial=length(localPos.xz);
             float heightGate=smoothstep(.25,1.65,localH);
@@ -113,8 +123,8 @@ void main(){
                 vec2 tangentDir=vec2(-radialDir.y,radialDir.x);
                 float limbPhaseA=dot(radialDir,vec2(1.7,-1.3))+localH*.42+treePhase;
                 float limbPhaseB=dot(radialDir,vec2(-1.1,1.9))+localH*.29-treePhase*.7;
-                float flexWave=sin(veg.wind.y*1.15+limbPhaseA)*.60+sin(2.*veg.wind.z+limbPhaseB+gust*2.2)*.40;
-                float bobWave=cos(veg.wind.y*1.15+limbPhaseB+.9)*.62+sin(2.*veg.wind.z-limbPhaseA)*.38;
+                float flexWave=sin(flexFast+limbPhaseA)*.60+sin(swing2+limbPhaseB+gust*2.2)*.40;
+                float bobWave=cos(flexFast+limbPhaseB+.9)*.62+sin(swing2-limbPhaseA)*.38;
                 float limbCalm=mix(.40,1.,lull);
                 float limbGain=branchAmp*limbReach*(.42+.58*gust)*limbCalm;
                 vec2 limbXZ=(flow*(.85*flexWave+.28*gust)+side*(.55*bobWave)+tangentDir*(.38*flexWave))*limbGain;
@@ -128,11 +138,11 @@ void main(){
             float localGust,localLull;
             treeWindEnvelope(root.xz,flow,localGust,localLull);
             float leafCalm=mix(.18,1.,localLull);
-            float ripple=sin(dot(origP,vec3(1.25,.70,.64))-veg.wind.y);
-            float flutter=sin(dot(origP,vec3(2.35,-1.60,1.95))-2.*veg.wind.y);
+            float ripple=sin(dot(origP,vec3(1.25,.70,.64))-flex);
+            float flutter=sin(dot(origP,vec3(2.35,-1.60,1.95))-flex2);
             float gustSigned=2.*localGust-1.;
             float stormEnergy=smoothstep(.35,1.2,veg.wind.x);
-            float leafScale=veg.wind.x*tip*veg.look[9].z*size*(world[2].w>0.?1.35:1.);
+            float leafScale=veg.wind.x*ease.z*tip*veg.look[9].z*size*(world[2].w>0.?1.35:1.);
             float wave=((.24+.38*localGust)*leafCalm
                        +(.42*ripple+.26*flutter*(.45+.55*stormEnergy))*(.28+.72*localGust)*leafCalm
                        +.32*gustSigned*leafCalm)*leafScale;
@@ -170,7 +180,7 @@ void main(){
                           distance(origin,grass.eye.xyz)*100.,grass.time.x,push,weight,glint);
     p+=motion.xzy*.01;
     // Weather-reactive bush lean + rapid storm leaf rustle, strictly pinned at localPos.y <= 0.
-    float bushGain=veg.look[13].x*swayActive;
+    float bushGain=veg.look[13].x;
     if(localH>0. && bushGain>0. && LAYER(7)){
         vec2 flow=vec2(cos(veg.wind.w),sin(veg.wind.w));
         vec2 side=vec2(-flow.y,flow.x);

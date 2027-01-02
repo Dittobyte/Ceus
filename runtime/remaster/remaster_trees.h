@@ -23,6 +23,8 @@ float remaster_trees_weather_wind(int weather);
 void remaster_trees_set_weather(int weather);
 int remaster_trees_weather(void);
 float remaster_tree_sway_scale(void);
+// 0 (small, lively) to 1 (massive, the wood looks still) for a tree this high in the world. After remaster_veg_frame.
+float remaster_tree_stiffness(float metres);
 
 int remaster_falling_leaves(void);
 const RemasterMesh *remaster_tree_mesh(const char *model);  // render thread, borrowed until shutdown

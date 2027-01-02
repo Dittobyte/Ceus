@@ -13,6 +13,7 @@ typedef struct {
     void *bytes;
     int kind;
     int palette;
+    float top;   // highest point in model metres (file models; a seeded tree has its own in TreegenResult)
     int seeded;  // 1 + the seeded kind that replaces this model, 0: the painted file of its name
     VkBuffer buffer[CVM_LEVELS];
     VmaAllocation memory[CVM_LEVELS];
@@ -286,6 +287,11 @@ static VegModel *veg_model(int kind, const char *name) {
         LOG("[remaster] invalid or missing %s, keeping original\n",file);
         return NULL;
     }
+    for (uint32_t i = 0; i < m->mesh.lod[0].vertices; ++i) {
+        float y;
+        memcpy(&y,m->mesh.lod[0].vertex + CVM_STRIDE*i + 4,4);
+        m->top = fmaxf(m->top,y);
+    }
     veg_cpu_bytes += n;
     if (veg_trace) LOG("[remaster] loaded %s levels=%u CPU=%zu bytes\n",file,m->mesh.count,veg_cpu_bytes);
     return m;
@@ -483,6 +489,13 @@ static void veg_emit(VkCommandBuffer cb, const VegDraw *d, unsigned level, unsig
     if (split) rec_CmdDrawIndexed(cb,l->spray,count,l->wood+l->core,0,first);
 }
 
+// The tree's stiffness in the wind for the shader, by its height in the world: 1 + 0 (lively) to 1 (massive) in the
+// last matrix cell, which is 1 for everything else (leaves on the ground, undergrowth, debris). From the whole model,
+// not the level or the part, so wood, crown, shadow and both sides of a level change move as one.
+static void veg_stiffen(float m[16], double top) {
+    m[15] = 1 + remaster_tree_stiffness((float)top * sqrtf(m[4]*m[4] + m[5]*m[5] + m[6]*m[6]));
+}
+
 // One level of a seeded kind: sort the instances by variant, one draw for each.
 static void seeded_draw(VkCommandBuffer cb, const VegDraw *d, unsigned level, float (*world)[16], unsigned n) {
     static float ordered[CVM_MAX_WORLD][16];
@@ -497,6 +510,7 @@ static void seeded_draw(VkCommandBuffer cb, const VegDraw *d, unsigned level, fl
         memcpy(m,world[i],64);
         remaster_variety_move(m,pick[i]);
         m[11] = 2;  // marks a seeded tree for the shader: all its shadow cards cast, and it sways more
+        veg_stiffen(m,seeded[kind].tree[pick[i].variant].source->top);
     }
     VkSpan s = vk_transient_copy(ordered,n*64,16);
     VkDeviceSize offset = s.off;
@@ -533,6 +547,7 @@ static void veg_draw(VkCommandBuffer cb, const VegDraw *d) {
             if (d->model->palette)
                 for (unsigned i = 0; i < n; ++i) world[i][7] = (float)d->model->palette;
             if (d->model->seeded) { seeded_draw(cb,d,k,world,n); continue; }
+            for (unsigned i = 0; i < n; ++i) veg_stiffen(world[i],d->model->top);
             VkSpan s = vk_transient_copy(world,n*64,16);
             VkDeviceSize offset = s.off;
             rec_CmdBindVertexBuffers(cb,1,1,&s.buf,&offset);

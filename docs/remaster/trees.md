@@ -119,7 +119,7 @@ in `tree.vert.glsl` driven by coherent world-space traveling gusts
 1. **Tier 1 — Trunk and crown cantilever bend** (all roles: wood, filler, leaf
    cards, and cast shadows in `REMASTER_PASS == 1`): strictly pinned for
    `localPos.y <= 0` so trunks never slide off game colliders, bending along a
-   `pow(clamp(localPos.y / 16.0, 0.0, 1.0), 1.85)` cantilever with
+   `pow(clamp(localPos.y / 16.0, 0.0, 1.0), 2.0)` cantilever with
    arc-length-preserving vertical drop (`L * (cos(theta) - 1)`). Scenery props
    (logs, stumps, rocks with `world[1].w < 0`) never sway.
 2. **Tier 2 — Secondary branch and bough flex** (all roles and passes): radial
@@ -131,6 +131,38 @@ in `tree.vert.glsl` driven by coherent world-space traveling gusts
    gust-synced lean and storm leaf rustle on top of meadow displacement and
    actor contact pushing.
 
+Every clock in the shader starts over after 100 whole turns. A speed is therefore
+always a multiple of 0.01 and goes through `turned()`, or the trees jolt each time
+a clock starts over.
+
+### Big trees are stiff
+
+Each tree has one stiffness from its height in the world: the highest point of the
+whole model times the scale of its place. Trunk thickness is not used, because all
+seeded trunks are held within 0.52 m. Up to 6 m the stiffness is 0 and the tree
+moves as `sway` says. From 20 m on it is 1 and the wood looks still, with a slow,
+small stir at the ends of the leaf sprays. Between the two it follows a smoothstep,
+so there are no size classes.
+
+`remaster_tree_stiffness` works it out and `veg_stiffen` in `vegetation.inc` puts it
+in the last cell of the instance matrix. Wood, filler, leaf cards, cast shadows and
+all detail levels read that one number, so no part can come loose from another.
+Falling leaves start at the resting crown and do not follow the sway. Undergrowth
+plants have their own shake and are not affected.
+
+Movement to each side of the middle, at the trunk top, the wood of a bough at half
+height, and the leaf card at its end (Tree sway 100%):
+
+| Tree height | Before, sunny | Now, sunny | Now, rainstorm |
+| :--- | :--- | :--- | :--- |
+| 8 m (young) | 6, 16, 17 cm | 6, 15, 16 cm | 9, 26, 26 cm |
+| 15 m (grown) | 19, 26, 28 cm | 6, 9, 10 cm | 11, 15, 16 cm |
+| 24 m (old) | 19, 27, 31 cm | 0.7, 1.9, 2.1 cm | 1.5, 3.2, 3.7 cm |
+
+Seeded young trees are 7 to 12 m high, grown ones 10 to 20 m and old ones 16 to
+24 m, times the scale of the place. `python tools/test_remaster_tree_sway.py
+--report` prints the movement again after a change.
+
 Weather multiplies wind strength via `remaster_trees_weather_wind(weather)`:
 
 | Weather | Multiplier |
@@ -141,12 +173,14 @@ Weather multiplies wind strength via `remaster_trees_weather_wind(weather)`:
 | Rain, Snow | `1.40x` |
 | Rainstorm, Snowstorm | `1.75x` |
 
+A new weather takes a few seconds to reach the trees.
+
 ### Controls and `trees.ini` tunables
 
 - **Tree sway** (`remaster_tree_sway` in **Settings → Remaster**, `0%–300%`,
   step `10%`, default `100%`, live — no restart): scales tree and branch sway
-  amplitude live (`0%` = off, `100%` = calm solid timber, `200%–300%` = wild
-  exaggerated motion).
+  amplitude live (`0%` = off, `100%` = normal, `200%–300%` = exaggerated). It
+  multiplies the movement of every size, so big trees stay calmer than small ones.
 - `CEUS_TREE_SWAY` (float, clamped `[0.0, 4.0]`): optional environment override
   for the global sway multiplier (takes precedence over `remaster_tree_sway`
   when set).
@@ -158,6 +192,11 @@ Weather multiplies wind strength via `remaster_trees_weather_wind(weather)`:
   At runtime `remaster_veg_frame` pipes these into `veg.look[31].y` (trunk),
   `veg.look[31].w` (branch), `veg.wind.x` (leaf flutter), and `veg.look[13].x`
   (undergrowth bush shake).
+- `sway_size = 6 20`: the height in metres up to which a tree is fully lively, and
+  the height from which it counts as massive. The second must be larger.
+- `sway_massive = .04 .08 .45 .55`: what a massive tree keeps of the trunk bend, the
+  branch flex, the leaf flutter and the speed, each from 0 to 1. `1 1 1 1` gives
+  every tree the same gains, as before.
 
 The game adds a rim light where a normal turns away from the camera. Seen
 from below, a crown would be white in the sun and cyan in the shade. For the
@@ -228,7 +267,10 @@ requires no game data and does not measure rendering speed.
 
 To verify the wind-sway vertex shader SPIR-V variants (`REMASTER_PASS = 0, 1, 2`,
 `UNDERGROWTH = 0, 1`, `SEEDED = 0, 1`), weather wind multipliers, `CEUS_TREE_SWAY`,
-and `CEUS_REMASTER_STILL=1` freeze behavior, run:
+and `CEUS_REMASTER_STILL=1` freeze behavior, run the script below. It also compiles
+the real shader as C++ (needs clang) and follows points on trees of 3 to 30 m frame
+by frame: no jump where a clock starts over, when the grass is switched or when the
+weather changes, and no large movement on big trees.
 
 ```sh
 python tools/test_remaster_tree_sway.py

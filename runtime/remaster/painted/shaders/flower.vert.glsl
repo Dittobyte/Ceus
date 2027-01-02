@@ -88,7 +88,8 @@ vec3 flowerWind(vec3 worldPos, vec3 worldRoot, float tip, float localSeed, out f
     float here = dot(cm, vec2(0.032, 0.047)) + localSeed * 6.2831853;
     float ripple = sin(here * 0.25 + gx * 5.27 + gy * 3.1 + blot);
     float flick = (t > 0.0)
-        ? (sin(t * 6.2 + here + fringe) + 0.35 * sin(t * 11.4 - here * 1.5 + blot))
+        // (6.2 and 11.4 rad/s as whole turns per 8192 s, where the clock starts over)
+        ? (sin(t * (8084.0 * 6.2831853 / 8192.0) + here + fringe) + 0.35 * sin(t * (14864.0 * 6.2831853 / 8192.0) - here * 1.5 + blot))
         : 0.0;
     float surge = smoothstep(0.15, 0.85, gust + 0.10 * ripple);
 

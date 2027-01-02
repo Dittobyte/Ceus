@@ -184,7 +184,8 @@ vec3 moveBlade(Meadow m, vec2 p, vec2 root, float above, float tip, float eyeDis
     float ripple  = sin(group_ + xs * 4.8 + y * 2.9 + blot + .45 * stagger);
     float nearFlutter = 1. - smoothstep(600., 1450., eyeDist);
     float flick   = (time > 0.)
-        ? (sin(time * 7.8 + here + fringe) + .35 * sin(time * 14.3 - here * 1.5 + blot)) * nearFlutter
+        // (7.8 and 14.3 rad/s as whole turns per 8192 s, where the clock starts over)
+        ? (sin(time * (10170.*6.2831853/8192.) + here + fringe) + .35 * sin(time * (18645.*6.2831853/8192.) - here * 1.5 + blot)) * nearFlutter
         : 0.;
     float curl    = sin(10.3*xs + 8.9*y + 1.15*fringe);
     float strokes = sin(17.7*xs - 14.1*y + 1.35*curl + .45*here);

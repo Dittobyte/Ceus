@@ -53,7 +53,7 @@ Sub-rows are greyed out while **Graphics remaster** (or their parent part) is of
 | Water vibrance | `remaster_water_vibrance` | 0%–200%, step 5 (70% default) | Water color intensity. | Live | `runtime/remaster/remaster_config.c` |
 | Trees | `remaster_trees` | Original / Painted (default) | Painted scenery tree and shrub meshes. | Live | `runtime/nvn/vulkan/exec.c`, `runtime/nvn/vulkan/vegetation.inc` |
 | Tree density **(restart)** | `remaster_tree_density` | 100%–160%, step 1 (100% default) | Adds solid trees to area placement tables. | Restart | `runtime/remaster/remaster_tree_generate.c` |
-| Tree sway | `remaster_tree_sway` | 0%–300%, step 10 (100% default) | Scales tree and branch wind sway (0% off, 100% calm timber, 200%–300% exaggerated). | Live | `runtime/remaster/remaster_trees.c` |
+| Tree sway | `remaster_tree_sway` | 0%–300%, step 10 (100% default) | Scales tree and branch wind sway (0% off, 100% normal, 200%–300% exaggerated). Big trees always move less than small ones. | Live | `runtime/remaster/remaster_trees.c` |
 | Logs and rocks **(restart)** | `remaster_debris_amount` | 0%–200%, step 5 (100% default) | Adds fallen logs and rocks near trees (small pieces live, solid ones on restart). | Restart | `runtime/nvn/vulkan/debris.inc`, `runtime/remaster/remaster_tree_generate.c` |
 | Flowers | `remaster_flowers` | Original (default) / Painted | Painted meadow and garden flower meshes. | Live | `runtime/nvn/vulkan/flowers.inc`, `runtime/remaster/remaster_flowers.c` |
 | Grass | `remaster_grass` | Original / Painted (default) | Painted grass blades and ground tint. | Live | `runtime/remaster/remaster.c`, `runtime/nvn/vulkan/exec.c` |

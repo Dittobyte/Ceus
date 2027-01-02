@@ -12,7 +12,10 @@ typedef struct {
     float branch;   // Tier 2 secondary branch/bough flex (m)
     float flutter;  // Tier 3 leaf spray flutter multiplier
     float bush;     // Undergrowth bush wind shake multiplier
+    float size[2];     // Height (m) where a tree starts to get stiffer, and where it is massive
+    float massive[4];  // What a massive tree keeps of trunk, branch, flutter and speed
 } TreeSway;
+static TreeSway sway_cfg[3];
 
 static _Atomic int tree_weather = 1;
 
@@ -50,6 +53,40 @@ float remaster_tree_sway_scale(void) {
     }
     float pct = (float)settings_remaster_tree_sway() * 0.01f;
     return fminf(4.0f, fmaxf(0.0f, pct));
+}
+
+// By height, because that is what the eye goes by: the generator's trunks are all held within 0.52 m for the game's
+// colliders, so their thickness says little. Smooth, so two trees of nearly the same size move nearly the same.
+float remaster_tree_stiffness(float metres) {
+    const float *size = sway_cfg[VEG_TREE].size;
+    if (!(size[1] > size[0])) return 0.0f;  // (no look read yet)
+    float t = fminf(1.0f, fmaxf(0.0f, (metres - size[0]) / (size[1] - size[0])));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// A wind clock in radians. It starts over after 100 whole turns, like the gust phase of the grass: then every
+// multiple of .01 of it runs on without a jump (turned() in tree.vert.glsl). `turns` is for the 8192 s of the field
+// clock and has to be a multiple of 100 for the same reason, or everything jumps when that clock starts over.
+static float wind_clock(float seconds, float turns) {
+    return fmodf(seconds * (turns / 8192.0f), 100.0f) * 6.283185307f;
+}
+
+// The travelling gust of the trees, in radians. It is the grass's own phase, so both bend under the same gust, and runs
+// on by itself while the painted grass is off. Turning the grass on or off moves only the offset between the two:
+// going over to the other clock at once would snap every tree to another place. Once a frame.
+static float tree_gust(const float wind[4], float dt, const RemasterGrass *grass) {
+    static double phase, offset;
+    static bool started, shared;
+    const double all = 628.3185307179586;  // 100 turns, like the grass
+    double next = fmod(phase + fmaxf(0.0f, dt) * (double)wind[2] / fmaxf(1.0f, wind[3]) * 6.283185307179586, all);
+    if (grass) {
+        if (!shared) offset = started ? next - grass->blade_shade[3] : 0.0;
+        next = fmod(grass->blade_shade[3] + offset + all, all);
+    }
+    shared = grass != NULL;
+    started = true;
+    phase = next;
+    return (float)phase;
 }
 
 typedef struct {
@@ -174,7 +211,8 @@ static bool read_look(RemasterVegetation *v, TreeSway *sway, int kind, int area)
     char *ini = remaster_asset(kind, false, kind == VEG_TREE ? "trees.ini" : "flowers.ini", 65536, NULL);
     if (!ini) return false;
     *v = (RemasterVegetation){.look={[29]={35,80,140,.10f}},.debug={0,2046},.sun={1,1,1,1},.sky={1,1,1,1}};
-    *sway = (TreeSway){.trunk = 0.30f, .branch = 0.18f, .flutter = 1.00f, .bush = 1.00f};
+    *sway = (TreeSway){.trunk = 0.30f, .branch = 0.18f, .flutter = 1.00f, .bush = 1.00f,
+                       .size = {6.0f, 20.0f}, .massive = {.04f, .08f, .45f, .55f}};
     int section = 0;
     bool ok = true;
     for (char *p = ini, *end; p; p = end) {
@@ -206,6 +244,18 @@ static bool read_look(RemasterVegetation *v, TreeSway *sway, int kind, int area)
             sway->bush    = fminf(4.0f, tmp[3]);
             continue;
         }
+        if (kind == VEG_TREE && !strcmp(key, "sway_size")) {
+            if (sscanf(p + off, "%f %f", sway->size, sway->size + 1) != 2 || !(sway->size[0] >= 0.0f) ||
+                !(sway->size[1] > sway->size[0]) || !isfinite(sway->size[1])) { ok = false; break; }
+            continue;
+        }
+        if (kind == VEG_TREE && !strcmp(key, "sway_massive")) {
+            float *m = sway->massive;
+            if (sscanf(p + off, "%f %f %f %f", m, m + 1, m + 2, m + 3) != 4) { ok = false; break; }
+            for (int j = 0; j < 4; ++j) if (!(m[j] >= 0.0f && m[j] <= 1.0f)) ok = false;
+            if (!ok) break;
+            continue;
+        }
         float *f = field(v,key);
         if (!f) continue;
         if (sscanf(p + off,"%f %f %f %f", f, f+1, f+2, f+3) != 4) { ok = false; break; }
@@ -217,11 +267,11 @@ static bool read_look(RemasterVegetation *v, TreeSway *sway, int kind, int area)
 
 bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *scene, const RemasterGrass *grass) {
     static RemasterVegetation look[3];
-    static TreeSway sway_cfg[3];
     static int loaded[3], last[3];
     int area = (int)scene->time[2];
     if (!scene->time[3] || area < 1 || area > 6) return false;
-    if (last[kind] != area) {
+    bool fresh = last[kind] != area;
+    if (fresh) {
         last[kind] = area;
         loaded[kind] = read_look(&look[kind], &sway_cfg[kind], kind, area);
     }
@@ -237,12 +287,16 @@ bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *sc
     memcpy(v->eye, scene->eye, 12);
     remaster_grass_chest(v->body, &v->look[31][2]);
     if (kind == VEG_TREE) {
-        float weather_gain = remaster_trees_weather_wind(remaster_trees_weather());
+        // The wind rises and drops over seconds: a part of the bend is a steady lean, so a new weather taken over at
+        // once would throw every crown aside in one frame.
+        static float weather_gain;
+        float weather_target = remaster_trees_weather_wind(remaster_trees_weather());
+        if (fresh || still) weather_gain = weather_target;
+        else weather_gain += (weather_target - weather_gain) * (1.0f - expf(-fmaxf(0.0f, scene->time[1]) / 4.0f));
         float sway_scale = still ? 0.0f : remaster_tree_sway_scale();
         float base_wind = 1.0f;
         if (grass) {
             memcpy(v->look[30], grass->wind, 16);
-            v->look[31][0] = still ? 0.0f : grass->blade_shade[3];
             v->wind[0] *= grass->wind[1];
             v->wind[3] = grass->wind[0] * .01745329252f;
             base_wind = fminf(2.5f, fmaxf(0.0f, grass->wind[1] / 0.3f));
@@ -251,13 +305,13 @@ bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *sc
             v->look[30][1] = 0.3f;
             v->look[30][2] = 72.0f;
             v->look[30][3] = 1750.0f;
-            v->look[31][0] = still ? 0.0f : fmodf(v->time[0] * (72.0f * 6.283185307f / 1750.0f), 628.3185307f);
             v->wind[0] *= 0.3f;
             v->wind[3] = 15.0f * .01745329252f;
         }
         v->wind[0] = still ? 0.0f : v->wind[0] * sway_cfg[kind].flutter * weather_gain * sway_scale;
-        v->wind[1] = still ? 0.0f : fmodf(v->time[0] * (3220.f * 6.283185307f / 8192.f), 6.283185307f);
-        v->wind[2] = still ? 0.0f : fmodf(v->time[0] * (1173.f * 6.283185307f / 8192.f), 6.283185307f);
+        v->look[31][0] = still ? 0.0f : tree_gust(v->look[30], scene->time[1], grass);
+        v->wind[1] = still ? 0.0f : wind_clock(v->time[0], 3200.0f);  // 2.6 s a turn
+        v->wind[2] = still ? 0.0f : wind_clock(v->time[0], 1200.0f);  // 6.8 s
         if (!remaster_weather_surfaces_enabled()) {
             memset(v->look[12], 0, sizeof v->look[12]);
         } else if (grass) {
@@ -267,6 +321,7 @@ bool remaster_veg_frame(RemasterVegetation *v, int kind, const RemasterFrame *sc
             remaster_weather_targets(forced ? forced : 1, v->look[12]);
         }
         float drive = still ? 0.0f : base_wind * weather_gain * sway_scale;
+        memcpy(v->look[11], sway_cfg[kind].massive, sizeof v->look[11]);
         v->look[31][1] = sway_cfg[kind].trunk * drive;
         v->look[31][3] = sway_cfg[kind].branch * drive;
         v->look[13][0] = sway_cfg[kind].bush * drive;
