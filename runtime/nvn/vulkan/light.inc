@@ -123,8 +123,16 @@ static NvnTexEntry *light_texture(ShaderInfo *si, uint32_t w, uint32_t h, int *i
 // Before a draw's pass opens. The lighting: HDR colour target, the scene depth and the albedo among its textures, the
 // camera in constant buffer 1 (rows 12..15 the inverse view-projection, 19 the position)
 static void light_note(Prog *pr, uint64_t frame) {
-    bool want_light = remaster_on("light");
-    bool want_shafts = remaster_on("sun_shafts");
+    // Called for every draw, so the switches are read once a frame (a change shows from the next one): remaster_on reads
+    // CEUS_SUN_SHAFTS from the environment, which Windows searches under a lock. Per draw that was a third of the render
+    // thread's work in Jubilife Village, with the features on or off.
+    static uint64_t read_at = ~0ull;
+    static bool want_light, want_shafts;
+    if (read_at != frame) {
+        read_at = frame;
+        want_light = remaster_on("light");
+        want_shafts = remaster_on("sun_shafts");
+    }
     if ((!want_light && !want_shafts) || !pr->fi || !st.rt.ncolor || !st.rt.color[0]) return;
     if (g_cur_fs_hash == LIGHT_LOOK_FS) { light.picture = light.done && light.frame == frame ? st.rt.color[0] : NULL; return; }
     if (light.frame == frame || st.rt.color[0]->format != 0x3f || pr->fi->ntex < 6) return;

@@ -90,7 +90,8 @@ bool settings_remaster_trees(void) { return false; }
 bool settings_remaster_flowers(void) { return false; }
 bool settings_remaster_ground(void) { return false; }
 int settings_remaster_particles(void) { return 0; }
-bool settings_remaster_light(void) { return true; }
+static int light_reads;  // (times a switch was read)
+bool settings_remaster_light(void) { light_reads++; return true; }
 bool settings_remaster_sun_shafts(void) { return false; }
 int settings_water_vibrance(void) { return 100; }
 bool remaster_scene_open(void) { return true; }
@@ -289,13 +290,25 @@ static void test_painterly_sky(void) {
     assert(fabsf(light_pack_haze(100.0f, false) + 4.0f) < 1e-6f);
 }
 
+// light_note runs for every draw: it may read its switches (the environment, slow on Windows) once a frame, not per draw,
+// and must see a change from the next frame on
+static void test_switches_read_once_a_frame(void) {
+    Prog pr = {0};
+    light_reads = 0;
+    for (int draw = 0; draw < 2000; draw++) light_note(&pr, 0);
+    assert(light_reads == 1);
+    for (uint64_t frame = 1; frame <= 10; frame++)
+        for (int draw = 0; draw < 2000; draw++) light_note(&pr, frame);
+    assert(light_reads == 11);
+}
+
 int main(void) {
-    (void)light_note;
     (void)light_apply_pending;
     test_projection();
     test_time_of_day_envelope();
     test_env_switches();
     test_painterly_sky();
+    test_switches_read_once_a_frame();
     printf("C light.inc sun-shafts, painterly sky, packing, and switch checks passed\n");
     return 0;
 }

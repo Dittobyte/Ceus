@@ -27,7 +27,7 @@ When `sun_shafts` is off, the raymarch branch is skipped uniformly (`shaftsStren
 | `remaster_light` (`Settings > Remaster > Light`) | `0` (Original) | Enables Painted light (`Original` / `Painted`). |
 | `CEUS_PAINTERLY_SKY=0\|1` | `1` (when Light is on) | Enables painterly cumulus cloud relief, solar aureole, brooding storm skies, and multi-band alpine aerial perspective inside `light_look`. Set `0` for exact zero effect (reverts to baseline Painted light). |
 | `remaster_sun_shafts` (`Settings > Remaster > Sun shafts`) | `0` (Off) | Enables volumetric sun shafts through tree crowns (independent toggle). |
-| `CEUS_SUN_SHAFTS=0\|1` | unset | Environment override for `remaster_on("sun_shafts")`. |
+| `CEUS_SUN_SHAFTS=0\|1` | unset | Environment override for `remaster_on("sun_shafts")`. The renderer reads it and the two settings once per frame (`light_note`), so a change shows from the next frame. Never read them per draw: on Windows an environment lookup is slow, and a busy view has over 1500 draws. |
 | `CEUS_SUN_SHAFTS_STRENGTH=<0..2>` | `1.0` | Scales sun-shaft intensity (clamped to `[0, 2]`). |
 | `CEUS_LIGHT_STRENGTH=<0..1>` | `1.0` | Scales painted-light blend strength. |
 | `CEUS_LIGHT_DEBUG=<0..7>` | `0` | Selects a diagnostic view (see below). |
