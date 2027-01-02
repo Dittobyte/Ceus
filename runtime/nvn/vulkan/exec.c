@@ -7554,6 +7554,12 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             int gi = b->binding - REMASTER_GROUND_COLOR_BINDING;
             ii[n] = (VkDescriptorImageInfo){ground_tex.sampler, ground_tex.view[gi], VK_IMAGE_LAYOUT_GENERAL};
             w[n].pImageInfo = &ii[n];
+        } else if (p->ground && b->binding == REMASTER_GROUND_CARPET_BINDING) {
+            // (until 0.32.4 nobody wrote this one: the shader read whatever the set's memory held before, and red leaves
+            // flickered over all grass ground on some cards)
+            ii[n] = (VkDescriptorImageInfo){ground_tex.carpet_sampler,
+                ground_tex.carpet_active ? ground_tex.carpet_view : ground_tex.carpet_zero_view, VK_IMAGE_LAYOUT_GENERAL};
+            w[n].pImageInfo = &ii[n];
         } else if ((p->grass && b->binding == REMASTER_GRASS_BINDING) ||
                    (p->vegetation == VEG_TREE && !set && b->binding == REMASTER_UNDERGROWTH_BINDING)) {
             if (!grass_span.buf || grass_seq != vk_pending_seq()) {
@@ -7577,6 +7583,14 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info()
                   : b->binding == XFB_BUFFER_INDEX && xm_draw ? (VkDescriptorBufferInfo){xm_buf, 0, xm_size} : gmem_info();
             w[n].pBufferInfo = &bi[n];
+        } else if (b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+            // A texture of ours that no branch above knows. Left unwritten it is undefined: 0 on one card, another draw's
+            // texture on the next. Black and a log line on all of them.
+            static uint32_t told;
+            if (!(told & 1u << b->binding)) LOG("[remaster] texture binding %u has no texture\n", b->binding);
+            told |= 1u << b->binding;
+            ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL};
+            w[n].pImageInfo = &ii[n];
         } else {
             continue;  // rscale / tint: written below, once the textures (and their scales) are known
         }

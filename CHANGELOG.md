@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.32.5](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.5)
+
+- **No more red flicker on the ground:** red leaves no longer flash over grassy ground, for example after leaving the Galaxy Team building. Fallen leaves now lie only under trees, as intended.
+- Includes everything from [v0.32.4](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.4).
+
 ## [v0.32.4](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.4)
 
 - **Labels in the right place:** in windows that aren't 16:9 (16:10, ultrawide), tilted labels such as "Tasks with unreported data" on the Pokédex no longer slide off what they label, and texts stay on the Pokédex's pages while they turn.

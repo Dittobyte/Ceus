@@ -13,6 +13,7 @@ Checks:
      verifying remaster_ground_load(), remaster_ground_expected_bytes(),
      layer bounds, .cgt integrity, VRAM <= 130 MiB, and rock hash helpers.
   4. Tile sizes: numbers only, never blended by the splat weights (contour rings).
+  5. Every texture of ours that the ground and rock shaders read is written by exec.c's stage_set().
 """
 
 from array import array
@@ -400,8 +401,28 @@ def test_tile_sizes_are_constant():
     print(f"[PASS] {len(tiles)} ground tile sizes are constant across material blends")
 
 
+def test_textures_are_bound():
+    # A declared texture that nobody writes is undefined in Vulkan: 0 on one card, another draw's texture on the next.
+    # The fallen-leaves map was forgotten from 0.32.0 to 0.32.4: red leaves flickered over all grass ground.
+    names = {}
+    for header in ("remaster_ground.h", "remaster_grass.h"):
+        text = (ROOT / "runtime" / "remaster" / header).read_text(encoding="utf-8")
+        names.update({int(n): name for name, n in re.findall(r"#define (REMASTER_\w+_BINDING) (\d+)", text)})
+    source = (ROOT / "runtime" / "nvn" / "vulkan" / "exec.c").read_text(encoding="utf-8")
+    body = source[source.index("static VkDescriptorSet stage_set("):]
+    body = body[:body.index("\n}\n")]
+    used = set()
+    for shader in (GROUND_COMMON, GROUND_FRAG, ROCK_VERT, ROCK_FRAG):
+        used |= {int(n) for n in re.findall(r"binding\s*=\s*(\d+)\s*\)\s*uniform\s+sampler", shader)}
+    assert {28, 29, 30, 31} <= used, f"ground textures not found: {used}"
+    missing = [n for n in sorted(used) if n not in names or names[n] not in body]
+    assert not missing, f"stage_set() never writes texture bindings {missing}"
+    print(f"[PASS] all {len(used)} ground texture bindings are written")
+
+
 def main():
     test_tile_sizes_are_constant()
+    test_textures_are_bound()
     test_glslang()
     test_gpu_ground_and_rock_routing()
     test_c_loader_and_cgt_files()

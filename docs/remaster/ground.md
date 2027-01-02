@@ -136,7 +136,8 @@ and shed richer drifting autumn leaves into the air:
   `remaster_ground` is on. Setting `CEUS_LEAF_CARPET=0` binds a 1x1 zero
   fallback texture to set 1 binding 31 (`groundLeafCarpet`) and disables lawn
   height thinning, guaranteeing exact zero contribution for clean before/after
-  comparison.
+  comparison. From 0.32.0 to 0.32.4 the map was never bound at all: the carpet
+  was missing, or red leaves flickered over all grass ground.
 - **Canopy-litter baking (`remaster_tree_generate.c`)**: At field load,
   `publish_leaf_carpet()` bakes a 512x512 `uint8_t` density map (256 KiB VRAM)
   for all 6 areas (`0..5`) by splatting organic lobed Gaussian discs around
@@ -245,6 +246,10 @@ python tools/test_weather_surfaces.py
 `tools/remaster/test_remaster_ground.py` validates:
 
 - Tile sizes in `ground.frag.glsl` are plain numbers, never blended by weight.
+- Every texture the ground and rock shaders read is written in `stage_set()`
+  (`exec.c`). A forgotten one is undefined in Vulkan, so it can look right on one
+  graphics card and wrong on the next. In the game it reads black and the log
+  says `[remaster] texture binding N has no texture`.
 - Vulkan SPIR-V compilation (`glslangValidator -V`) of `ground.frag.glsl`
   across variants `157`, `161`, and `165` (`REMASTER_GROUND=1`,
   `REMASTER_LEAF=0/1`), `rock.vert.glsl`, and `rock.frag.glsl`.
