@@ -1,6 +1,6 @@
 // Instant text (Game tab, instant_text): a message's whole page is there at once. The game has the speed for it but no
 // way to choose it: its speed tables (main 0x3789380 letters per step, 0x37894b0 steps between) are Slow 1/1, Normal
-// 1/0, Fast 3/0 and a fourth entry, 255/0. We give a message that fourth entry at every step instead of saving it as
+// 1/0, Fast 3/0 (or 2, 2 and 4 letters from the table at 0x378a3d0) and a fourth entry, 255/0. We give a message that fourth entry at every step instead of saving it as
 // the game's Text Speed: nothing of ours gets into the save, and switching off works in the middle of a message,
 // because the step itself ends by putting the message's own speed back (from 0xa5 / 0xa6, which we leave alone).
 //

@@ -5,7 +5,7 @@ description: Show the game's messages all at once instead of letter by letter.
 
 # Instant text
 
-The game's own **Text Speed** goes up to Fast, which still types three letters per step. **Instant text** shows the whole page at once.
+The game's own **Text Speed** goes up to Fast, which still types three or four letters per step. **Instant text** shows the whole page at once.
 
 Turn it on in the pause menu: **Settings**, then the **Game** page (X or ZR goes to the next page), then **Instant text**. It works right away, even for a message that is already on screen.
 
