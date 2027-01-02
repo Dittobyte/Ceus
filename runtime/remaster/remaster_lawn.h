@@ -13,7 +13,7 @@ enum {
 // 32-byte instanced vertex record bound at stream 0 for lawn.vert.glsl.
 typedef struct {
     float pos_scale[4]; // world x, world y, world z, natural blade height scale
-    float norm_edge[4]; // terrain unit normal nx, ny, nz, edge/density taper (0..1)
+    float norm_edge[4]; // terrain normal nx, ny, nz (its length is the tuft's growth, 0..1), edge/density taper (0..1)
 } RemasterLawnInstance;
 
 typedef struct {
@@ -29,7 +29,7 @@ uint64_t remaster_tree_lawn(int area, uint64_t previous, uint8_t *density, float
 // Runtime switch: honors CEUS_UNIVERSAL_GRASS=0/1 override, else remaster_grass && remaster_grass_universal.
 bool remaster_lawn_enabled(void);
 
-// Build world-anchored, frustum-culled near and far blade rings around grass->eye.
+// Build the world-anchored, frustum-culled tufts around grass->eye. Near and far differ only in the index list.
 void remaster_lawn_build(RemasterLawn *out, const RemasterGrass *grass, const float vp[16]);
 
 // Expand lawn.vert.glsl or lawn.frag.glsl with grass_common.glsl and clip defines.

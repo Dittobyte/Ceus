@@ -114,7 +114,7 @@ static float sample_leaf_carpet(const uint8_t *carpet, float x, float z) {
 typedef struct {
     RemasterLawnInstance inst;
     float dist2;
-    bool far_ring;
+    bool low_blades;
 } Candidate;
 
 static void sift_down(Candidate *heap, uint32_t cap, uint32_t i) {
@@ -143,12 +143,37 @@ static void push_candidate(Candidate *heap, uint32_t *count, const Candidate *c)
     }
 }
 
-static void scan_ring(const uint8_t *map, const uint8_t *carpet, const RemasterGrass *g, const float *vp,
-                      float h_extent, float stride, float r_min, float r_max,
-                      bool far_ring, Candidate *heap, uint32_t *count) {
-    if (r_max <= r_min || stride <= 0.05f) return;
+// One lattice at every distance. Two lattices with a seam between them swapped every tuft at 13.5 m: new grass
+// stood up in front of a walking player while grass was already drawn twice as far out. So a tuft has a fixed rank
+// instead. The BASE_SHARE of low ranks is the far meadow and always stands (until the outer fade). The rest is
+// infill, each tuft growing over GROW_SPAN metres of approach, the first ones from INFILL_FAR on and the last ones
+// full at INFILL_NEAR. The band is placed so that the instances drawn stay near the two rings' count.
+#define BASE_SHARE 0.3656f   // (0.52 / 0.86)^2: the density the far ring had
+#define INFILL_NEAR 6.0f
+#define INFILL_FAR 19.0f
+#define GROW_SPAN 6.0f
+#define LOW_BLADES_FROM 12.5f // the shader has narrowed 11 of the 24 blades to nothing by 12 m (roots are 0.26 m out)
+
+// Neighbours get ranks far apart (the R2 sequence), so any share of the lattice is spread evenly and leaves no bare
+// patches. A little noise hides its diagonals.
+static float tuft_rank(int gx, int gz, uint32_t seed) {
+    uint32_t n = (uint32_t)gx * 0xC13FA9A9u + (uint32_t)gz * 0x91E10DA5u + (mix_seed(seed + 6u) >> 2);
+    return (n >> 8) * (1.f / 16777216.f);
+}
+
+// 1 = full size, 0 = not there.
+static float tuft_growth(float rank, float d) {
+    if (rank < BASE_SHARE) return 1.f;
+    float gone = INFILL_FAR - (rank - BASE_SHARE) / (1.f - BASE_SHARE) * (INFILL_FAR - INFILL_NEAR - GROW_SPAN);
+    float t = fminf(1.f, fmaxf(0.f, (gone - d) / GROW_SPAN));
+    return t * t * (3.f - 2.f * t);
+}
+
+static void scan_tufts(const uint8_t *map, const uint8_t *carpet, const RemasterGrass *g, const float *vp,
+                       float h_extent, float stride, float r_max, bool low_quality,
+                       Candidate *heap, uint32_t *count) {
+    if (r_max <= 0.f || stride <= 0.05f) return;
     const float ex = g->eye[0], ey = g->eye[1], ez = g->eye[2];
-    const float r_min2 = r_min * r_min;
     const float r_max2 = r_max * r_max;
     const float jitter = stride * 0.44f;
 
@@ -180,19 +205,20 @@ static void scan_ring(const uint8_t *map, const uint8_t *carpet, const RemasterG
             // Quick radial + frustum block reject.
             float bdx = cx - ex, bdz = cz - ez;
             float bd = sqrtf(bdx * bdx + bdz * bdz);
-            if (bd - blk_r > r_max || bd + blk_r < r_min) continue;
+            if (bd - blk_r > r_max) continue;
             if (!block_visible(vp, cx, cz, blk_r, h_extent)) continue;
 
             for (int gz = bz; gz <= z_end; ++gz) {
                 for (int gx = bx; gx <= x_end; ++gx) {
-                    uint32_t seed = ((uint32_t)gx * 73856093u) ^ ((uint32_t)gz * 19349663u) ^
-                                    (far_ring ? 0x9e3779b9u : 0x517cc1b7u);
+                    uint32_t seed = ((uint32_t)gx * 73856093u) ^ ((uint32_t)gz * 19349663u) ^ 0x517cc1b7u;
+                    float rank = tuft_rank(gx, gz, seed);
+                    if (rank >= BASE_SHARE && (low_quality || bd - blk_r > INFILL_FAR)) continue;
                     float wx = ((float)gx + 0.5f) * stride + (unit(seed + 1u) - 0.5f) * 2.f * jitter;
                     float wz = ((float)gz + 0.5f) * stride + (unit(seed + 2u) - 0.5f) * 2.f * jitter;
 
                     float dx = wx - ex, dz = wz - ez;
                     float h2 = dx * dx + dz * dz;
-                    if (h2 < r_min2 || h2 >= r_max2) continue;
+                    if (h2 >= r_max2) continue;
 
                     float dens = sample_density(map, wx, wz);
                     if (dens < 0.08f) continue;
@@ -203,6 +229,8 @@ static void scan_ring(const uint8_t *map, const uint8_t *carpet, const RemasterG
                     float dy = wy - ey;
                     float d2 = h2 + dy * dy;
                     if (d2 >= r_max2 || d2 < 0.45f * 0.45f) continue;
+                    float grow = tuft_growth(rank, sqrtf(d2));
+                    if (grow <= 0.f) continue;
                     if (!point_visible(vp, wx, wy + 0.25f, wz)) continue;
 
                     // Natural meadow height variation matching normal short grass, tapering smoothly
@@ -232,12 +260,12 @@ static void scan_ring(const uint8_t *map, const uint8_t *carpet, const RemasterG
                     c.inst.pos_scale[1] = wy;
                     c.inst.pos_scale[2] = wz;
                     c.inst.pos_scale[3] = scale;
-                    c.inst.norm_edge[0] = norm[0];
-                    c.inst.norm_edge[1] = norm[1];
-                    c.inst.norm_edge[2] = norm[2];
+                    c.inst.norm_edge[0] = norm[0] * grow;
+                    c.inst.norm_edge[1] = norm[1] * grow;
+                    c.inst.norm_edge[2] = norm[2] * grow;
                     c.inst.norm_edge[3] = edge;
                     c.dist2 = d2;
-                    c.far_ring = far_ring;
+                    c.low_blades = low_quality || d2 >= LOW_BLADES_FROM * LOW_BLADES_FROM;
                     push_candidate(heap, count, &c);
                 }
             }
@@ -286,24 +314,19 @@ void remaster_lawn_build(RemasterLawn *out, const RemasterGrass *g, const float 
     if (fade_end > 44.f) fade_end = 44.f;
     float dens_scale = env_density();
     float inv_sqrt = 1.f / sqrtf(dens_scale);
-    float near_stride = 0.52f * inv_sqrt;
-    float far_stride = 0.86f * inv_sqrt;
-    float split = g->debug[2] < 0.5f ? 0.f : fminf(13.5f, fade_end);
+    float stride = 0.52f * inv_sqrt;
 
     uint32_t total = 0;
-    if (split > 0.5f)
-        scan_ring(density_map, carpet, g, vp, cached_extent, near_stride, 0.f, split, false, heap, &total);
-    if (fade_end > split)
-        scan_ring(density_map, carpet, g, vp, cached_extent, far_stride, split, fade_end, true, heap, &total);
+    scan_tufts(density_map, carpet, g, vp, cached_extent, stride, fade_end, g->debug[2] < 0.5f, heap, &total);
 
     uint32_t near_n = 0, far_n = 0;
     for (uint32_t i = 0; i < total; ++i) {
-        if (heap[i].far_ring) ++far_n;
+        if (heap[i].low_blades) ++far_n;
         else ++near_n;
     }
     uint32_t n_cur = 0, f_cur = near_n;
     for (uint32_t i = 0; i < total; ++i) {
-        if (heap[i].far_ring) out->inst[f_cur++] = heap[i].inst;
+        if (heap[i].low_blades) out->inst[f_cur++] = heap[i].inst;
         else out->inst[n_cur++] = heap[i].inst;
     }
     out->near_count = near_n;

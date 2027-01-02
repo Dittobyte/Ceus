@@ -248,12 +248,18 @@ of normal painted grass.
   hiding grass (plus a 1 m border), steep cliffs, terrain holes, water, dirt
   roads/gravel/sand paths, and protected camp/NPC/item sites are excluded, with
   a smooth height taper along road and rock verges.
-- **Rendering**: `runtime/nvn/vulkan/lawn.inc` injects one two-ring instanced
-  draw (near ring at full 24-blade detail, far ring at widened 13-blade detail,
-  capped at 4,096 instances with nearest-first priority) into the main G-buffer
+- **Rendering**: `runtime/nvn/vulkan/lawn.inc` injects one instanced draw
+  (full 24-blade tufts up to 12.5 m, widened 13-blade tufts beyond, capped at
+  4,096 instances with nearest-first priority) into the main G-buffer
   and depth prepass on the first outdoor terrain or grass draw, skipping shadow
   cascades. Blade grounding evaluates exact terrain tangent planes directly
   from the published heightfield without extra height-map texture fetches.
+- **Distance**: every tuft has one fixed place and a fixed rank. About 37% of
+  the tufts always stand, up to the Grass distance fade. The rest thicken the
+  meadow near the camera: each grows from its own foot over 6 m of approach,
+  the first from 19 m and the last reaching full size at 6 m, so no ring of new
+  grass appears ahead of a walking player. Quality 0 draws only the first 37%.
+  `INFILL_NEAR`, `INFILL_FAR` and `GROW_SPAN` in `remaster_lawn.c` set the band.
 - **Distinct tall hiding grass**: Tall stealth grass (`REMASTER_KIND == 2`)
   remains strictly separate with a darker, richer forest-emerald/teal palette
   (`tall_shade`, `tall_sunny`, `tall_blade` in `grass.ini`), taller height

@@ -235,6 +235,59 @@ int main(void) {
     }
     set_env("CEUS_LEAF_CARPET", NULL);
 
+    // 8. Walking forward must not make grass pop: a tuft keeps its place, and within the outer fade its size changes
+    // by little per step (two lattices with a seam swapped every tuft at 13.5 m). Half density keeps the full circle
+    // (no view) below the cap. Size = blade scale * the normal's length (the growth).
+    memset(g_map, 255, sizeof g_map);
+    g_ver++;
+    set_env("CEUS_LEAF_CARPET", "0");
+    set_env("CEUS_UNIVERSAL_GRASS_DENSITY", "0.5");
+    g.shape[2] = 28.0f;
+    static RemasterLawn walk[2];
+    float worst = 0.0f;
+    g.eye[2] = 500.0f;
+    remaster_lawn_build(&walk[0], &g, NULL);
+    for (int step = 1; step <= 60; ++step) {
+        RemasterLawn *was = &walk[(step - 1) & 1], *now = &walk[step & 1];
+        g.eye[2] = 500.0f + 0.1f * step;
+        remaster_lawn_build(now, &g, NULL);
+        assert(now->near_count + now->far_count < REMASTER_LAWN_CAP);
+        for (int dir = 0; dir < 2; ++dir) { // appeared or grew, then vanished or shrank
+            const RemasterLawn *a = dir ? now : was, *b = dir ? was : now;
+            for (uint32_t i = 0; i < b->near_count + b->far_count; ++i) {
+                const float *p = b->inst[i].pos_scale, *n = b->inst[i].norm_edge;
+                if (hypotf(p[0] - g.eye[0], p[2] - g.eye[2]) > 24.0f) continue;
+                float size = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), before = 0.0f;
+                for (uint32_t j = 0; j < a->near_count + a->far_count; ++j) {
+                    const float *q = a->inst[j].pos_scale, *m = a->inst[j].norm_edge;
+                    if (p[0] != q[0] || p[2] != q[2]) continue;
+                    assert(p[1] == q[1] && p[3] == q[3]);
+                    before = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+                    break;
+                }
+                worst = fmaxf(worst, fabsf(size - before));
+            }
+        }
+    }
+    printf("largest size change of a tuft in a 10 cm step: %.3f\n", worst);
+    fflush(stdout);
+    assert(worst < 0.05f);
+
+    // 9. The densest setting at the longest distance still fits, so the cap never cuts the meadow's far edge in play.
+    set_env("CEUS_UNIVERSAL_GRASS_DENSITY", "1.5");
+    g.shape[2] = 36.0f;
+    g.eye[2] = 500.0f;
+    remaster_lawn_build(&lawn, &g, vp);
+    assert(lawn.near_count + lawn.far_count < REMASTER_LAWN_CAP);
+    set_env("CEUS_UNIVERSAL_GRASS_DENSITY", NULL);
+
+    // 10. Low quality: only the 13-blade tufts that always stand.
+    uint32_t high = (remaster_lawn_build(&lawn, &g, vp), lawn.near_count + lawn.far_count);
+    g.debug[2] = 0.0f;
+    remaster_lawn_build(&lawn, &g, vp);
+    assert(lawn.near_count == 0 && lawn.far_count > 100 && lawn.far_count < high);
+    set_env("CEUS_LEAF_CARPET", NULL);
+
     printf("C universal lawn + leaf-carpet checks passed (near=%u far=%u cap=%u carpet_kept=%u/%u mean=%.3fx)\n",
            lawn.near_count, lawn.far_count, (unsigned)REMASTER_LAWN_CAP,
            heavy_carpet.near_count, open_meadow.near_count, mean_ratio);

@@ -3,7 +3,7 @@
 
 layout(std140, set = 0, binding = 4) uniform View { mat4 viewProjection; };
 layout(location = 0) in vec4 inPosScale; // world xyz, natural blade scale
-layout(location = 1) in vec4 inNormEdge; // terrain normal xyz, edge/density taper (0..1)
+layout(location = 1) in vec4 inNormEdge; // terrain normal xyz (length = growth of the tuft, 0..1), edge/density taper (0..1)
 
 #if !REMASTER_DEPTH
 layout(location = 0) out vec3 colour;
@@ -195,8 +195,9 @@ void main() {
     float slopeKeep = smoothstep(.52, .80, slopeN.y);
     height *= mix(.42, 1., slopeKeep);
 
-    float nearScale = smoothstep(.8, 2.25, d);
-    if (d < 2.25) {
+    // Infill tufts grow out of their own feet the same way, a little with every metre of approach (remaster_lawn.c).
+    float nearScale = smoothstep(.8, 2.25, d) * min(length(inNormEdge.xyz), 1.);
+    if (nearScale < 1.) {
         vec2 nearFoot = tuft[vertex & ~3].xz * 1.45;
         blade.xz = mix(nearFoot, blade.xz, nearScale);
         height *= nearScale;
@@ -217,7 +218,7 @@ void main() {
         motion = moveBlade(m, p.xz * 100., seed, above, tip, d * 100.,
                            grass.time.x, push, weight, glint);
         motion.xy *= mix(reach, 1., min(weight, 1.));
-        if (d < 2.25) motion *= nearScale;
+        if (nearScale < 1.) motion *= nearScale;
         p += motion.xzy * .01;
     }
     p.y -= max(.88, .52 * height) * fade * max(tip, .05);
