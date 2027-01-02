@@ -105,6 +105,13 @@ GroundSample groundSamplePlanar(vec3 worldPos, vec3 dpdx, vec3 dpdy, vec3 baseN,
     vec3 tn;
     float rough;
     groundFetch2D(worldPos.xz, dpdx.xz, dpdy.xz, tileM, layer, dist, ah, tn, rough);
+    // (the relief is pebbles and ripples a few mm high, yet their sides lean up to 79 degrees in the normal map: turned
+    // from the sun they were black specks. Gentle slopes stay as they are, steep ones level off at ~33 degrees)
+    float tilt = length(tn.xy);
+    if (tilt > 1e-4) {
+        tn.xy *= 0.55 * tanh(tilt / 0.55) / tilt;
+        tn.z = sqrt(1.0 - dot(tn.xy, tn.xy));
+    }
     float invXY = inversesqrt(max(baseN.x * baseN.x + baseN.y * baseN.y, 1e-6));
     vec3 T = vec3(baseN.y * invXY, -baseN.x * invXY, 0.0);
     vec3 B = normalize(cross(T, baseN));

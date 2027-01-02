@@ -12,10 +12,12 @@ Checks:
   3. C loader unit test (compiles runtime/remaster/remaster_ground.c with gcc/clang)
      verifying remaster_ground_load(), remaster_ground_expected_bytes(),
      layer bounds, .cgt integrity, VRAM <= 130 MiB, and rock hash helpers.
+  4. Tile sizes: numbers only, never blended by the splat weights (contour rings).
 """
 
 from array import array
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -388,7 +390,18 @@ int main(void) {
         print(f"[PASS] {run.stdout.strip()} (on-disk total {total_mib:.2f} MiB)")
 
 
+def test_tile_sizes_are_constant():
+    # The texture coordinate is the world position (hundreds of metres) over the tile size. A tile that follows the
+    # splat weights changes from pixel to pixel and squeezes dozens of repeats into the blend between two materials.
+    tiles = re.findall(r"\b(\w+Tile)\s*=\s*([^,;]+(?:\([^;]*\))?)", GROUND_FRAG)
+    assert len(tiles) >= 15, f"tile sizes not found: {tiles}"
+    bad = [t for t in tiles if t[0] != "carpetTile" and not re.fullmatch(r"\d+\.\d+", t[1].strip())]
+    assert not bad, f"tile sizes must be constants: {bad}"
+    print(f"[PASS] {len(tiles)} ground tile sizes are constant across material blends")
+
+
 def main():
+    test_tile_sizes_are_constant()
     test_glslang()
     test_gpu_ground_and_rock_routing()
     test_c_loader_and_cgt_files()

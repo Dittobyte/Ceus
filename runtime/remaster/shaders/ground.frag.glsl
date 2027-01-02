@@ -123,6 +123,9 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
     float wCliff = 0.0, wSoil = 0.0, wGravel = 0.0, wSand = 0.0;
     float wMud = 0.0, wSnow = 0.0, wIce = 0.0, wLeaves = 0.0, wMossRock = 0.0;
 
+    // (one tile size per layer and area, never one blended by the splat weights: the coordinate is the world position,
+    // hundreds of metres, over the tile, so a tile that changes from pixel to pixel squeezes dozens of repeats into the
+    // blend - contour rings of squashed pebbles, at a mip level that knows nothing of it)
     float cliffTile = 5.0, soilTile = 2.5, gravelTile = 2.5, sandTile = 3.0;
     float mudTile = 2.5, snowTile = 6.0, iceTile = 6.0, leavesTile = 1.6;
     vec3 cliffTint = vec3(1.0), soilTint = vec3(1.0), gravelTint = vec3(1.0);
@@ -163,7 +166,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         wGravel = wG1 + wG2;
         if (wGravel > 0.001) {
             float tG2 = wG2 / wGravel;
-            gravelTile = mix(2.5, 3.0, tG2);
+            gravelTile = 2.75;
             gravelTint = mix(vec3(0.64, 0.58, 0.50), vec3(0.70, 0.62, 0.52), tG2);
             gravelRoughScale = mix(0.84, 0.95, tG2);
         }
@@ -180,7 +183,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         wCliff = wC4 + wB2;
         if (wCliff > 0.001) {
             float tB2 = wB2 / wCliff;
-            cliffTile = mix(5.0, 4.5, tB2);
+            cliffTile = 4.75;
             cliffTint = mix(vec3(0.98, 0.99, 1.03), vec3(0.88, 0.90, 0.92), tB2);
         }
         float wG1 = first.a * invTotal;
@@ -188,7 +191,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         wGravel = wG1 + wG2;
         if (wGravel > 0.001) {
             float tG2 = wG2 / wGravel;
-            gravelTile = mix(3.0, 1.8, tG2);
+            gravelTile = 2.4;
             gravelTint = mix(vec3(0.95, 0.96, 0.98), vec3(0.76, 0.78, 0.80), tG2);
             gravelRoughScale = mix(1.0, 0.78, tG2);
         }
@@ -210,7 +213,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         wCliff = wC1 + wC2;
         if (wCliff > 0.001) {
             float tC2 = wC2 / wCliff;
-            cliffTile = mix(4.0, 5.0, tC2);
+            cliffTile = 4.5;
             cliffTint = mix(vec3(0.90, 0.91, 0.96), vec3(0.78, 0.80, 0.86), tC2);
         }
         wSoil = first.b * invTotal;
@@ -235,7 +238,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         wCliff = wM2 + wM1;
         if (wCliff > 0.001) {
             float tM1 = wM1 / wCliff;
-            cliffTile = mix(6.5, 3.8, tM1);
+            cliffTile = 5.0;
             cliffTint = mix(vec3(0.80, 0.85, 0.94), vec3(0.70, 0.76, 0.86), tM1);
         }
         cliffFrost = 1.0;
@@ -250,7 +253,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
         wSnow = wSn1 + wSn2;
         if (wSnow > 0.001) {
             float tSn2 = wSn2 / wSnow;
-            snowTile = mix(5.0, 7.5, tSn2);
+            snowTile = 6.0;
             snowTint = mix(vec3(0.98, 0.99, 1.03), vec3(0.95, 0.97, 1.02), tSn2);
         }
         wIce = second.r * invTotal;
@@ -276,7 +279,7 @@ void applyGroundTextures(int area, vec4 first, vec4 second, float total, vec3 dp
     wGravel = wG1 + wG2;
     if (wGravel > 0.001) {
         float tG2 = wG2 / wGravel;
-        gravelTile = mix(2.5, 2.0, tG2);
+        gravelTile = 2.25;
         gravelTint = mix(vec3(0.98, 0.95, 0.90), vec3(0.93, 0.91, 0.88), tG2);
     }
 #elif REMASTER_VARIANT == 157

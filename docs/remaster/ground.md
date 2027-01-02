@@ -43,6 +43,14 @@ rock material.
   its near tile to a rotated 3.0x far tile between 15 m and 40 m, with subtle
   macro tone variation and distance normal attenuation to prevent shimmering in
   motion.
+- **One tile size per layer and area**: where two materials share a layer (the
+  village's two gravels), both use the same tile size. The texture coordinate is
+  the world position over the tile size, so a size blended by the splat weights
+  squeezes dozens of repeats into the blend and draws contour rings of squashed
+  pebbles (0.32.0 to 0.32.2).
+- **Soft relief on flat ground**: planar layers level steep normals off at about
+  33 degrees. Gentle ripples keep their slope, and pebbles get a soft shaded side
+  instead of black specks when the sun is low.
 - **Normal and roughness output**: World-space normals are re-packed into the
   deferred G-buffer's 12-bit octahedral format alongside per-pixel roughness.
   The game's own lighting lights the ground; source textures carry no baked sun
@@ -57,13 +65,13 @@ rock material.
 
 | Array layer | Material | Primary targets | Projection | Near tile |
 | --- | --- | --- | --- | --- |
-| 0 | Cliff & boulder blocks | All area cliffs & mountain faces (~60% base) and loose boulders (~72%), with moss on Fieldlands steep rock and frost dusting on Icelands ledges | Triplanar | 3.8–6.5 m / 4.0 m |
+| 0 | Cliff & boulder blocks | All area cliffs & mountain faces (~60% base) and loose boulders (~72%), with moss on Fieldlands steep rock and frost dusting on Icelands ledges | Triplanar | 4.0–5.0 m / 4.0 m |
 | 1 | Dirt path & soil | Fieldlands `soil01`/`soil02`, Highlands `soil01`, Icelands `ground02`, Village sub-area soils | Planar | 2.2–2.5 m |
-| 2 | Gravel & scree | Village `gravel01`/`gravel02`, Fieldlands `gravel01`, Mirelands `gravel01`/`gravel02`, Coastlands `gravel01`/`gravel02`, Highlands `gravel01`/`gravel02`, Icelands `ground01` | Planar | 1.8–3.0 m |
+| 2 | Gravel & scree | Village `gravel01`/`gravel02`, Fieldlands `gravel01`, Mirelands `gravel01`/`gravel02`, Coastlands `gravel01`/`gravel02`, Highlands `gravel01`/`gravel02`, Icelands `ground01` | Planar | 2.2–2.75 m |
 | 3 | Sand | Coastlands `sand01` (unchanged brightness) & damp `beach01`, Village `sand01`/`sand03` | Planar | 3.0 m |
-| 4 | Cliff combined & basalt | All area cliffs (~40% steep stretches), loose boulders (~28%), Coastlands volcanic `lava01` | Triplanar / Planar | 3.8–6.5 m / 4.5 m |
+| 4 | Cliff combined & basalt | All area cliffs (~40% steep stretches), loose boulders (~28%), Coastlands volcanic `lava01` | Triplanar / Planar | 4.0–5.0 m / 4.5 m |
 | 5 | Wet mud & damp earth | Mirelands `mud01`, Highlands `soil02` | Planar | 2.5 m |
-| 6 | Packed snow & drifts | Highlands `snow01`, Icelands `snow01`/`snow02`, alpine rock snow caps | Planar | 5.0–7.5 m |
+| 6 | Packed snow & drifts | Highlands `snow01`, Icelands `snow01`/`snow02`, alpine rock snow caps | Planar | 6.0–6.5 m |
 | 7 | Glacial ice | Icelands `ice` (glossy fractured ice, roughness ~0.20–0.28), Icelands ice outcrops | Planar / Triplanar | 6.0 m / 4.5 m |
 | 8 | Fallen leaf litter | Fieldlands `leaves01`, Mirelands `leaves01`, Village sub-area `leaves01` | Planar | 1.5–1.6 m |
 
@@ -236,6 +244,7 @@ python tools/test_weather_surfaces.py
 
 `tools/remaster/test_remaster_ground.py` validates:
 
+- Tile sizes in `ground.frag.glsl` are plain numbers, never blended by weight.
 - Vulkan SPIR-V compilation (`glslangValidator -V`) of `ground.frag.glsl`
   across variants `157`, `161`, and `165` (`REMASTER_GROUND=1`,
   `REMASTER_LEAF=0/1`), `rock.vert.glsl`, and `rock.frag.glsl`.
