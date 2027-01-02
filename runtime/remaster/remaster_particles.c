@@ -84,6 +84,47 @@ unsigned remaster_particles_resolve_flowers(int area, const float eye[3], bool h
     return has_patch ? default_flower_sources(area, eye, out_flowers, max_flowers) : 0;
 }
 
+static bool same_flower(const float *a, const float *b) {
+    return a[0] == b[0] && a[2] == b[2];  // (a spot's height and colour change with the tufts that share it)
+}
+
+unsigned remaster_particles_place_flowers(float slot[][4], unsigned used, const float pick[][4], unsigned n, float step) {
+    if (n > PARTICLE_FLOWERS) n = PARTICLE_FLOWERS;
+    if (!used && !n) return 0;
+    unsigned uses[PARTICLE_FLOWERS] = {0};  // slots per picked flower
+    int of[PARTICLE_FLOWERS];               // the slot's flower in the pick, or -1
+    for (unsigned i = 0; i < PARTICLE_FLOWERS; i++) {
+        of[i] = -1;
+        if (!used) memset(slot[i], 0, sizeof slot[i]);
+        else for (unsigned k = 0; k < n && of[i] < 0; k++)
+            if (same_flower(slot[i], pick[k])) of[i] = (int)k, uses[k]++;
+    }
+    // All slots are always in use, few flowers share them: the number of petals stays the same.
+    unsigned most = n ? (PARTICLE_FLOWERS + n - 1) / n : 0;
+    bool lit = false;
+    for (unsigned i = 0; i < PARTICLE_FLOWERS; i++) {
+        float fade = (slot[i][3] - (int)slot[i][3]) / .9f;
+        bool keep = of[i] >= 0 && uses[of[i]] <= most;
+        if (of[i] >= 0 && !keep) uses[of[i]]--;
+        fade = approach(fade, keep ? 1.f : 0.f, step);
+        if (!keep && fade <= 0.f && n) {
+            unsigned k = 0;
+            for (unsigned j = 1; j < n; j++) if (uses[j] < uses[k]) k = j;
+            uses[k]++;
+            memcpy(slot[i], pick[k], sizeof slot[i]);
+            fade = used ? 0.f : fminf(1.f, step);
+        }
+        slot[i][3] = (float)(int)slot[i][3] + .9f * fade;
+        lit |= fade > 0.f || n;
+    }
+    return lit ? PARTICLE_FLOWERS : 0;
+}
+
+float remaster_particles_clock_fade(float time) {
+    float left = fminf(time, 8192.f - time);
+    return fminf(1.f, fmaxf(0.f, left * .5f));
+}
+
 // Known waterfall foot zones per area (populated from terrain/placement or area defaults).
 // Waterfalls only emit when within 65 m of the camera.
 static unsigned fill_waterfalls(int area, const float eye[3], float out[][4], unsigned cap) {
@@ -306,6 +347,7 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
         s->splash_dist = s->step_dist = 0.0f;
         s->splash_active_until = s->step_active_until = -1.0f;
         s->has_last_player = false;
+        s->flower_slots = 0;
         s->revision = view->revision;
         s->area = area;
     }
@@ -345,7 +387,7 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
     f->options[0] = (changed || still) ? target : approach(f->options[0], target, dt * 2.f);
     f->options[1] = 18.f;
     f->options[2] = 28.f;
-    f->options[3] = 1.f;
+    f->options[3] = still ? 1.f : remaster_particles_clock_fade(v->time[0]);
 
     f->env[0] = (float)area;
     f->env[1] = (float)view->time_zone;
@@ -408,8 +450,10 @@ unsigned remaster_particles_prepare(ParticleState *s, const RemasterVegetation *
     }
 
     // Populate flower sources (prefers real recorded decorative flowers, falls back to meadow heuristic).
-    unsigned n_flowers = remaster_particles_resolve_flowers(area, v->eye, has_patch,
-                                                            s->sources.flower, PARTICLE_FLOWERS, NULL);
+    float picked[PARTICLE_FLOWERS][4];
+    unsigned n_picked = remaster_particles_resolve_flowers(area, v->eye, has_patch, picked, PARTICLE_FLOWERS, NULL);
+    unsigned n_flowers = s->flower_slots = remaster_particles_place_flowers(
+        s->sources.flower, s->flower_slots, picked, n_picked, still ? 1.f : dt * 2.f);
     unsigned n_falls = fill_waterfalls(area, v->eye, s->sources.waterfall, PARTICLE_WATERFALLS);
 
     // Ambient slots layout (fixed upper limit, scaled by options.x in VS):

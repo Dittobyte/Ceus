@@ -270,7 +270,45 @@ static void test_spot_pool_and_petal_spawning(void) {
     CHECK(remaster_flowers_spot_count() == 0, "area change must clear previous spots");
 }
 
+// Petals take their flower from a slot. While the camera walks past a row of flowers the pick changes order every few
+// frames: a slot may only change flowers while faded out, and every flower in reach ends up with a slot.
+static void test_petal_sources_stay(void) {
+    float slot[PARTICLE_FLOWERS][4], was[PARTICLE_FLOWERS][4], pick[PARTICLE_FLOWERS][4];
+    unsigned used = 0, moved = 0, jumped = 0;
+    for (int t = 0; t < 60 * 20; t++) {
+        float x = t * .05f;  // 3 m/s at 60 Hz
+        unsigned n = 0;
+        for (int i = 0; i < 40; i++) {
+            float fx = (float)((i * 17) % 40) * 1.5f;  // (not in order)
+            if (fabsf(fx - x) > 12.f) continue;
+            unsigned k = n++;
+            while (k && fabsf(pick[k - 1][0] - x) > fabsf(fx - x)) { memcpy(pick[k], pick[k - 1], sizeof *pick); k--; }
+            pick[k][0] = fx; pick[k][1] = 1; pick[k][2] = 2; pick[k][3] = (float)(i & 3);
+        }
+        memcpy(was, slot, sizeof was);
+        unsigned before = used;
+        used = remaster_particles_place_flowers(slot, used, pick, n, 2.f / 60.f);
+        for (unsigned i = 0; before && i < used; i++) {
+            if (slot[i][0] == was[i][0]) continue;
+            moved++;
+            if (was[i][3] - floorf(was[i][3]) > .04f || slot[i][3] - floorf(slot[i][3]) > .04f) jumped++;
+        }
+        for (unsigned k = 0; t % 60 == 59 && k < n; k++) {
+            bool has = fabsf(pick[k][0] - x) > 9.f;  // (just came into reach: still fading in)
+            for (unsigned i = 0; i < used; i++) has |= slot[i][0] == pick[k][0];
+            CHECK(has, "flower at %.1f has no slot", pick[k][0]);
+        }
+    }
+    CHECK(used == PARTICLE_FLOWERS && moved > 20, "slots must follow the camera (%u used, %u moves)", used, moved);
+    CHECK(!jumped, "%u petal sources changed flowers in plain view", jumped);
+    for (int t = 0; t < 60; t++) used = remaster_particles_place_flowers(slot, used, NULL, 0, 2.f / 60.f);
+    CHECK(!used, "no flowers left: no slots in use");
+    CHECK(remaster_particles_clock_fade(0) == 0 && remaster_particles_clock_fade(8191.999f) < .01f &&
+          remaster_particles_clock_fade(4000) == 1, "particles must be gone where the clock wraps");
+}
+
 int main(void) {
+    test_petal_sources_stay();
     printf("Testing Ceus painted flowers (PR #97)...\n");
     test_procedural_meshes();
     test_deterministic_variety();

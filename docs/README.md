@@ -59,7 +59,7 @@
 - [Painted light](remaster/light.md) — cool shade, golden low sun, layered distance: setting, test switches, limits
 - [Ambient occlusion](remaster/ambient-occlusion.md) — the game's own corner shadows, switched on by a setting
 - [Undergrowth](remaster/undergrowth.md) — woodland plants, settings and model generation
-- [Ambient particles](remaster/particles.md) — seeds, fireflies, falling leaves, splashes and their slider
+- [Ambient particles](remaster/particles.md) — seeds, fireflies, falling leaves, splashes and their slider, and `tools/test_remaster_particles.py`
 - [Ground and rocks](remaster/ground.md) — painted soil, cliffs, boulders and the texture packs
 - [Painted grass](remaster/grass.md) — mesh replacement, area palettes, leaf packing and offline tests
 - [Water](remaster/water.md) — water remaster notes

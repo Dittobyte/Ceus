@@ -13,7 +13,7 @@ The graphics remaster includes a unified ambient particle system that adds subtl
 ## Effects
 
 ### Regional Atmosphere
-- **Obsidian Fieldlands:** Fluffy dandelion seeds drifting over meadows in the grass wind; tiny warm sunlit motes under trees in clear daylight (visible against the light).
+- **Obsidian Fieldlands:** A few dandelion seeds drifting over meadows in the grass wind (about 7 on screen by day at 100%, 2 or 3 at night, none within 4.5 m of the camera; Jubilife Village has the same seeds, fewer still); tiny warm sunlit motes under trees in clear daylight (visible against the light).
 - **Crimson Mirelands:** Soft low mist drifting over wet ground; sparse, calm mud bubbles that swell and pop.
 - **Cobalt Coastlands:** Fine salty spray drifting inland along the shoreline wave band; fine sand skimming along beaches in the wind.
 - **Coronet Highlands:** Wind-blown dust and small grass bits sweeping along ridges and slopes.
@@ -42,6 +42,27 @@ The graphics remaster includes a unified ambient particle system that adds subtl
   - In-game night field scene (`3,072` instances, view-cone density): **`0.012 ms` GPU** (`0.011–0.012 ms`) and **`0.062 ms` CPU** (`0.039–0.077 ms`) at **100%** (prior daytime `2,304`-instance baseline: `0.011 ms` GPU / `0.014 ms` CPU at 100%, `0.016 ms` GPU / `0.013 ms` CPU at 200%).
   - Standalone worst-case stress benchmark (`64` shedding deciduous trees + all ambient, splash, and footstep slots = `14,592`+ instances): **`0.120 ms` GPU p50** at **100%**; **`0.224 ms` GPU p50** at **200%**.
   - At **`0%`**: no pipeline, buffers, or draws are created or submitted (`0.000 ms`).
+
+## Checking the seeds and the motion
+
+```sh
+python tools/test_remaster_particles.py           # checks
+python tools/test_remaster_flowers.py             # petal sources and the clock's wrap, among others
+python tools/test_remaster_particles.py --print   # shows the numbers
+python tools/test_remaster_particles.py --print --shader old.vert.glsl --falling old_falling.inc  # another version
+```
+
+The test compiles the seed code of `particles.vert.glsl` as C++ (it needs `g++` or `clang++`, or `CXX`) and counts what a camera sees over a minute, from eight places and directions. It prints the seeds on screen, how many stand out, the tallest in pixels at 1080p, the nearest in metres and their total ink, and covers day, night, the village, 50%, 200%, 0%, storms, and the clock steps of 30, 45 and 60 FPS. Its ground is flat and empty, so the game, where grass and trees hide some, shows fewer. It does not run the fragment shader.
+
+It then follows every ambient particle for two minutes at 60 Hz in each area with a camera that walks and turns, and counts particles that jump more than 0.5 m, appear or vanish in one frame, or slide back against the wind while they can be seen. The falling leaves of `falling.inc` are followed the same way. All must be 0. What keeps it so:
+
+- Every life ends faded out, and every cell or square around the camera is faded out before it changes sides.
+- A gust adds a bounded push (`driftTime`). It never scales the whole distance travelled, or old particles slide back as it passes.
+- Each petal source keeps its slot, and changes flowers only while faded out (`remaster_particles_place_flowers`).
+- All particles fade out for 2 s on each side of the field clock's restart, every 8,192 s (2 h 16 min).
+- The gust phase wraps after 100 turns, and all its factors have two decimals, so that wrap does not show. Keep it so.
+
+Seeds are a function of the remaster clock and the place only: nothing is spawned or stored, so they cannot pile up, and painted grass and flowers do not add any. To make them denser or thinner change `seedProb`, not `maxN` (a lower `maxN` empties whole strips of the meadow).
 
 ## Known Limits
 

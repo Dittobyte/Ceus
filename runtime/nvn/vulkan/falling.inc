@@ -1,3 +1,5 @@
+#include "../../remaster/remaster_particles.h"
+
 // One 64 px mask per species in the previously empty bottom strip of the leaf atlas.
 // Leaves fall from the largest leaf groups of seeded oak, slim, birch, round, rowan,
 // spire, and conifer crowns, tinted per biome through tree.frag.glsl's palette channel.
@@ -92,6 +94,7 @@ static void fall_prepare(void) {
     float gust_phase = still ? 0.f : scene->look[31][0];
     float wind_gain = still ? 0.45f : fminf(2.2f, fmaxf(0.30f, scene->look[30][1] / 0.3f));
     float gk = 628.31853f / gust_size;
+    float clock_fade = still ? 1.f : remaster_particles_clock_fade(clock);
     unsigned total = 0;
 
     for (size_t i = 0; i < n && total < FALL_MAX; i++) {
@@ -136,13 +139,16 @@ static void fall_prepare(void) {
             float gswell = sinf(1.41f * gx - 0.91f * gy + 1.3f * gwarp);
             float gust = fminf(1.f, fmaxf(0.f, 0.5f + 0.16f * gwarp + 0.34f * gswell));
 
-            float drift = (5.f + 12.f * fall_rand(&seed)) * (0.72f + 0.62f * gust) * (0.72f + 0.42f * wind_gain);
+            float drift = (5.f + 12.f * fall_rand(&seed)) * 1.03f * (0.72f + 0.42f * wind_gain);
             float phase = 6.2831853f * fall_rand(&seed);
             float arc = sinf(3.141593f * u);
             float flutter = (0.58f + 0.52f * gust) * sinf(phase + u * 19.f) * arc
                           + 0.22f * gust * cosf(phase * 1.7f + u * 31.f) * arc;
-            x += dx * drift * u - dz * flutter;
-            z += dz * drift * u + dx * flutter;
+            // The gust pushes an airborne leaf a little ahead. It must not scale the whole way: the leaf slid back as the
+            // gust passed, for metres, even lying on the ground.
+            float way = drift * (u + 0.2f * (gust - 0.5f) * arc);
+            x += dx * way - dz * flutter;
+            z += dz * way + dx * flutter;
 
             float floor_y, normal[3];
             if (!remaster_tree_ground(x, z, &floor_y, normal) || y <= floor_y + .3f) continue;
@@ -154,10 +160,9 @@ static void fall_prepare(void) {
             if (dist > 38.f) continue;
 
             float size = (.11f + .095f * fall_rand(&seed)) * fminf(1.f, (38.f - dist) * .2f);
-            size *= fminf(1.f, 20.f * fminf(age, 1.f - age));
+            size *= fminf(1.f, 20.f * fminf(age, 1.f - age)) * clock_fade;
             float palette = fall_palette(kind, family, area, fall_rand(&seed));
-            float spin_rate = 13.f + 6.f * gust;
-            float theta = phase + u * spin_rate;
+            float theta = phase + u * 16.f + 0.8f * (gust - 0.5f) * arc;
             float tilt = 1.5707963f + cosf(theta * 2.3f + gust * 1.4f) * (1.25f + 0.25f * gust) * fminf(1.f, (1.f - u) * 10.f);
             float cs = cosf(theta), sn = sinf(theta), ct = cosf(tilt), st = sinf(tilt);
 
