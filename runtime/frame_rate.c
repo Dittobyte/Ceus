@@ -77,6 +77,8 @@
 #define FN_MSGPOP_POS      0x1344e20ull  // PopupMessageView floating speech popup position
 #define FN_BATTLE_HUD_POS1 0x10d8a60ull  // battle_top_02 target plate position
 #define FN_BATTLE_HUD_POS2 0x10da1f0ull  // battle_top_03 target plate position
+#define FN_RETICLE_POS     0x247e4dcull  // capture reticle(view, vec3* screen): places pane_N_lock, the brackets
+#define FN_RETICLE_LV_POS  0x247e530ull  // the same for pane_N_difficulty, its second part
 #define FN_PANE_DTOR       0x01429fcull  // nn::ui2d::Pane destructor / Finalize
 #define FN_VIEW_FIND       0x2a11e64ull  // ViewManager::FindView(vm, &hash)
 #define STR_FABH_VIEW      0x37d530full  // "FabhView"
@@ -1790,6 +1792,7 @@ typedef struct {
     uint64_t tick;
     float wpos[3];
     float sx, sy;
+    uint64_t src;  // where the caller keeps wpos (hook_reticle)
 } TlsW2S;
 
 static __thread TlsW2S g_tls_w2s;
@@ -1813,12 +1816,12 @@ static void hud_clear_all(void) {
     pthread_mutex_unlock(&g_hud_lock);
 }
 
-static void hud_record_pane(uint64_t pane, uint64_t tk, const float wpos[3],
+static void hud_record_pane(uint64_t pane, uint64_t subject, uint64_t tk, const float wpos[3],
                             float off_x, float off_y, bool has_clamp_y,
                             float min_y, float max_y) {
     if (!pane) return;
     pthread_mutex_lock(&g_hud_lock);
-    hud_smooth_record(&g_hud_table, pane, tk, wpos, off_x, off_y, has_clamp_y, min_y, max_y);
+    hud_smooth_record(&g_hud_table, pane, subject, tk, wpos, off_x, off_y, has_clamp_y, min_y, max_y);
     atomic_store_explicit(&g_hud_active, g_hud_table.count, memory_order_release);
     pthread_mutex_unlock(&g_hud_lock);
 }
@@ -1842,12 +1845,12 @@ static uint64_t find_pane_by_hash(uint64_t wrapper, uint64_t hash) {
     return 0;
 }
 
-static void hud_record_from_w2s(uint64_t pane, uint64_t tk) {
+static void hud_record_from_w2s(uint64_t pane, uint64_t subject, uint64_t tk) {
     if (!pane) return;
     float off_x = ld_f32(pane + 0x30) - (g_tls_w2s.sx - 960.0f);
     float off_y = ld_f32(pane + 0x34) - (540.0f - g_tls_w2s.sy);
     if (isfinite(off_x) && isfinite(off_y) && fabsf(off_x) < 1920.0f && fabsf(off_y) < 1080.0f)
-        hud_record_pane(pane, tk, g_tls_w2s.wpos, off_x, off_y, false, 0.0f, 0.0f);
+        hud_record_pane(pane, subject, tk, g_tls_w2s.wpos, off_x, off_y, false, 0.0f, 0.0f);
 }
 
 static void hud_reproject_all(Cpu *c) {
@@ -1894,7 +1897,8 @@ static void hook_world_to_screen(Cpu *c) {
         __attribute__((musttail)) return g_orig_world_to_screen(c);
     }
     float wpos[3];
-    memcpy(wpos, (const void *)(uintptr_t)c->x[0], sizeof wpos);
+    const uint64_t src = c->x[0];
+    memcpy(wpos, (const void *)(uintptr_t)src, sizeof wpos);
     g_orig_world_to_screen(c);
     uint64_t lo = (uint64_t)c->v[0];
     uint32_t bx = (uint32_t)lo, by = (uint32_t)(lo >> 32);
@@ -1909,6 +1913,7 @@ static void hook_world_to_screen(Cpu *c) {
         g_tls_w2s.wpos[2] = wpos[2];
         g_tls_w2s.sx = sx;
         g_tls_w2s.sy = sy;
+        g_tls_w2s.src = src;
     } else {
         g_tls_w2s.valid = false;
     }
@@ -1931,7 +1936,7 @@ static void hook_qicon_upd(Cpu *c) {
                 float max_y = ld_f32(icon + 0xc0);
                 float min_y = ld_f32(icon + 0xc4);
                 uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
-                hud_record_pane(pane, tk, wpos, 0.0f, 0.0f, has_clamp_y, min_y, max_y);
+                hud_record_pane(pane, 0, tk, wpos, 0.0f, 0.0f, has_clamp_y, min_y, max_y);
             }
         }
     }
@@ -1964,7 +1969,7 @@ static void hook_fabh_pos(Cpu *c) {
                 uint8_t idx = LD8(idx_ptr);
                 if (idx >= 2) idx = 0;
                 uint64_t pane = LD64(fabh_view + 0x5c0 + (uint64_t)idx * 0x28);
-                hud_record_from_w2s(pane, tk);
+                hud_record_from_w2s(pane, 0, tk);
             }
         }
     }
@@ -1984,7 +1989,7 @@ static void hook_enemy_plate_upd(Cpu *c) {
         uint64_t wrapper = owner ? LD64(owner + 0x148) : 0;
         uint64_t hash = LD64(plate + 0x3a8);
         uint64_t pane = find_pane_by_hash(wrapper, hash);
-        hud_record_from_w2s(pane, tk);
+        hud_record_from_w2s(pane, 0, tk);
     }
 }
 
@@ -1998,7 +2003,7 @@ static void hook_msgpop_pos(Cpu *c) {
     uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
     if (view && g_tls_w2s.valid && g_tls_w2s.tick == tk) {
         uint64_t pane = find_pane_by_hash(LD64(view + 0x2c8), HASH_MSGPOP_PANE);
-        hud_record_from_w2s(pane, tk);
+        hud_record_from_w2s(pane, 0, tk);
     }
 }
 
@@ -2014,7 +2019,7 @@ static void hook_battle_hud_pos1(Cpu *c) {
         uint32_t slot = LD32(obj + 0x3c);
         if (slot < 6) {
             uint64_t pane = find_pane_by_hash(LD64(obj), k_battle_hud1_hashes[slot]);
-            hud_record_from_w2s(pane, tk);
+            hud_record_from_w2s(pane, 0, tk);
         }
     }
 }
@@ -2029,9 +2034,27 @@ static void hook_battle_hud_pos2(Cpu *c) {
     uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
     if (view && g_tls_w2s.valid && g_tls_w2s.tick == tk) {
         uint64_t pane = find_pane_by_hash(LD64(view + 0x2c8), HASH_BATTLE_HUD2);
-        hud_record_from_w2s(pane, tk);
+        hud_record_from_w2s(pane, 0, tk);
     }
 }
+
+// The capture reticle: the brackets around the Pokemon a throw would go to, and the level mark in them. main+1e2c388
+// projects the target once and hands the point to both of these. One pane serves every target, so its subject is the
+// target's object id (a generation in it: never the same for two). It lies 8 bytes before the position in the target
+// record on the caller's stack, which is still there: both are called from the function that projected the point.
+static void hook_reticle(Cpu *c, GuestFn orig, uint32_t part) {
+    const uint64_t view = c->x[0], at = c->x[1];
+    const bool tick = atomic_load_explicit(&g_mode, memory_order_relaxed) && !frame_rate_is_inter_frame() && view && at;
+    const float sx = tick ? ld_f32(at) : 0, sy = tick ? ld_f32(at + 4) : 0;
+    orig(c);
+    const uint64_t tk = atomic_load_explicit(&g_ticks, memory_order_relaxed);
+    if (!tick || !g_tls_w2s.valid || g_tls_w2s.tick != tk || sx != g_tls_w2s.sx || sy != g_tls_w2s.sy) return;
+    const uint64_t layout = LD64(view + part);
+    hud_record_from_w2s(layout ? LD64(layout + 0x18) : 0, LD64(g_tls_w2s.src - 8), tk);
+}
+static GuestFn g_orig_reticle_pos, g_orig_reticle_lv_pos;
+static void hook_reticle_pos(Cpu *c) { hook_reticle(c, g_orig_reticle_pos, 0x5b0); }
+static void hook_reticle_lv_pos(Cpu *c) { hook_reticle(c, g_orig_reticle_lv_pos, 0x5d0); }
 
 static GuestFn g_orig_pane_dtor;
 static void hook_pane_dtor(Cpu *c) {
@@ -2208,8 +2231,10 @@ void frame_rate_boot(void) {
             ok = ok && game_hook(MAIN_BASE + FN_MSGPOP_POS, hook_msgpop_pos, &g_orig_msgpop_pos, "smooth60_msgpop");
             ok = ok && game_hook(MAIN_BASE + FN_BATTLE_HUD_POS1, hook_battle_hud_pos1, &g_orig_battle_hud_pos1, "smooth60_bhud1");
             ok = ok && game_hook(MAIN_BASE + FN_BATTLE_HUD_POS2, hook_battle_hud_pos2, &g_orig_battle_hud_pos2, "smooth60_bhud2");
+            ok = ok && game_hook(MAIN_BASE + FN_RETICLE_POS, hook_reticle_pos, &g_orig_reticle_pos, "smooth60_reticle");
+            ok = ok && game_hook(MAIN_BASE + FN_RETICLE_LV_POS, hook_reticle_lv_pos, &g_orig_reticle_lv_pos, "smooth60_reticle_lv");
             ok = ok && game_hook(MAIN_BASE + FN_PANE_DTOR, hook_pane_dtor, &g_orig_pane_dtor, "smooth60_pane_dtor");
-            n_hooks += 8;
+            n_hooks += 10;
         }
         ok = ok && game_hook(MAIN_BASE + FN_JOB_GRAPH, hook_job_graph, &g_orig_job_graph, "smooth60_job_graph");
         if (!ok) {

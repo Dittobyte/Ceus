@@ -76,8 +76,8 @@ static void test_static_waypoint_camera_motion(void) {
     const float wp[3] = {3.5f, 2.0f, -20.0f};
     HudSmoothTable tab;
     hud_smooth_clear(&tab);
-    hud_smooth_record(&tab, 0x1001, 10, wp, 0.0f, 0.0f, false, 0.0f, 0.0f);
-    hud_smooth_record(&tab, 0x1001, 11, wp, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_record(&tab, 0x1001, 0, 10, wp, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_record(&tab, 0x1001, 0, 11, wp, 0.0f, 0.0f, false, 0.0f, 0.0f);
 
     // Simulate camera rotating & panning smoothly across Frame T (blend=0.5) and Frame I (exact tick).
     const float yaws[3] = {0.10f, 0.15f, 0.20f};
@@ -104,8 +104,8 @@ static void test_moving_target_and_warp_cut(void) {
 
     const float p0[3] = {10.0f, 2.0f, -15.0f};
     const float p1[3] = {12.0f, 3.0f, -15.0f};  // distance = sqrt(5) ~= 2.236 m <= 4.0 m
-    hud_smooth_record(&tab, 0x2001, 1, p0, 0.0f, 0.0f, false, 0.0f, 0.0f);
-    hud_smooth_record(&tab, 0x2001, 2, p1, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_record(&tab, 0x2001, 0, 1, p0, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_record(&tab, 0x2001, 0, 2, p1, 0.0f, 0.0f, false, 0.0f, 0.0f);
     assert(tab.entries[0].has_prev);
 
     // 60 FPS Frame T (blend = 0.5)
@@ -131,11 +131,36 @@ static void test_moving_target_and_warp_cut(void) {
 
     // Warp cut (> 4.0 m in one tick -> snap to cur_world)
     const float p_warp[3] = {20.0f, 3.0f, -15.0f};  // distance = 8.0 m > 4.0 m
-    hud_smooth_record(&tab, 0x2001, 3, p_warp, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_record(&tab, 0x2001, 0, 3, p_warp, 0.0f, 0.0f, false, 0.0f, 0.0f);
     hud_smooth_eval_pos(&tab.entries[0], false, 0.5f, out);
     check_near(out[0], p_warp[0], 1e-5f, "warp_snap_x");
     check_near(out[1], p_warp[1], 1e-5f, "warp_snap_y");
     check_near(out[2], p_warp[2], 1e-5f, "warp_snap_z");
+}
+
+// The capture reticle is one pane for every target. Switching between two Pokemon 2 m apart is no movement.
+static void test_subject_change(void) {
+    HudSmoothTable tab;
+    hud_smooth_clear(&tab);
+    const float a0[3] = {10.0f, 1.0f, -15.0f}, a1[3] = {10.2f, 1.0f, -15.0f};
+    const float b0[3] = {12.0f, 1.0f, -15.0f}, b1[3] = {12.2f, 1.0f, -15.0f};
+    float out[3];
+    hud_smooth_record(&tab, 0x2801, 7, 1, a0, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_eval_pos(&tab.entries[0], false, 0.5f, out);
+    check_near(out[0], a0[0], 1e-5f, "subject_appears_in_place");
+    hud_smooth_record(&tab, 0x2801, 7, 2, a1, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_eval_pos(&tab.entries[0], false, 0.5f, out);
+    check_near(out[0], 10.1f, 1e-5f, "subject_same_blends");
+    hud_smooth_record(&tab, 0x2801, 9, 3, b0, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_eval_pos(&tab.entries[0], false, 0.5f, out);
+    check_near(out[0], b0[0], 1e-5f, "subject_change_snaps");
+    hud_smooth_record(&tab, 0x2801, 9, 4, b1, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_eval_pos(&tab.entries[0], false, 0.5f, out);
+    check_near(out[0], 12.1f, 1e-5f, "subject_blends_again");
+    hud_smooth_record(&tab, 0x2801, 7, 4, a1, 0.0f, 0.0f, false, 0.0f, 0.0f);  // (the same tick, another subject)
+    hud_smooth_eval_pos(&tab.entries[0], false, 0.5f, out);
+    check_near(out[0], a1[0], 1e-5f, "subject_change_in_tick");
+    assert(tab.count == 1);
 }
 
 static void test_clamp_and_offset(void) {
@@ -190,8 +215,8 @@ static void test_evict_clear_stale_and_lru(void) {
     // Stale tick gap (last_tick + 1 != tick) -> must NOT blend
     const float a[3] = {0.0f, 0.0f, -10.0f};
     const float b[3] = {1.0f, 0.0f, -10.0f};
-    hud_smooth_record(&tab, 0x3001, 5, a, 0.0f, 0.0f, false, 0.0f, 0.0f);
-    hud_smooth_record(&tab, 0x3001, 8, b, 0.0f, 0.0f, false, 0.0f, 0.0f);  // gap of 3 ticks
+    hud_smooth_record(&tab, 0x3001, 0, 5, a, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_record(&tab, 0x3001, 0, 8, b, 0.0f, 0.0f, false, 0.0f, 0.0f);  // gap of 3 ticks
     assert(!tab.entries[0].has_prev);
     float out[3];
     hud_smooth_eval_pos(&tab.entries[0], false, 0.5f, out);
@@ -205,13 +230,13 @@ static void test_evict_clear_stale_and_lru(void) {
     // Fill all 128 slots with ticks 100..227; pane 0x10000 has oldest tick (100)
     for (int i = 0; i < HUD_SMOOTH_MAX; i++) {
         float w[3] = {(float)i, 0.0f, -10.0f};
-        hud_smooth_record(&tab, 0x10000ull + (uint64_t)i, 100ull + (uint64_t)i,
+        hud_smooth_record(&tab, 0x10000ull + (uint64_t)i, 0, 100ull + (uint64_t)i,
                           w, 0.0f, 0.0f, false, 0.0f, 0.0f);
     }
     assert(tab.count == HUD_SMOOTH_MAX);
 
     // Insert 129th pane -> must evict oldest (0x10000, tick 100)
-    hud_smooth_record(&tab, 0x20000ull, 300, b, 0.0f, 0.0f, false, 0.0f, 0.0f);
+    hud_smooth_record(&tab, 0x20000ull, 0, 300, b, 0.0f, 0.0f, false, 0.0f, 0.0f);
     assert(tab.count == HUD_SMOOTH_MAX);
     bool found_old = false, found_new = false;
     for (int i = 0; i < HUD_SMOOTH_MAX; i++) {
@@ -230,6 +255,7 @@ int main(void) {
     test_env_parsing();
     test_static_waypoint_camera_motion();
     test_moving_target_and_warp_cut();
+    test_subject_change();
     test_clamp_and_offset();
     test_behind_camera_and_zero_w();
     test_evict_clear_stale_and_lru();

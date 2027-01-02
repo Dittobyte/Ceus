@@ -13,6 +13,7 @@
 
 typedef struct {
     uint64_t pane;
+    uint64_t subject;  // what the pane marks, where one pane marks one thing after another (the capture reticle); or 0
     uint64_t last_tick;
     float cur_world[3];
     float prev_world[3];
@@ -59,7 +60,8 @@ static inline bool hud_smooth_evict(HudSmoothTable *t, uint64_t pane) {
     return false;
 }
 
-static inline void hud_smooth_record(HudSmoothTable *t, uint64_t pane, uint64_t tick,
+// A pane with a new subject starts over there: between two Pokemon less than the warp cut apart it would slide.
+static inline void hud_smooth_record(HudSmoothTable *t, uint64_t pane, uint64_t subject, uint64_t tick,
                                      const float world[3], float off_x, float off_y,
                                      bool has_clamp_y, float min_y, float max_y) {
     if (!t || !pane || !world) return;
@@ -87,7 +89,7 @@ static inline void hud_smooth_record(HudSmoothTable *t, uint64_t pane, uint64_t 
         e->last_tick = tick;
         e->has_prev = false;
     } else if (e->last_tick != tick) {
-        if (e->last_tick && e->last_tick + 1 == tick) {
+        if (e->last_tick && e->last_tick + 1 == tick && e->subject == subject) {
             e->prev_world[0] = e->cur_world[0];
             e->prev_world[1] = e->cur_world[1];
             e->prev_world[2] = e->cur_world[2];
@@ -96,7 +98,10 @@ static inline void hud_smooth_record(HudSmoothTable *t, uint64_t pane, uint64_t 
             e->has_prev = false;
         }
         e->last_tick = tick;
+    } else if (e->subject != subject) {
+        e->has_prev = false;  // (twice in one tick)
     }
+    e->subject = subject;
     e->cur_world[0] = world[0];
     e->cur_world[1] = world[1];
     e->cur_world[2] = world[2];

@@ -74,6 +74,8 @@ static void run(uint64_t offset, uint64_t x0, uint64_t x1) {
 #define CAMERA     AT(12)
 #define MESH       AT(13)
 #define EMITTER    AT(14)
+#define RETICLE    AT(15)  // the capture reticle's view, its two parts and their panes
+#define STACK      AT(16)  // (of main+1e2c388)
 
 static struct {
     float water, flash_up, flash_down, noise_delay, noise_return;
@@ -84,6 +86,7 @@ static struct {
 
 uint64_t game_call(Cpu *c, uint64_t addr, const uint64_t *args, int n) {
     (void)c, (void)n;
+    if (addr == MAIN_BASE + FN_VIEW_FIND) return VIEW;
     float *value = (float *)(uintptr_t)args[2];
     if (addr == PARAM_GET) *value = seen.water;
     else if (addr == PARAM_SET) seen.water = *value;
@@ -117,6 +120,40 @@ static void effects_calc(Cpu *c) {
     float step;
     memcpy(&step, &bits, 4);
     seen.effects += step;
+}
+
+// The capture reticle: each tick the game projects the target with the camera it has then (1732ce8) and gives the point
+// to the two parts of the reticle (247e4dc, 247e530).
+#define PANE(part) (RETICLE + 0x900 + (part) * 0x100)
+static void world_to_screen(Cpu *c) {
+    const float *w = (const float *)(uintptr_t)c->x[0];
+    float x, y, at[2];
+    CHECK(hud_smooth_project((const float *)(VIEW + 0x50), (const float *)(VIEW + 0x90), w, 0, 0, false, 0, 0, &x, &y));
+    at[0] = x + 960, at[1] = 540 - y;
+    uint64_t bits;
+    memcpy(&bits, at, 8);
+    c->v[0] = bits;
+}
+static void place(Cpu *c, uint32_t part) {
+    const uint64_t pane = LD64(LD64(c->x[0] + part) + 0x18);
+    st_f32(pane + 0x30, ld_f32(c->x[1]) - 960), st_f32(pane + 0x34, 540 - ld_f32(c->x[1] + 4));
+}
+static void reticle_pos(Cpu *c) { place(c, 0x5b0); }
+static void reticle_lv_pos(Cpu *c) { place(c, 0x5d0); }
+static void reticle_boot(void) {
+    for (int i = 0; i < 2; i++) ST64(RETICLE + 0x5b0 + i * 0x20, RETICLE + 0x700 + i * 0x80), ST64(RETICLE + 0x718 + i * 0x80, PANE(i));
+    const float P[16] = {1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, -1, -1, 0, 0, -0.1f, 0};
+    memcpy((void *)(VIEW + 0x90), P, sizeof P);
+    *game_fn(MAIN_BASE + FN_WORLD_TO_SCREEN) = world_to_screen;
+    *game_fn(MAIN_BASE + FN_RETICLE_POS) = reticle_pos, *game_fn(MAIN_BASE + FN_RETICLE_LV_POS) = reticle_lv_pos;
+}
+static void target(uint64_t id, const float pos[3]) {  // (in a tick)
+    static Cpu c;
+    ST64(STACK + 0x28, id), memcpy((void *)(STACK + 0x30), pos, 12);
+    c.x[0] = STACK + 0x30;
+    (*game_fn(MAIN_BASE + FN_WORLD_TO_SCREEN))(&c);
+    ST64(STACK + 0x100, (uint64_t)c.v[0]);
+    run(FN_RETICLE_POS, RETICLE, STACK + 0x100), run(FN_RETICLE_LV_POS, RETICLE, STACK + 0x100);
 }
 
 // ---- one picture
@@ -206,6 +243,61 @@ static void check_motion(const Shot *a, const Shot *b) {
     NEAR(fabs(turn) > 3 ? 0.01 * ticks : fabs(turn), 0.01 * ticks, 1e-4);
 }
 
+// The reticle around a Pokemon that walks past a moving, turning camera. In every picture both parts have to be where that
+// picture's camera sees the Pokemon at that picture's time: where the scene shows it.
+static void check_reticle(void) {
+    static uint64_t tick0;
+    static float from[3];  // 20 m ahead of the first camera
+    float V[16], was = 0;
+    int pictures = 0;
+    for (int i = 0; i < 120; i++) {
+        uint64_t id = i < 60 ? 0x500000001ull : 0x700000002ull;  // (another one 2 m further on, at picture 60)
+        const float gap = i < 60 ? 0 : 2;
+        ST64(CLOCK, MAIN_BASE + VT_CLOCK), ST64(CTX, CLOCK);
+        run(FN_JOB_GRAPH, 0, CTX);
+        const uint64_t tk = atomic_load(&g_ticks);
+        static uint64_t switched;
+        if (!i) tick0 = tk;
+        if (i == 60) switched = frame_rate_is_inter_frame() ? tk + 1 : tk;
+        if (i >= 60 && tk < switched) id = 0x500000001ull;
+        if (!frame_rate_is_inter_frame()) world(tk), ST64(VIEW + 0x10, 0);
+        memcpy(V, (const void *)(VIEW + 0x50), sizeof V);
+        for (int k = 0; !i && k < 3; k++) from[k] = ld_f32(VIEW + 0x40 + 4 * k) - 20 * V[4 * k + 2];
+        const float there = from[0] + 0.15f * (tk - tick0) + (id >> 32 == 7 ? gap : 0);
+        const float raw[3] = {there, from[1], from[2]};
+        if (!frame_rate_is_inter_frame()) target(id, raw);
+        cam_on_gfx_push(CAMERA);
+        memcpy(V, (const void *)(VIEW + 0x50), sizeof V);
+        run(FN_RENDER_JOB, 0, 0);
+
+        // (the first picture with a target shows it where it is: nothing to blend from)
+        const bool first = tk == tick0 || tk == switched;
+        const float back = frame_rate_is_inter_frame() || first ? 0 : 0.15f * (1 - frame_rate_blend());
+        const float seen_at[3] = {there - back, from[1], from[2]};
+        float x, y;
+        CHECK(hud_smooth_project(V, (const float *)(VIEW + 0x90), seen_at, 0, 0, false, 0, 0, &x, &y));
+        for (int part = 0; part < 2; part++) {
+            NEAR(ld_f32(PANE(part) + 0x30), x, 0.05);
+            NEAR(ld_f32(PANE(part) + 0x34), y, 0.05);
+        }
+        if (!first && pictures && fabsf(x - was) > 1e-3f) pictures++;
+        else if (!pictures) pictures = 1;
+        was = x;
+        now += 6000000, pace_present(), presents++;
+    }
+    CHECK(pictures > 100);
+
+    // No target: the game leaves the panes alone, and so do the hooks
+    for (int i = 0; i < 8; i++) {
+        run(FN_JOB_GRAPH, 0, CTX);
+        if (!frame_rate_is_inter_frame()) world(atomic_load(&g_ticks)), st_f32(PANE(0) + 0x30, 123);
+        const bool gone = ld_f32(PANE(0) + 0x30) == 123;
+        run(FN_RENDER_JOB, 0, 0);
+        CHECK(!gone || ld_f32(PANE(0) + 0x30) == 123);
+        now += 6000000, pace_present(), presents++;
+    }
+}
+
 static uint32_t dice(void) { static uint32_t r = 1; return r = r * 1664525u + 1013904223u, r >> 8; }
 
 int main(int argc, char **argv) {
@@ -231,6 +323,7 @@ int main(int argc, char **argv) {
     ST64(MAIN_BASE + G_VIEW_MANAGER, VIEWS);
     ST64(VIEWS + 0x60, VIEWS + 0x200), ST64(VIEWS + 0x68, VIEWS + 0x220), ST64(VIEWS + 0x200, VIEW);
     ST64(VIEWS + 0x100, VIEWS + 0x300), ST64(VIEWS + 0x108, VIEWS + 0x304);
+    reticle_boot();
     frame_rate_boot();
     remaster_scene_boot();
     if (argc > 2) {
@@ -348,6 +441,7 @@ int main(int argc, char **argv) {
         NEAR((last.clock - clock0) / ((last.time - t0) / 1e9), speed, 0.01);
         NEAR(speed, 1, 0.005);
     }
-    printf("%d fps: steady, late, stalled, area change and overload passed\n", fps);
+    check_reticle();
+    printf("%d fps: steady, reticle, late, stalled, area change and overload passed\n", fps);
     return 0;
 }
