@@ -199,6 +199,7 @@ $(B)/rt/remaster/remaster_shaders.o: RTFLAGS += -I$(B)/inc
 $(filter $(B)/rt/remaster/%,$(RT_OBJ)) $(B)/rt/main.o $(B)/rt/nvn/vulkan/exec.o $(B)/rt/nvn/vulkan/shaders.o: runtime/remaster/remaster.h runtime/remaster/remaster_grass.h runtime/remaster/remaster_ground.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/remaster/grass_tuft.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/depth_clamp.h
+$(B)/rt/hle/widescreen.o: runtime/hle/widescreen_ui.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/particles.inc
 $(B)/rt/nvn/vulkan/exec.o $(B)/rt/remaster/remaster_particles.o $(B)/rt/remaster/remaster_scene.o: runtime/remaster/remaster_particles.h
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/vulkan/undergrowth.inc runtime/nvn/vulkan/lawn.inc runtime/nvn/vulkan/debris.inc runtime/nvn/vulkan/falling.inc

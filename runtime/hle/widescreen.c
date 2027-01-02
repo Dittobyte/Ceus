@@ -1,5 +1,6 @@
 // Widescreen: the camera code's 16:9 aspect literal loads are patched (tools/patches.py) to call
 // rt_aspect_site(); the renderer sets the wide factor (output aspect / 16:9) each frame.
+#include "widescreen_ui.h"
 #include "../game_addresses.h"
 #include <string.h>
 #include <math.h>
@@ -169,20 +170,9 @@ bool widescreen_ui_pane_partial(const float *u, uint64_t size) {
 // (draws into the window texture) never sees it, and every pane came out stretched across the wider target (32:9:
 // round Poké Balls 2x wide, issue #1). Its panes that don't cover the screen get that box too, so the HUD keeps the
 // game's own layout and shape; full-screen panes (fades, menu backdrops) still fill the window. Its text (labels,
-// counts: "Poké Balls", "48") is drawn by the font renderer, not as a pane: 128-byte vertex uniforms whose first 16
-// floats are the layout's projection and the text's place in one matrix (rows, y down: scale / 960, -scale / 540, the
-// translation in the last column; found 2026-11-12 with CEUS_DEBUG_FRAME + CEUS_DEBUG_DATA) - boxed alike.
+// counts: "Poké Balls", "48") is drawn by the font renderer, not as a pane (widescreen_ui.h ui_text_draw; found
+// 2026-11-12 with CEUS_DEBUG_FRAME + CEUS_DEBUG_DATA) - boxed alike, straight or tilted.
 // CEUS_WIDE_UI_BOX=0: as before (stretched).
-static bool ui_text_draw(const float *u, uint64_t size) {
-    if (!u || size != 128) return false;
-    if (u[12] != 0 || u[13] != 0 || u[14] != 0 || u[15] != 1) return false;  // (affine: no 3D view-projection)
-    if (u[1] != 0 || u[2] != 0 || u[4] != 0 || u[6] != 0 || u[8] != 0 || u[9] != 0) return false;  // (unrotated, flat)
-    // the same scale in the 1920x1080 layout's units, both ways (either sign: a mirrored icon - the ride selector's
-    // left arrow is its right one flipped - is HUD too; it was left out of the box, a lone arrow at the window's
-    // right edge at 32:9, test of 2026-11-12)
-    float sx = fabsf(u[0]) * 960, sy = fabsf(u[5]) * 540;
-    return sx > 0.05f && sx < 20 && fabsf(sx - sy) < 1e-3f * sx;
-}
 bool widescreen_ui_boxed(const float *u, uint64_t size) {
     static int on = -1;
     if (on < 0) on = !ENV("CEUS_WIDE_UI_BOX") || atoi(ENV("CEUS_WIDE_UI_BOX")) != 0;

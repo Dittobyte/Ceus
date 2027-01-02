@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.32.4](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.4)
+
+- **Labels in the right place:** in windows that aren't 16:9 (16:10, ultrawide), tilted labels such as "Tasks with unreported data" on the Pokédex no longer slide off what they label, and texts stay on the Pokédex's pages while they turn.
+- Includes everything from [v0.32.3](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.3).
+
 ## [v0.32.3](https://github.com/Dittobyte/Ceus/releases/tag/v0.32.3)
 
 - **Smoother Jubilife Village:** looking towards the Galaxy Team building drops far fewer frames. Ceus repeated a slow settings check for every object it drew, in every area.
