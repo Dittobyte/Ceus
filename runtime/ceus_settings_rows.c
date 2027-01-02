@@ -31,6 +31,7 @@
 
 void menu_apply_fullscreen(void);         // runtime/ui/menu.mm
 void input_apply_background(void);        // runtime/hle/input.c
+bool instant_text_available(void);        // runtime/hle/instant_text.c
 bool discord_presence_available(void);    // runtime/discord_presence.c
 void discord_presence_start(void);        // runtime/discord_presence.c
 #ifndef __APPLE__
@@ -696,6 +697,7 @@ static void controls(void) {
 }
 
 // ------------------------------------------------------------------ game
+static bool instant_text_can(void *u) { return instant_text_available(); }
 static bool discord_can(void *u) { return discord_presence_available(); }
 static void on_discord(const char *id, double v, void *u) {
     if (v != 0) discord_presence_start();
@@ -709,6 +711,10 @@ static void on_quit(const char *id, double v, void *u) {
 static void game(void) {
     const char *names[N_LANGUAGES];
     for (int i = 0; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
+    ADD(.id = "ceus.instant_text", .tab = "game", .label = TR("Instant text", "Texto instantâneo"), TOGGLE, BOOL(instant_text),
+        .visible = instant_text_can, .on_change = on_remaster, .default_value = 0,
+        .description = TR("Messages appear all at once. Replaces the game's Text Speed while on.",
+                          "Mensagens aparecem de uma vez. Substitui a velocidade do texto do jogo."));
     ADD(.id = "ceus.language", .tab = "game", .label = TR("Game language", "Idioma do jogo"), CHOICES(names), INT(language),
         .flags = CEUS_SETTING_RESTART, .default_value = LANG_AUTO,
         .description = TR("The language of the game's text.", "O idioma dos textos do jogo."));

@@ -95,6 +95,7 @@ void launcher_prompts_refresh(void) {}
 void input_apply_background(void) {}
 void ceus_draw_distance_apply_live(bool (*stop)(void)) { (void)stop; }
 void ceus_cheats_save(void) {}
+bool instant_text_available(void) { return false; }
 bool discord_presence_available(void) { return false; }
 void discord_presence_start(void) {}
 int vk_hdr_state(void) { return 0; }

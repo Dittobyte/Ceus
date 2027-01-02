@@ -86,6 +86,7 @@ typedef struct {
     int vsync;           // 0: Mailbox, 1: FIFO, 2: Immediate
     int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
+    bool instant_text;   // messages show a whole page at once (hle/instant_text.c)
     bool game_ao;        // the game's own ambient occlusion, which it ships switched off (hle/light_values.c)
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
     int shadow_res;          // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
@@ -194,6 +195,7 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_remaster_publish(void);
+bool settings_instant_text(void);
 bool settings_game_ao(void);
 bool settings_remaster_water(void);
 int settings_water_vibrance(void);

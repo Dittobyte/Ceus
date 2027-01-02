@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
         assert(g_settings.frame_rate == 60);
         assert(g_settings.res_mode == RES_Q75);
         assert(g_settings.vsync == 0 && !g_settings.present_fifo);  // old immediate -> Off
-        assert(g_settings.game_ao == true);
+        assert(g_settings.game_ao == true && g_settings.instant_text == true);
         assert(g_settings.shadow_res == 3 && g_settings.shadow_sharp == 2);
         assert(g_settings.taa == 2);  // old fsr3 preserved
         assert(g_settings.fov == 75);

@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as directory:
     old_lines = [f'{k} = 1' for k in removed_keys] + [
         'aspect = original', 'fullscreen = 1', 'volume = 2.50', 'volume_v2 = 1',
         'frame_rate = 60', 'resolution = 75%', 'present_mode = immediate', 'vsync = 2',
-        'game_ao = 1', 'shadow_resolution = 3', 'shadow_sharpness = 2',
+        'game_ao = 1', 'instant_text = 1', 'shadow_resolution = 3', 'shadow_sharpness = 2',
         'temporal_aa = fsr3', 'fov = 75', 'draw_distance = ultra',
         'remaster = 1', 'remaster_ground = 1',
     ]
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as directory:
     for k in removed_keys:
         assert k not in saved_keys, f'removed key still written: {k}'
     for expect in ['aspect = original', 'fullscreen = 1', 'volume = 2.50', 'frame_rate = 60',
-                   'resolution = 75%', 'vsync = 0', 'present_mode = mailbox', 'game_ao = 1',
+                   'resolution = 75%', 'vsync = 0', 'present_mode = mailbox', 'game_ao = 1', 'instant_text = 1',
                    'shadow_resolution = 3', 'shadow_sharpness = 2', 'temporal_aa = fsr3',
                    'fov = 75', 'draw_distance = ultra', 'remaster = 1', 'remaster_ground = 1']:
         assert expect in saved_lines, (expect, saved_lines)

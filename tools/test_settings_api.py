@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory() as directory:
             label = label_part.strip()
             restart = '[restart]' in val_part
             gsec[cur].append({'id': rid, 'label': label, 'restart': restart})
-        game_only = {'ceus.mouse_reset', 'ceus.discord', 'ceus.quit'}
+        game_only = {'ceus.instant_text', 'ceus.mouse_reset', 'ceus.discord', 'ceus.quit'}
         launcher_only = {'launcher_language'}
         mouse_labels = {'Left click': 'Mouse: left button', 'Right click': 'Mouse: right button',
                         'Middle click': 'Mouse: middle button', 'Back button': 'Mouse: back button',

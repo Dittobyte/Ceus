@@ -53,6 +53,7 @@ void ceus_draw_distance_apply_live(bool (*stop)(void)) {
     if (g_scan_waits) { while (!stop()) usleep(1000); g_scan_ended = true; }
 }
 void ceus_cheats_save(void) { g_cheats_saved++; }
+bool instant_text_available(void) { return true; }  // (hle/instant_text.c)
 bool discord_presence_available(void) { return g_discord; }
 int g_discord_started;
 void discord_presence_start(void) { g_discord_started++; }
@@ -418,7 +419,7 @@ static void test_rows(bool list) {
             ceus_settings_set(i.id, i.default_value);
         }
     }
-    assert(total == 101);
+    assert(total == 102);
     printf("%d entries\n", total);
     if (list) return;
     // Verify restart flag is on the exact expected set of Ceus rows (excluding cheats).
@@ -541,6 +542,9 @@ static void test_rows(bool list) {
     assert(info("ceus.game_ao").enabled && !settings_game_ao());  // (its own setting, without the remaster)
     assert(ceus_settings_set("ceus.game_ao", 1) == 0 && settings_game_ao());
     assert(ceus_settings_set("ceus.game_ao", 0) == 0 && !settings_game_ao());
+    assert(info("ceus.instant_text").visible && !settings_instant_text());  // (off until chosen, live both ways)
+    assert(ceus_settings_set("ceus.instant_text", 1) == 0 && settings_instant_text());
+    assert(ceus_settings_set("ceus.instant_text", 0) == 0 && !settings_instant_text());
     // side effects and conditions
     ceus_settings_flush();
     UNTIL(g_prompts_made && g_draw_applied && g_cheats_saved);

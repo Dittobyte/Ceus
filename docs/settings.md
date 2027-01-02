@@ -101,6 +101,7 @@ Sub-rows are greyed out while **Graphics remaster** (or their parent part) is of
 
 | Row | `ceus.ini` key | Choices / Range (default) | What it does | Apply mode | Code |
 | --- | --- | --- | --- | --- | --- |
+| Instant text *(game only)* | `instant_text` | Off (default) / On | Messages appear a whole page at a time, whatever the game's own Text Speed is set to. See [Instant text](instant-text.md). | Live | `runtime/hle/instant_text.c` |
 | Game language **(restart)** | `language` | Auto (default) + 11 game languages | Text language served to the game. | Restart | `runtime/services/am.c`, `runtime/hle/pl.c` |
 | In-game menu language *(launcher only)* | `launcher_language` | Auto (default) / English / Português | Language of Ceus's own UI strings. | Next start | `runtime/settings.c` |
 | Discord status *(game only)* | `discord_presence` | Off / On (default) | Shows "Playing Ceus" on Discord. | Live | `runtime/discord_presence.c` |

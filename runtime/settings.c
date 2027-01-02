@@ -457,6 +457,7 @@ static bool read_settings(const char *path, Settings *s) {
             }
         }
         else if (!strcmp(key, "shadow_cascades")) s->shadow_cascades = atoi(val) == 4 ? 4 : 2;
+        else if (!strcmp(key, "instant_text")) s->instant_text = atoi(val) != 0;
         else if (!strcmp(key, "game_ao")) s->game_ao = atoi(val) != 0;
         else if (!strcmp(key, "tex_dump")) s->tex_dump = atoi(val) != 0;
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, resolves to RES_DYNAMIC)
@@ -520,6 +521,7 @@ static bool read_settings(const char *path, Settings *s) {
 
 static Settings g_builtin;  // g_settings before the file
 
+static _Atomic bool instant_text_enabled;  // (read by the game's threads)
 static _Atomic bool game_ao_enabled, light_enabled, sun_shafts_enabled;  // (read by the game and render threads)
 // Render and shader compilation threads must see the two switches together.
 static _Atomic bool water_enabled;
@@ -542,6 +544,7 @@ GrassSettings settings_grass(void) {
 }
 
 void settings_remaster_publish(void) {
+    instant_text_enabled = g_settings.instant_text;
     game_ao_enabled = g_settings.game_ao;
     water_vibrance = g_settings.remaster_water_vibrance;
     water_enabled = g_settings.remaster && g_settings.remaster_water;
@@ -564,6 +567,7 @@ void settings_remaster_publish(void) {
     sun_shafts_enabled = g_settings.remaster && g_settings.remaster_sun_shafts;
 }
 
+bool settings_instant_text(void) { return instant_text_enabled; }
 bool settings_game_ao(void) { return game_ao_enabled; }
 int settings_water_vibrance(void) { return water_vibrance; }
 bool settings_remaster_water(void) { return water_enabled; }
@@ -709,6 +713,7 @@ static void write_settings(FILE *f) {
     if (g_settings.shadow_distance >= 1.0f) fprintf(f, "shadow_distance = %.2f\n", g_settings.shadow_distance);
     else fprintf(f, "shadow_distance = auto\n");
     fprintf(f, "shadow_cascades = %d\n", g_settings.shadow_cascades == 4 ? 4 : 2);
+    fprintf(f, "instant_text = %d\n", g_settings.instant_text);
     fprintf(f, "game_ao = %d\n", g_settings.game_ao);
     fprintf(f, "tex_dump = %d\n", g_settings.tex_dump);
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
