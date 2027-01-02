@@ -92,11 +92,9 @@ There is **no automatic fallback** that lowers the chosen frame rate to 30 FPS. 
 
 ## Setting
 
-Players choose the frame rate in three places:
+On Windows and Linux x86-64 (including the AppImage), start Ceus with game update 1.1.1. Press **D-pad Up** in the game, open **Settings > Video > Frame rate**, choose **30** (default), **45** or **60** and restart Ceus. This setting is in the game. You won't find it in Dittobyte Launcher. Unsupported builds hide the row and run at 30 FPS.
 
-- **`ceus.ini`**: `frame_rate = 30` (default), `45` or `60`. Any other value is treated as `30`.
-- **In-game**: **Settings > Video > Frame rate** (hidden on platforms where 60 FPS hooks are unsupported).
-- **Dittobyte Launcher**: **Settings > Video > Frame rate** (available for Ceus 0.30.0 and newer).
+With Ceus closed, you can also set `frame_rate = 45` in `ceus.ini`. Valid values are `30`, `45` and `60`. Other values select 30.
 
 The mode is read once at startup and cached for the process lifetime. Changing the setting while playing takes effect on the next start so pacing, VSync interval, and dynamic resolution never half-switch mid-run.
 

@@ -2,6 +2,7 @@
 #pragma once
 #include <assert.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <unistd.h>
 #include "../runtime/hle.h"
 #undef RT_ON_RESET
@@ -54,7 +55,18 @@ void romfs_layout_free(RomfsLayout *l) {}
 bool rando_romfs_override(const char *p, char *out, size_t n) { abort(); }
 void romfs_file_read_hook(const char *p) { abort(); }
 void enemy_random_filter(const char *p, uint64_t off, uint8_t *d, uint64_t n) {}
-void rt_fatal_msg(const char *fmt, ...) { abort(); }
+void rt_fatal_msg(const char *fmt, ...) {
+#ifdef TEST_MODLOADER
+    if (getenv("TEST_INVALID_ROMFS") && !strncmp(fmt, "Invalid RomFS index:", 20)) {
+        va_list ap;
+        va_start(ap, fmt);
+        vfprintf(stderr, fmt, ap);
+        va_end(ap);
+        exit(42);
+    }
+#endif
+    abort();
+}
 void rt_fatal_trace(void) { abort(); }
 void save_editor_file_read(const char *p, uint64_t a, int64_t o, int64_t n) {}
 void pace_hitch(const char *why) {}  // (runtime/nvn/pace.c: a save commit is a stall)

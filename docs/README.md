@@ -23,7 +23,7 @@
 - [Building on Linux](linux.md) — dependencies, building, and packaging the Linux x86-64 AppImage
 - [Vulkan built-in shader test](builtin-shader-test.md) — run `python tools/test_builtin_shaders.py` to catch missing shader sources before launching the game
 - [Release media](media-release.md) — permanent `media` release for release-note pictures and videos, naming rules, and `tools/ceus/check-release-media.py`
-- [45 and 60 FPS modes](frame-rate.md) — architecture, setting, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
+- [45 and 60 FPS modes](frame-rate.md) — in-game steps for Windows and Linux, architecture, `CEUS_SMOOTH60*` switches, CSV output, logs, tests, and hook rules
 - [Auto resolution](auto-resolution.md) — how `resolution = dynamic` follows the chosen frame rate, switches, log lines and tests
 - [Controller rumble](rumble.md) — SDL gamepad vibration mapping, timing watchdog, and rumble tests
 - [Controller sticks at rest](controller-sticks.md) — left stick dead zone (`CEUS_STICK_DEADZONE`), background input, sticks after a menu closes, and `tools/test_stick_rest.c`
@@ -34,6 +34,7 @@
 - [Kernel sync and sleep performance](kernel-performance.md) — targeted `WaitSynchronization` wakes, deferred wake-after-unlock, adaptive spin (`CEUS_KSPIN_US`), opt-in `CEUS_KTRACE`, EWMA `CEUS_PRECISE_SLEEP`, and `tools/test_kernel_perf.c`
 - [Render queue and pool registration performance](rqueue-pool-performance.md) — lock-free `rqueue` completion fast path (`CEUS_RQ_FAST_SYNC`), no-op texture/sampler pool registration skip (`CEUS_POOL_REG_SKIP_SAME`), and `tools/test_rqueue_pool_perf.c`
 - [Vulkan replay CPU performance](vk-replay-performance.md) — selective uniform range invalidation (`CEUS_VK_GCOPY_RANGE`), fragment descriptor fast-skip (`CEUS_VK_FRAG_SKIP`), redundant bind filter (`CEUS_VK_BIND_FILTER`), 4-way `SetCache` LRU, dirty draw keys (`CEUS_VK_DRAWCUT`), and `tools/test_vk_exec_perf.c`
+- [RomFS startup recovery](romfs-startup.md) — directory checks, safe recovery, re-import steps and regression tests
 - [Texture ASTC and RomFS performance](textures-fs-performance.md) — multi-threaded ASTC decode offload (`CEUS_TEX_ASTC_MT`), discrete `<= 4 GB` VRAM budget guard (`CEUS_VK_TEX_BUDGET`), RomFS `dir_hash` root validation, parallel RomFS reads (`CEUS_FS_PARALLEL_READ`), and `tools/test_romfs_perf.c`
 - [Vulkan graphics pipeline library fast-link](vk-gpl.md) — active `VK_EXT_graphics_pipeline_library` fast-link (`CEUS_VK_GPL`, `CEUS_VK_GPL_LTO`), bounded 4-part caches, async LTO upgrade, and `tools/test_vk_gpl.c`
 - [GPU compute ASTC texture decoder](vk-astc.md) — Vulkan compute ASTC LDR decoder (`CEUS_VK_ASTC=auto|gpu|cpu|check`), 32 MiB bounded scratch buffer, CPU fallback, and `tools/test_vk_astc.c`
@@ -69,7 +70,7 @@
 - [Shots](remaster/shots.md) — water and grass comparisons, capture routes, wind timing and running clips
 - [Painted flowers](remaster/flowers.md) — procedural wildflowers, palettes, wind sway, and `CEUS_REMASTER_FLOWERS`
 - [Sculpted cliffs and mossy boulders](remaster/cliffs.md) — procedural cliff relief, faceted stone shading, mossy boulders, and `CEUS_CLIFF_SCULPT`
-- [Tree placement and ground details](remaster/tree-placement.md) — tree density, logs and rocks, opening and woodland placement rules, and limits
+- [Tree placement and ground details](remaster/tree-placement.md) — grass and path checks, the placement test, density limits, logs and rocks
 - [Composed-still remaster mode](remaster/still.md) — deterministic `t = 0` still mode via `CEUS_REMASTER_STILL=1` and `tools/test_remaster_still.py`
 
 ## Older notes

@@ -2,17 +2,34 @@
 
 **Verified offline on the supported 1.1.1 data.** Tree density counts ordinary terrain trees. At 100% the game receives its original terrain tree records. Logs and rocks has a separate 0–200% scale. At 0 both solid props and small visual details are absent. Disable Trees and restart to remove all additions. No placement data goes into the save. A player can still save a position beside or on top of a new object. Use clear ground before changing settings.
 
-Density adds the nearest whole number of trees to the requested percentage of the original count, up to each area's limit. The 160% upper setting rounds the largest limit up to the next five. First come scattered groups in openings, then trees around existing woods. Increasing a setting retains the earlier choices.
+Set **Trees** to Painted, choose **Tree density** from 100% to 160% and restart. At 125%, for example, the Fieldlands gain 345 trees. Ceus rounds the requested increase to the nearest tree and stops when it runs out of suitable grass. It fills openings first, then adds trees around existing woods. Increasing density retains earlier choices.
 
-| Area | 100% | 125% | 150% | 160% | Opening additions | Woods additions | First thicker woods | Actual limit |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Obsidian Fieldlands | 1,379 | 1,724 | 2,069 | 2,195 | 59 | 757 | 105% | 159.17% |
-| Crimson Mirelands | 1,974 | 2,274 | 2,274 | 2,274 | 39 | 261 | 103% | 115.20% |
-| Cobalt Coastlands | 789 | 986 | 1,032 | 1,032 | 22 | 221 | 103% | 130.80% |
-| Coronet Highlands | 736 | 920 | 1,057 | 1,057 | 18 | 303 | 103% | 143.61% |
-| Alabaster Icelands | 614 | 768 | 854 | 854 | 71 | 169 | 112% | 139.09% |
+| Area | 100% | 125% | 150% | 160% | Opening additions at 160% | Woods additions at 160% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Obsidian Fieldlands | 1,379 | 1,724 | 1,942 | 1,942 | 34 | 529 |
+| Crimson Mirelands | 1,974 | 1,996 | 1,996 | 1,996 | 3 | 19 |
+| Cobalt Coastlands | 789 | 795 | 795 | 795 | 0 | 6 |
+| Coronet Highlands | 736 | 846 | 846 | 846 | 0 | 110 |
+| Alabaster Icelands | 614 | 614 | 614 | 614 | 0 | 0 |
 
 Jubilife Village stays at 60. These are placement counts. Streaming, visibility, distance and the current scene determine what is drawn.
+
+## Grass and paths
+
+Every new trunk, including a companion tree or a hand-placed opening, must clear the same terrain and scripted path checks. Ceus checks the ground texture in the trunk cell and all eight neighbours, roughly a metre in each direction. Each cell needs at least 192 combined grass weight and less than 40 combined path weight on the terrain’s 0–255 scale. This allows faint background blending and excludes the transition where lawn coverage starts fading toward roads. Leaves, snow and grass blade models cannot qualify a site. The Icelands render their grass-labelled layer as frozen gravel.
+
+This rule applies independently of the grass graphics setting. It leaves original trees in place even if they stand beside or on a road. It checks terrain data and blocked paths, so a mod that changes only the appearance of grass can still make a site look different.
+
+## Placement test
+
+Run from the repository root with GCC and pthreads in a POSIX shell or MSYS2 UCRT64. No game files or arguments are needed.
+
+```sh
+gcc -std=c11 -O2 tools/test_remaster_tree_placement.c runtime/remaster/remaster_tree_density.c -lpthread -o tree-placement-test.exe
+./tree-placement-test.exe
+```
+
+The test prints `Tree placement checks passed` on success. It exercises synthetic grass, mixed terrain, blocked paths, all nine cells around the trunk and the Icelands exception. It checks both insertion routes. The table above comes from a separate offline run on unmodified terrain at all four settings, comparing original transforms and checking each added trunk against the texture maps. Neither check measures in-game visibility or movement.
 
 ## How sites work
 

@@ -138,7 +138,7 @@ static void base_file_release(int fd, int slot) {
 static uint64_t base_size(void) {
     if (g_base_fd >= 0) {
         struct stat sb;
-        fstat(g_base_fd, &sb);
+        if (fstat(g_base_fd, &sb)) return 0;
         return (uint64_t)sb.st_size;
     }
     return g_base.size;
@@ -245,7 +245,8 @@ static void base_open(void) {
 typedef struct { uint64_t start, size; char *path; bool warned; const uint8_t *mem; int lib; } Overlay;
 // in-image patches (copies of RomFS tables with changes): header, dir meta, file hash, file meta
 typedef struct { uint64_t off, size; uint8_t *data; } Patch;
-static Patch patches[16];
+// Up to 16 prompt patches plus root recovery, file metadata and three new-file patches.
+static Patch patches[16 + 1 + 1 + 3];
 static int npatches;
 static Overlay *ov;
 static int ov_n, ov_cap;
@@ -538,12 +539,6 @@ static bool layer_file(const char *path, char *out, size_t cap) {
     return false;
 }
 
-static uint32_t romfs_hash(uint32_t parent, const char *name, uint32_t len) {
-    uint32_t hash = parent ^ 123456789;
-    for (uint32_t i = 0; i < len; i++) { hash = (hash >> 5) | (hash << 27); hash ^= (uint8_t)name[i]; }
-    return hash;
-}
-
 static int path_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 typedef struct { char rel[1024]; char host[1200]; uint64_t size; uint32_t dir; int lib; } NewFile;
@@ -639,7 +634,7 @@ static NewFile *layers_new_files(int *count) {
     *count = n;
     return nf;
 }
-static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz, uint64_t fsz, NewFile *nf, int n) {
+static void add_new_files(const uint64_t *h, const uint32_t *dhash, const uint8_t *dmeta, uint64_t dsz, uint64_t fsz, NewFile *nf, int n) {
     if (!n) return;
     rom_files = realloc(rom_files, sizeof(RomFile) * (rom_nfiles + n));
     uint64_t hoff = h[5], hsz = h[6], dhoff = h[1], dhsz = h[2];
@@ -647,7 +642,8 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     for (int i = 0; i < n; i++) dcap += 0x1C * 16 + strlen(nf[i].rel);  // (room for every directory it could need)
     uint8_t *dcopy = malloc(dcap), *hcopy = malloc(hsz), *dhcopy = malloc(dhsz), *head = malloc(0x50);
     memcpy(dcopy, dmeta, dsz);
-    if (base_pread(hcopy, hsz, hoff) != (ssize_t)hsz || base_pread(dhcopy, dhsz, dhoff) != (ssize_t)dhsz ||
+    memcpy(dhcopy, dhash, dhsz);  // include any in-memory root recovery
+    if (base_pread(hcopy, hsz, hoff) != (ssize_t)hsz ||
         base_pread(head, 0x50, 0) != 0x50)
         return;
     // directories first (the new file entries name them), then the file-meta table to extend: the override-patched
@@ -836,7 +832,7 @@ static void prompt_patch(void) {
         if (p > (uint64_t)len) break;
         RomFile *rf = NULL;
         for (int i = 0; i < rom_nfiles && !rf; i++) if (!strcmp(rom_files[i].path, name)) rf = &rom_files[i];
-        if (kind || !rf || off + size > rf->size || npatches == (int)(sizeof patches / sizeof *patches)) {
+        if (kind || !rf || off + size > rf->size || applied >= 16) {
             LOG("[fs] %s: %s not patched\n", path, name);
             continue;
         }
@@ -916,34 +912,46 @@ bool fs_game_file_read(int i, uint64_t off, void *buf, uint64_t n) {
 #include "tree_archive.inc"
 
 static void dd_index(void);
+// A lab can catch a fatal error and try again. Never leave an invalid base marked open.
+#define ROMFS_INDEX_ERROR(...) do { base_close(); FATAL("Invalid RomFS index: " __VA_ARGS__); } while (0)
 static void rom_index(void) {
     uint64_t h[10];
-    if (base_pread(h, sizeof h, 0) != (ssize_t)sizeof h) return;
-    // header: size, dir hash (off,size), dir meta (off,size), file hash (off,size), file meta (off,size), data off
+    uint64_t image_size = base_size();
+    if (base_pread(h, sizeof h, 0) != (ssize_t)sizeof h || h[0] != sizeof h ||
+        h[9] < sizeof h || h[9] > image_size)
+        ROMFS_INDEX_ERROR("unreadable or invalid header\n");
+    // Both hash tables and both metadata tables must fit before we allocate or patch them.
+    for (int i = 1; i <= 7; i += 2) {
+        uint64_t off = h[i], size = h[i + 1];
+        bool hash = i == 1 || i == 5;
+        if (off < sizeof h || off > image_size || size > image_size - off || size % 4 ||
+            size < (hash ? 4u : i == 3 ? ROMFS_DIR_HDR_SIZE : 0u) ||
+            size > (hash ? (64u << 20) : (256u << 20)))
+            ROMFS_INDEX_ERROR("invalid table %d extent\n", i);
+        for (int j = 1; j < i; j += 2)
+            if (off < h[j] + h[j + 1] && h[j] < off + size)
+                ROMFS_INDEX_ERROR("overlapping tables %d and %d\n", j, i);
+    }
     uint64_t dhoff = h[1], dhsz = h[2], doff = h[3], dsz = h[4], foff = h[7], fsz = h[8];
     rom_data_off = h[9];
-    // (sizes from the file's own header: a damaged one asking for GBs fails the allocation instead of reading into NULL)
-    uint8_t *dmeta = dsz <= (256u << 20) ? malloc(dsz) : NULL, *fmeta = fsz <= (256u << 20) ? malloc(fsz) : NULL;
-    if (!dmeta || !fmeta || base_pread(dmeta, dsz, doff) != (ssize_t)dsz || base_pread(fmeta, fsz, foff) != (ssize_t)fsz) {
-        LOG("[fs] romfs.bin: unreadable directory / file tables (dir %llu bytes, files %llu bytes)\n",
-            (unsigned long long)dsz, (unsigned long long)fsz);
-        free(dmeta); free(fmeta);
-        return;
+    uint8_t *dmeta = malloc(dsz), *fmeta = malloc(fsz ? fsz : 1);
+    uint32_t *dhash = malloc(dhsz);
+    if (!dmeta || !fmeta || !dhash || base_pread(dmeta, dsz, doff) != (ssize_t)dsz ||
+        base_pread(fmeta, fsz, foff) != (ssize_t)fsz || base_pread(dhash, dhsz, dhoff) != (ssize_t)dhsz) {
+        free(dhash); free(dmeta); free(fmeta);
+        ROMFS_INDEX_ERROR("could not load directory or file tables\n");
     }
-    // Issue #73: validate that the root directory entry (offset 0) is reachable from its dir_hash bucket.
-    bool dir_hash_ok = false;
-    uint32_t root_bucket = 0, first_entry = ROMFS_EMPTY_ENTRY;
-    if (dhsz >= 4 && dhsz <= (64u << 20)) {
-        uint32_t *dhash = malloc((size_t)dhsz);
-        if (dhash && base_pread(dhash, dhsz, dhoff) == (ssize_t)dhsz) {
-            dir_hash_ok = romfs_check_root_dir_hash(dhash, (uint32_t)(dhsz / 4), dmeta, dsz,
-                                                    &root_bucket, &first_entry);
+    uint32_t root_bucket, first_entry, count = (uint32_t)(dhsz / 4);
+    bool recovered = !romfs_check_root_dir_hash(dhash, count, dmeta, dsz, &root_bucket, &first_entry);
+    if (recovered) {
+        if (!romfs_recover_root(dhash, count, dmeta, dsz)) {
+            free(dhash); free(dmeta); free(fmeta);
+            ROMFS_INDEX_ERROR("root unreachable (bucket=%u first=0x%x)\n", root_bucket, first_entry);
         }
-        free(dhash);
-    }
-    if (!dir_hash_ok) {
-        LOG("[fs] ERROR: RomFS directory hash table is damaged (root unreachable; bucket=%u first=0x%x) — re-import the game with base + 1.1.1 update\n",
-            root_bucket, first_entry);
+        LOG("[fs] Recovered RomFS root in memory (bucket=%u first=0x%x restored=0x%x). "
+            "Re-import unmodified game files in Dittobyte Launcher for a permanent fix.\n",
+            root_bucket, first_entry, dhash[root_bucket]);
+        patches[npatches++] = (Patch){dhoff, dhsz, (uint8_t *)dhash};
     }
     int cap = 4096;
     rom_files = malloc(sizeof(RomFile) * cap);
@@ -986,7 +994,8 @@ static void rom_index(void) {
     prompt_patch();
     if (ov_meta) { patches[npatches++] = (Patch){ov_meta_off, ov_meta_size, ov_meta}; }
     rt_romfs_files = rom_nfiles;  // (the game's own: before a seed's added files; the crash dialog checks it)
-    add_new_files(h, dmeta, dsz, fsz, nf, nnew);
+    add_new_files(h, dhash, dmeta, dsz, fsz, nf, nnew);
+    if (!recovered) free(dhash);  // otherwise owned by patches until reset
     free(nf);
     // The hidden mod is ignored by the normal Mods scan. Only the opt-in layer
     // above exposes it, and the game reads its verified, renamed copy in memory.
@@ -1005,8 +1014,9 @@ static void rom_index(void) {
     free(fmeta);
     LOG("[fs] romfs index: %d files (source=%s, ov_n=%d, npatches=%d, dir_hash=%s)\n",
         rom_nfiles, g_base_fd >= 0 ? "romfs.bin" : "romfs/", ov_n, npatches,
-        dir_hash_ok ? "ok" : "DAMAGED");
+        recovered ? "recovered" : "ok");
 }
+#undef ROMFS_INDEX_ERROR
 
 static void *mem_find(const void *buf, size_t blen, const void *pat, size_t plen) {
     if (!buf || !pat || plen == 0 || blen < plen) return NULL;

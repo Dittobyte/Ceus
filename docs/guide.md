@@ -27,7 +27,7 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 ## Features
 
 ### Performance & Engine
-- **Frame rate**. Choose 30 (default), 45 or 60 and restart. 45 and 60 are early versions: the game is playable, but you may still see visual glitches. The picture gets smoother while the game world keeps its original speed. 45 suits handhelds: it needs less power than 60, and looks even on a screen with VRR (variable refresh rate). On other screens it can look uneven. If something looks wrong, switch back to 30. **Frame generation** is not available yet. Ceus ignores older settings that enabled it or the former 60 FPS mode.
+- **Frame rate**. In the game, press **D-pad Up** and open **Settings → Video → Frame rate**. Choose 30 (default), 45 or 60 and restart. 45 and 60 are early versions: the game is playable, but you may still see visual glitches. The picture gets smoother while the game world keeps its original speed. 45 suits handhelds: it needs less power than 60, and looks even on a screen with VRR (variable refresh rate). On other screens it can look uneven. If something looks wrong, switch back to 30. **Frame generation** is not available yet. Ceus ignores older settings that enabled it or the former 60 FPS mode.
 - **VSync**. Off (default) uses low-latency presentation (Mailbox, or Immediate where Mailbox is unavailable). On (FIFO) locks frames to the display refresh.
 - **Resolution**: **Auto (recommended)** (default) starts at your display's own size and lowers only while the frame rate needs it. Fixed choices are **Display**, **720p**, **1080p**, **1440p**, and **4K**. See [Settings](settings.md) for the full list of rows.
 - **CPU / GPU overlap (automatic)**: the CPU builds the next frame while the GPU draws the current one. It is turned off automatically on CPUs with 8 threads or fewer and on AMD GPUs, where it crashed in the past (override in **Settings > Troubleshooting > CPU / GPU overlap**, or with `CEUS_GPU_OVERLAP=1` / `0`).
@@ -59,7 +59,7 @@ The game's ARM64 machine code is translated ahead-of-time (AOT) into C and compi
 - A cheat can break a save or crash the game: keep a backup (`save/backups/`) and turn cheats off before reporting a bug.
 
 ### Stability
-- **Shader loading**. Choose a mode in **Settings → Troubleshooting → Shader loading** (both in game and in Dittobyte Launcher). Changes take effect the next time you start Ceus.
+- **Shader loading**. Choose a mode in **Settings → Troubleshooting → Shader loading**. Changes take effect the next time you start Ceus.
   - **Auto** (default) uses Quick Play on AMD GPUs and Preload all on other GPUs.
   - **Quick Play** starts sooner and loads shaders as you play. You may notice brief pauses when effects first appear.
   - **Preload all** spends more time at startup preparing known shaders from the installed set and your local cache. Effects missing from both can still cause a hitch.

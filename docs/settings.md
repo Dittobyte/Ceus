@@ -5,7 +5,9 @@ nav_order: 2
 
 # Settings
 
-Ceus has one set of settings, shown in the game's own settings screen and in Dittobyte Launcher. Every row takes effect at once (or when the pause menu closes) unless marked **(restart)** in the list. Once a restart setting differs from the value the game started with, its info box says *"Restart the game to use this."*
+Press **D-pad Up** in the game and open **Settings → Video → Frame rate**. Choose **45** or **60** and restart Ceus. This also works on Linux x86-64 with the AppImage and game update 1.1.1. Dittobyte Launcher handles setup. See [Frame rate](frame-rate.md) for platform limits.
+
+Every row takes effect at once (or when the pause menu closes) unless marked **(restart)** in the list. Once a restart setting differs from the value the game started with, its info box says *"Restart the game to use this."*
 
 Old `ceus.ini` files keep working. Removed keys (including the legacy `ambient_occlusion` / `gtao`, `indirect_light` / `ssgi`, `water_reflections`, `upscaler`, and `xess_quality` graphics keys whose unused Vulkan passes and XeSS runtime were removed) are ignored on load and omitted on save. Old values that have no choice in the current menu (such as `75%`, `3x`, or `FSR 3.1`) stay active and appear as `Custom (...)` until you pick a new choice.
 
@@ -15,7 +17,7 @@ Old `ceus.ini` files keep working. Removed keys (including the legacy `ambient_o
 | --- | --- | --- | --- | --- | --- |
 | Fullscreen | `fullscreen` | Off (default) / On | Fills the screen (same as F11 / Alt+Enter). | Live | `runtime/ui/menu.mm`, `runtime/nvn/vulkan/device.c` |
 | Aspect ratio | `aspect` | Unlocked (ultrawide) (default) / Original 16:9 | Reshapes the 3D view to fill the window or keeps 16:9 with bars. The 16:9 image sits on whole window pixels, so at Match display it is as sharp as the unlocked one (`python tools/test_output_rect.py` checks every window size). | When menu closes | `runtime/settings.c` (`settings_picture_choose`), `runtime/hle/widescreen.c`, `runtime/nvn/output_scale.c` |
-| Frame rate **(restart)** | `frame_rate` | 30 (default) / 60 | Target frame rate; world ticks stay at 30 Hz. | Restart | `runtime/frame_rate.c` (hooks installed at boot) |
+| Frame rate **(restart)** | `frame_rate` | 30 (default) / 45 / 60 | Target frame rate; world ticks stay at 30 Hz. | Restart | `runtime/frame_rate.c` (hooks installed at boot) |
 | Resolution | `resolution` | Auto (recommended) (`dynamic`, default) / Display (`match`) / 720p / 1080p (`1x`) / 1440p (`1.5x`) / 4K (`2x`) | 3D render resolution. Auto starts at display size and lowers only while the frame rate needs it. | When menu closes | `runtime/settings.c` (`settings_picture_choose`), `runtime/nvn/output_scale.c` |
 | VSync | `present_mode` / `vsync` | Off (`mailbox`, default) / On (`fifo`) | Off uses Mailbox (or Immediate where Mailbox is unavailable). On locks frames to the display refresh. | Live | `runtime/nvn/vulkan/device.c` (`present_mode`, swapchain recreate) |
 | HDR | `hdr` | Off (default) / On | Enables HDR10 / scRGB output when HDR is enabled in the OS. | Live | `runtime/nvn/vulkan/device.c` (swapchain recreate), `runtime/nvn/vulkan/exec.c` (`vk_hdr_encode`) |

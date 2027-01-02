@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -40,18 +41,67 @@ static inline bool romfs_check_root_dir_hash(const uint32_t *dir_hash, uint32_t 
     if (first_entry_out) *first_entry_out = cur;
 
     for (uint32_t step = 0; step < ROMFS_HASH_MAX_STEPS && cur != ROMFS_EMPTY_ENTRY; step++) {
-        if ((uint64_t)cur > dir_meta_sz - ROMFS_DIR_HDR_SIZE) return false;
+        if (cur % 4 || (uint64_t)cur > dir_meta_sz - ROMFS_DIR_HDR_SIZE) return false;
         if (cur == 0u) {
             uint32_t parent = 0, name_len = 0;
             memcpy(&parent, dir_meta + 0, 4);
             memcpy(&name_len, dir_meta + ROMFS_DIR_NAME_LEN, 4);
             return parent == 0u && name_len == 0u;
         }
+        uint32_t len;
+        memcpy(&len, dir_meta + cur + ROMFS_DIR_NAME_LEN, 4);
+        if (!len || len > dir_meta_sz - cur - ROMFS_DIR_HDR_SIZE) return false;
         uint32_t next = ROMFS_EMPTY_ENTRY;
         memcpy(&next, dir_meta + cur + ROMFS_DIR_HASH_NEXT, 4);
         cur = next;
     }
     return false;
+}
+
+static inline uint32_t romfs_hash(uint32_t parent, const char *name, uint32_t len) {
+    uint32_t hash = parent ^ 123456789;
+    for (uint32_t i = 0; i < len; i++) { hash = (hash >> 5) | (hash << 27); hash ^= (uint8_t)name[i]; }
+    return hash;
+}
+
+// Only recover a duplicated bucket head. Replay directory insertion in packed order,
+// requiring every collision link and every other bucket to agree with the image.
+// The caller owns a private table. Leave it untouched on any inconsistency.
+static inline bool romfs_recover_root(uint32_t *heads, uint32_t count, const uint8_t *meta, uint64_t size) {
+    if (!heads || !count || count > (64u << 20) / 4 || !meta || size < ROMFS_DIR_HDR_SIZE ||
+        size > (256u << 20) || size % 4) return false;
+    uint32_t root = ROMFS_ROOT_DIR_HASH % count;
+    if (heads[root] == ROMFS_EMPTY_ENTRY) return false;
+    uint32_t *expected = malloc(count * sizeof *expected);
+    if (!expected) return false;
+    memset(expected, 0xff, count * sizeof *expected);
+    bool duplicate = false, ok = false;
+    for (uint32_t off = 0; off < size;) {
+        if (size - off < ROMFS_DIR_HDR_SIZE) goto done;
+        uint32_t parent, next, len;
+        memcpy(&parent, meta + off, 4);
+        memcpy(&next, meta + off + ROMFS_DIR_HASH_NEXT, 4);
+        memcpy(&len, meta + off + ROMFS_DIR_NAME_LEN, 4);
+        if (len > size - off - ROMFS_DIR_HDR_SIZE ||
+            (off == 0 ? (parent || len) : (!len || parent >= off || parent % 4))) goto done;
+        const char *name = (const char *)meta + off + ROMFS_DIR_HDR_SIZE;
+        uint32_t bucket = romfs_hash(parent, name, len) % count;
+        if (next != expected[bucket]) goto done;
+        expected[bucket] = off;
+        off += ROMFS_DIR_HDR_SIZE + ((len + 3) & ~3u);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (i == root) continue;
+        if (heads[i] != expected[i]) goto done;
+        if (heads[i] == heads[root]) duplicate = true;
+    }
+    if (duplicate && romfs_check_root_dir_hash(expected, count, meta, size, NULL, NULL)) {
+        heads[root] = expected[root];
+        ok = true;
+    }
+done:
+    free(expected);
+    return ok;
 }
 
 // Cursor for gap-only zeroing when assembling a virtual RomFS read [off, off + n) from sorted,

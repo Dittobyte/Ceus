@@ -31,11 +31,8 @@ Ceus includes targeted CPU/GPU streaming optimizations and RomFS startup diagnos
 ### 3. RomFS `dir_hash` Root Validation & Diagnostics
 - **Files**: `runtime/services/romfs_check.h`, `runtime/services/fs.c`
 - During `rom_index()`, Ceus reads the RomFS directory hash table (`dir_hash`) and runs `romfs_check_root_dir_hash()` to verify that the root directory entry (offset `0`, `parent == 0`, `name_len == 0`) is reachable from bucket `0x075bcd15 % nbuckets` via the `hash_next` chain (with bounds checks and a 65,536-step cycle limit).
-- If the root directory is unreachable, Ceus logs an actionable error immediately at startup:
-  ```text
-  [fs] ERROR: RomFS directory hash table is damaged (root unreachable; bucket=<N> first=0x<HEX>) — re-import the game with base + 1.1.1 update
-  ```
-- `rom_index()` also logs the active RomFS source (`romfs/` folder vs `romfs.bin`), overlay count (`ov_n`), patch count (`npatches`), and `dir_hash` validation status (`ok` or `DAMAGED`):
+- See [RomFS startup recovery](romfs-startup.md) for the in-memory repair and re-import instructions. An unsafe index stops the mount before the game reads it.
+- A successful mount logs the source, overlay count, patch count and `dir_hash` status (`ok` or `recovered`).
   ```text
   [fs] romfs index: 12345 files (source=romfs/, ov_n=0, npatches=0, dir_hash=ok)
   ```

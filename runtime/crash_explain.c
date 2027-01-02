@@ -80,7 +80,13 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
     extern void vk_compile_crash_note(void) __attribute__((weak));  // (Vulkan: was this thread compiling a pipeline?)
     if (vk_compile_crash_note && g_pc && rt_compile_crash_at(g_pc)) vk_compile_crash_note();
     int want_files = g_game_is_la ? ROMFS_FILES_LA : ROMFS_FILES_CEUS;
-    if (rt_romfs_files >= 0 && rt_romfs_files < want_files) {
+    if (has("Invalid RomFS index:")) {
+        snprintf(head, sizeof head, "Ceus couldn't read the game directory");
+        snprintf(what, sizeof what, "Ceus stopped before opening the game files. Open Dittobyte Launcher, "
+                 "choose Set up and re-import %s. If this happens again, make a fresh copy from your console. "
+                 "You don't need to delete your saves.",
+                 g_game_is_la ? "your unmodified game files" : "your unmodified base game and 1.1.1 update");
+    } else if (rt_romfs_files >= 0 && rt_romfs_files < want_files) {
         snprintf(head, sizeof head, "Your game files are incomplete");
         if (g_game_is_la) {
             snprintf(what, sizeof what, "%s found %d of the game's %d files, and the game stopped when it needed "
